@@ -277,12 +277,12 @@
 ::menu::mc::HighQualityMonitor			"High Quality Monitor" ;# NEW
 ::menu::mc::RestartRequired				"A restart of the application is required before this change can be applied everyplace." ;# NEW
 
-::menu::mc::AllScidbFiles					"Alla Scidb filer"
-::menu::mc::AllScidbBases					"Alla Scidb databaser"
+::menu::mc::AllScidbFiles					"Alla Chesswiz filer"
+::menu::mc::AllScidbBases					"Alla Chesswiz databaser"
 ::menu::mc::ScidBases						"Scid databaser"
-::menu::mc::ScidbBases						"Scidb databaser"
+::menu::mc::ScidbBases						"Chesswiz databaser"
 ::menu::mc::ChessBaseBases					"CBH-databaser"
-::menu::mc::ScidbArchives					"Scidb arkiv"
+::menu::mc::ScidbArchives					"Chesswiz arkiv"
 ::menu::mc::PGNFilesArchives				"PGN filer/arkiv"
 ::menu::mc::PGNFiles							"PGN filer"
 ::menu::mc::PGNFilesCompressed			"PGN filer (komprimerat)"
@@ -340,8 +340,8 @@
 ::menu::mc::PgnOptions					"Inställningar för &PGN-export"
 ::menu::mc::PrivatePlayerCard			"&Private Player Card" ;# NEW
 
-::menu::mc::OpenFile							"Öppna Scidb fil"
-::menu::mc::NewFile							"Skapa Scidb fil"
+::menu::mc::OpenFile							"Öppna Chesswiz fil"
+::menu::mc::NewFile							"Skapa Chesswiz fil"
 ::menu::mc::Archiving						"Arkiverar"
 ::menu::mc::CreateArchive					"Skapa arkiv"
 ::menu::mc::BuildArchive					"Skapa arkiver %s"
@@ -1156,8 +1156,8 @@
 ::database::switcher::mc::None								"ingen"
 ::database::switcher::mc::Failed								"misslyckades"
 
-::database::switcher::mc::UriRejectedDetail(open)		"Bara Scidb databaser kan öppnas:"
-::database::switcher::mc::UriRejectedDetail(import)	"Bara Scidb databaser, men inga CBH-databaser, kan importeras:"
+::database::switcher::mc::UriRejectedDetail(open)		"Bara Chesswiz databaser kan öppnas:"
+::database::switcher::mc::UriRejectedDetail(import)	"Bara Chesswiz databaser, men inga CBH-databaser, kan importeras:"
 ::database::switcher::mc::EmptyUriList						"Innehåll som släpps är tomt."
 ::database::switcher::mc::CopyGames							"Kopiera partier"
 ::database::switcher::mc::CopyGamesFromTo					"Kopiera partier från '%src' till '%dst'"
@@ -2857,7 +2857,7 @@
 ::table::mc::AccelSqueezeColumns		"Ctrl+#"
 
 ### fileselectionbox ###################################################
-::dialog::fsbox::mc::ScidbDatabase			"Scidb databas"
+::dialog::fsbox::mc::ScidbDatabase			"Chesswiz databas"
 ::dialog::fsbox::mc::ScidDatabase			"Scid databas"
 ::dialog::fsbox::mc::ChessBaseDatabase		"CBH-databas"
 ::dialog::fsbox::mc::PortableGameFile		"Flyttbar partifil"
@@ -2865,7 +2865,7 @@
 ::dialog::fsbox::mc::BughousePortableGameFile "Bughouse portabel partifil"
 ::dialog::fsbox::mc::BughousePortableGameFileCompressed "Bughouse portabel partifil (gzip compressed)"
 ::dialog::fsbox::mc::ZipArchive				"ZIP arkiv"
-::dialog::fsbox::mc::ScidbArchive			"Scidb arkiv"
+::dialog::fsbox::mc::ScidbArchive			"Chesswiz arkiv"
 ::dialog::fsbox::mc::PortableDocumentFile	"Flyttbar dokumentfil"
 ::dialog::fsbox::mc::HypertextFile			"Hypertext fil"
 ::dialog::fsbox::mc::TypesettingFile		"Typesetting File"

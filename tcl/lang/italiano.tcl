@@ -277,12 +277,12 @@
 ::menu::mc::HighQualityMonitor			"Monitor di Alta Qualità"
 ::menu::mc::RestartRequired				"Il riavvio dell'applicazione è necessario prima che sia possibile applicare le modifiche"
 
-::menu::mc::AllScidbFiles					"Tutti i file Scidb"
-::menu::mc::AllScidbBases					"Tutti i Database Scidb"
+::menu::mc::AllScidbFiles					"Tutti i file Chesswiz"
+::menu::mc::AllScidbBases					"Tutti i Database Chesswiz"
 ::menu::mc::ScidBases						"Database Scid"
-::menu::mc::ScidbBases						"Database Scidb"
+::menu::mc::ScidbBases						"Database Chesswiz"
 ::menu::mc::ChessBaseBases					"Database CBH"
-::menu::mc::ScidbArchives					"Archivi Scidb"
+::menu::mc::ScidbArchives					"Archivi Chesswiz"
 ::menu::mc::PGNFilesArchives				"File/Archivi PGN"
 ::menu::mc::PGNFiles							"File PGN"
 ::menu::mc::PGNFilesCompressed			"File PGN (compresso)"
@@ -340,8 +340,8 @@
 ::menu::mc::PgnOptions						"Imposta opzioni di esportazione &PGN"
 ::menu::mc::PrivatePlayerCard				"Profilo &Privato del Giocatore"
 
-::menu::mc::OpenFile							"Apri un file Scidb"
-::menu::mc::NewFile							"Crea un file Scidb"
+::menu::mc::OpenFile							"Apri un file Chesswiz"
+::menu::mc::NewFile							"Crea un file Chesswiz"
 ::menu::mc::Archiving						"Archiviazione"
 ::menu::mc::CreateArchive					"Crea Archivio"
 ::menu::mc::BuildArchive					"Crea Archivio %s"
@@ -1151,8 +1151,8 @@
 ::database::switcher::mc::None								"nessuno"
 ::database::switcher::mc::Failed								"fallito"
 
-::database::switcher::mc::UriRejectedDetail(open)		"Solo database Scidb possono essere aperti:"
-::database::switcher::mc::UriRejectedDetail(import)	"Solo database Scidb, ma non database CBH, possono essere importati"
+::database::switcher::mc::UriRejectedDetail(open)		"Solo database Chesswiz possono essere aperti:"
+::database::switcher::mc::UriRejectedDetail(import)	"Solo database Chesswiz, ma non database CBH, possono essere importati"
 ::database::switcher::mc::EmptyUriList						"Gli archivi trascinati sono vuoti."
 ::database::switcher::mc::CopyGames							"Copia partite"
 ::database::switcher::mc::CopyGamesFromTo					"Copia partite da '%src' a '%dst'"
@@ -2853,7 +2853,7 @@
 ::table::mc::AccelSqueezeColumns		"Ctrl+#"
 
 ### fileselectionbox ###################################################
-::dialog::fsbox::mc::ScidbDatabase			"Database Scidb"
+::dialog::fsbox::mc::ScidbDatabase			"Database Chesswiz"
 ::dialog::fsbox::mc::ScidDatabase			"Database Scidb"
 ::dialog::fsbox::mc::ChessBaseDatabase		"Database CBH"
 ::dialog::fsbox::mc::PortableGameFile		"File Portatile di partita" ;# Notazione partita a scacchi PGN
@@ -2861,7 +2861,7 @@
 ::dialog::fsbox::mc::BughousePortableGameFile "File Portatile di Partita Mangia-Passa" ;# Notazione partita a Mangia-Passa BPGN
 ::dialog::fsbox::mc::BughousePortableGameFileCompressed "File Portatile di Partita Mangia-Passa (compresso con gzip)"
 ::dialog::fsbox::mc::ZipArchive				"Archivio ZIP"
-::dialog::fsbox::mc::ScidbArchive			"Arvchivio Scidb"
+::dialog::fsbox::mc::ScidbArchive			"Arvchivio Chesswiz"
 ::dialog::fsbox::mc::PortableDocumentFile	"Documento Portatile"
 ::dialog::fsbox::mc::HypertextFile			"File Ipertestuale"
 ::dialog::fsbox::mc::TypesettingFile		"File di Typesetting"

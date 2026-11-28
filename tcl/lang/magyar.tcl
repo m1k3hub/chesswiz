@@ -278,12 +278,12 @@
 ::menu::mc::HighQualityMonitor		"High Quality Monitor" ;# NEW
 ::menu::mc::RestartRequired		"A restart of the application is required before this change can be applied everyplace." ;# NEW
 
-::menu::mc::AllScidbFiles		"Minden Scidb fájl"
-::menu::mc::AllScidbBases		"Minde Scidb adatbázis"
+::menu::mc::AllScidbFiles		"Minden Chesswiz fájl"
+::menu::mc::AllScidbBases		"Minde Chesswiz adatbázis"
 ::menu::mc::ScidBases			"Scid adatbázisok"
-::menu::mc::ScidbBases			"Scidb adatbázisok"
+::menu::mc::ScidbBases			"Chesswiz adatbázisok"
 ::menu::mc::ChessBaseBases		"CBH adatbázisok"
-::menu::mc::ScidbArchives		"Scidb archívumok"
+::menu::mc::ScidbArchives		"Chesswiz archívumok"
 ::menu::mc::PGNFilesArchives		"PGN fájlok/arhívumok"
 ::menu::mc::PGNFiles			"PGN fájlok"
 ::menu::mc::PGNFilesCompressed		"PGN fájlok (tömörített)"
@@ -341,8 +341,8 @@
 ::menu::mc::PgnOptions			"Setup &PGN export options" ;# NEW
 ::menu::mc::PrivatePlayerCard		"&Private Player Card" ;# NEW
 
-::menu::mc::OpenFile			"Scidb fájl megnyitása"
-::menu::mc::NewFile			"Scidb fájl létrehozása"
+::menu::mc::OpenFile			"Chesswiz fájl megnyitása"
+::menu::mc::NewFile			"Chesswiz fájl létrehozása"
 ::menu::mc::Archiving			"Archíválás"
 ::menu::mc::CreateArchive		"Archívum készítése"
 ::menu::mc::BuildArchive		"Archívum %s készítése"
@@ -1166,8 +1166,8 @@
 ::database::switcher::mc::None				"nincs"
 ::database::switcher::mc::Failed			"meghiúsult"
 
-::database::switcher::mc::UriRejectedDetail(open)	"Csak Scidb adabázisok nyithatóak meg:"
-::database::switcher::mc::UriRejectedDetail(import)	"Only Scidb databases, but no CBH databases, can be imported:" ;# NEW
+::database::switcher::mc::UriRejectedDetail(open)	"Csak Chesswiz adabázisok nyithatóak meg:"
+::database::switcher::mc::UriRejectedDetail(import)	"Only Chesswiz databases, but no CBH databases, can be imported:" ;# NEW
 ::database::switcher::mc::EmptyUriList			"Drop content is empty." ;# NEW
 ::database::switcher::mc::CopyGames			"Játszmák másolása"
 ::database::switcher::mc::CopyGamesFromTo		"Játszmák másolása '%src'-ból/-ből '%dst'-ba/-be"
@@ -2865,7 +2865,7 @@
 ::table::mc::AccelSqueezeColumns		"Ctrl+#"
 
 ### fileselectionbox ###################################################
-::dialog::fsbox::mc::ScidbDatabase		"Scidb adatbázis"
+::dialog::fsbox::mc::ScidbDatabase		"Chesswiz adatbázis"
 ::dialog::fsbox::mc::ScidDatabase		"Scid adatbázis"
 ::dialog::fsbox::mc::ChessBaseDatabase		"CBH adatbázis"
 ::dialog::fsbox::mc::PortableGameFile		"PGN fájl" ;# PGN sakkfeljegyzés
@@ -2873,7 +2873,7 @@
 ::dialog::fsbox::mc::BughousePortableGameFile "Bughouse PGN fájl"
 ::dialog::fsbox::mc::BughousePortableGameFileCompressed "Bughouse PGN fájl (gzip-pel tömörítve)"
 ::dialog::fsbox::mc::ZipArchive			"ZIP archívum"
-::dialog::fsbox::mc::ScidbArchive		"Scidb archívum"
+::dialog::fsbox::mc::ScidbArchive		"Chesswiz archívum"
 ::dialog::fsbox::mc::PortableDocumentFile	"PDF" ;# NEW
 ::dialog::fsbox::mc::HypertextFile		"Hypertext File" ;# NEW
 ::dialog::fsbox::mc::TypesettingFile		"Typesetting File" ;# NEW
