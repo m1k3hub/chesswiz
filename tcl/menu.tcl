@@ -326,7 +326,7 @@ proc dbNew {parent variant} {
 	# (native correspondence clock storage); offer legacy v95 explicitly.
 	set version 96
 	if {$ext eq ".sci"} {
-		set msg "Create this database in legacy SCI format (version 95)?\n\nAnswer No (recommended) to use the current format (version 96),\nwhich stores correspondence clocks natively. Legacy databases are\nreadable by older scidb releases."
+		set msg "Create this database in legacy SCI format (version 95)?\n\nAnswer No (recommended) to use the current format (version 96), which stores correspondence clocks natively. Legacy databases are readable by older scidb releases."
 		set reply [::dialog::question -parent $parent -message $msg -default no]
 		if {$reply eq "yes"} { set version 95 }
 	}

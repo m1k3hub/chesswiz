@@ -375,8 +375,14 @@ proc Configure {w} {
 	variable ${w}::Priv
 
 	if {[winfo height $w] > 1} {
+		# The frame's <Configure> can arrive before the grid has arranged its
+		# children, when $w.d is still smaller than it will be. Measuring the
+		# unarranged height recorded a phantom overhang (25 px), and the Save Game
+		# dialog then gave rows 34/36 a negative minimum size, collapsing the
+		# Country, Event Date and Mode rows. The requested height is stable.
+		set height [expr {max([winfo height $w.d], [winfo reqheight $w.d])}]
 		set Priv(overhang1) [winfo y $w.d]
-		set Priv(overhang2) [expr {[winfo height $w] - [winfo height $w.d] - [winfo y $w.d]}]
+		set Priv(overhang2) [expr {max(0, [winfo height $w] - $height - [winfo y $w.d])}]
 	}
 }
 

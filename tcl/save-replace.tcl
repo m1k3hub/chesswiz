@@ -3065,14 +3065,14 @@ proc CheckFields {top title fields} {
 							} else {
 								set valid 1
 								foreach part [split $value :] {
-									if {![regexp {^([*]?[0-9]+|[0-9]+[/+][0-9]+)$} $part]} {
+									if {![regexp {^([*]?[0-9]+(\+[0-9]+)?|[0-9]+/[0-9]+(\+[0-9]+)?)$} $part]} {
 										set valid 0
 									}
 								}
 								if {$valid} {
 									set Tags($tag) $value
 								} else {
-									set msg [format InvalidTimeControl $value]
+									set msg [format $mc::InvalidTimeControl $value]
 									lappend warnings [MakeMessage $top $tag $msg $field]
 								}
 							}

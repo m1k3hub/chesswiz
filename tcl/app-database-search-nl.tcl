@@ -162,6 +162,13 @@ proc ::application::database::OpenPlainSearch {parent file variant} {
 	pack $dlg.buttons -side top -fill x -padx 8 -pady {4 8}
 
 	bind $dlg <Destroy> [namespace code [list PlainDestroyed $dlg %W]]
+
+	# Without this the window manager placed the dialog at the screen's
+	# top-left corner, unlike the other search dialogs.
+	wm transient $dlg [winfo toplevel $parent]
+	wm withdraw $dlg
+	::util::place $dlg -parent [winfo toplevel $parent] -position center
+	wm deiconify $dlg
 	focus $dlg.ask.entry
 	return $dlg
 }

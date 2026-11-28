@@ -58,6 +58,12 @@ proc ::application::database::OpenCql6Search {parent file variant} {
     grid columnconfigure $dlg 0 -weight 1
     grid rowconfigure $dlg 1 -weight 1
     grid rowconfigure $dlg 4 -weight 1
+    # Place it over the application like the other search dialogs; otherwise the
+    # window manager chose a spot (the screen's top edge under openbox).
+    wm transient $dlg [winfo toplevel $parent]
+    wm withdraw $dlg
+    ::util::place $dlg -parent [winfo toplevel $parent] -position center
+    wm deiconify $dlg
     focus $dlg.script
     return $dlg
 }

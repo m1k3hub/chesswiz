@@ -2758,7 +2758,7 @@
 ::dialog::fsbox::mc::BughousePortableGameFile "Bughouse Portable Game File"
 ::dialog::fsbox::mc::BughousePortableGameFileCompressed "Bughouse Portable Game File (gzip compressed)"
 ::dialog::fsbox::mc::ZipArchive				"ZIP Archive"
-::dialog::fsbox::mc::ScidbArchive			"Scidb Arvchive"
+::dialog::fsbox::mc::ScidbArchive			"Scidb Archive"
 ::dialog::fsbox::mc::PortableDocumentFile	"Portable Document File"
 ::dialog::fsbox::mc::HypertextFile			"Hypertext File"
 ::dialog::fsbox::mc::TypesettingFile		"Typesetting File"
