@@ -484,7 +484,7 @@ proc fsbox {w type args} {
 	bind $top.main <<ThemeChanged>> [namespace code [list ThemeChanged $w]]
 
 	set tl [winfo toplevel $top]
-#	bind $tl <Escape>		[list $Vars(button:cancel) invoke]
+	bind $tl <Escape>		[list $Vars(button:cancel) invoke]
 	bind $tl <Return>		[list $Vars(button:ok) invoke]
 	bind $tl <Return>		{+ break }
 	bind $tl <Alt-Key>	[namespace code [list AltKeyInDialog $top $tl %A]]
