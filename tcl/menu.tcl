@@ -204,8 +204,45 @@ proc InstallMacHooks {} {
 	}
 	# the system menu's About item calls ::tkAboutDialog when it exists
 	proc ::tkAboutDialog {} { ::menu::MacAbout }
+	catch { InstallMacMenubar }
 	# the shortcuts bound so far answer to Command as well
 	after idle ::menu::MirrorCommandBindings
+}
+
+# Tk's default menubar carries a File menu with "Source..." (runs any Tcl
+# file) and "Run Widget Demo", both meaningless here. Give the window its
+# own bar with the standard Edit, Window and Help menus instead; the
+# application menu (About, Preferences, Quit) is still supplied by Tk.
+proc ::menu::InstallMacMenubar {} {
+	set bar .application.macbar
+	if {[winfo exists $bar]} { return }
+	menu $bar -tearoff 0
+
+	menu $bar.edit -tearoff 0
+	foreach {label accel event} {
+		Undo		Z	<<Undo>>
+		Redo		Y	<<Redo>>
+		-			-	-
+		Cut		X	<<Cut>>
+		Copy		C	<<Copy>>
+		Paste		V	<<Paste>>
+		{Select All}	A	<<SelectAll>>
+	} {
+		if {$label eq "-"} { $bar.edit add separator; continue }
+		$bar.edit add command -label $label -accelerator Command-$accel \
+			-command [list event generate [focus] $event]
+	}
+	$bar add cascade -label Edit -menu $bar.edit
+
+	menu $bar.window -tearoff 0
+	$bar add cascade -label Window -menu $bar.window
+
+	menu $bar.help -tearoff 0
+	$bar.help add command -label Help \
+		-command {catch { ::action::run app-help }}
+	$bar add cascade -label Help -menu $bar.help
+
+	.application configure -menu $bar
 }
 
 proc ::menu::MacAbout {} {
