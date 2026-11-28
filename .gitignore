@@ -141,3 +141,29 @@ src/tcl/.media_backend
 # ChessBase sample media and decompiler output: kept locally, never published (removed from history 2026-10-26)
 /media-console/fixture/
 /docs/ghidra_2cbh/
+
+# local test/run leftovers (audit 2026-11-28)
+/--single-process/
+/\[Event*
+engines-*.dat
+locomotive-engines-*.dat
+/*.log
+tests/*.log
+/mdl-repro-*
+/status.txt
+/test_debug_percents.tcl
+/games.pdf
+/games_list.pdf
+tcl/*.orig
+tests/native-result.txt
+src/db/test_2cbh
+tests/test_mstl_core
+/.cache/
+/.chesswiz/
+/.hermes/
+/.opencode/
+/tmp/
+tests/tmp-*/
+tests/tmpseq-*/
+tests/tests/
+/val-cross/
