@@ -457,6 +457,16 @@ proc dbImport {parent base fileTypes} {
 	variable FileSelBoxInUse
 
 	if {$FileSelBoxInUse} { return }
+
+	# The menu rows are disabled for a read-only database; other callers (the
+	# assistant, drag and drop) reach here directly and the engine would answer
+	# with a bare precondition error.
+	if {[catch { ::scidb::db::get readonly? $base } readonly] == 0 && $readonly} {
+		::dialog::error \
+			-parent $parent \
+			-message [format $::dialog::save::mc::CurrentBaseIsReadonly [::util::databaseName $base no]]
+		return
+	}
 	set FileSelBoxInUse 1
 
 	switch $fileTypes {

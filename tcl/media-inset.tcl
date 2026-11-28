@@ -1435,11 +1435,23 @@ proc ::mediainset::RefreshMediaButton {} {
 	PopulateMenu $w.menu
 	if {[winfo manager $w] ne "place"} {
 		place $w -relx 1 -x -4 -y 4 -anchor ne
+		# The toolbar row keeps clear of the button, so it must lay out again
+		# whenever the button appears, moves or changes width.
+		bind $w <Configure> [list ::mediainset::ReflowToolbars $pane]
 	}
 	if {[winfo manager $pane.c] eq "pack"} { pack configure $pane.c -pady [list [expr {[winfo reqheight $w] + 8}] 0] }
 	raise $w
 	RefreshControls
 	Relayout
+}
+
+proc ::mediainset::ReflowToolbars {pane} {
+	if {![winfo exists $pane]} { return }
+	foreach child [winfo children $pane] {
+		if {[winfo exists $child.frame.scrolled]} {
+			catch { event generate $child.frame.scrolled <Configure> }
+		}
+	}
 }
 
 # Post below the button after the click has returned to the event loop,

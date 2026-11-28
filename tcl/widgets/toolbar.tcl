@@ -1791,6 +1791,13 @@ proc PlaceToolbarFrame {toolbar tbf dir incr} {
 			set rarrow $parent.__tba__${side}_r
 			set larrow $parent.__tba__${side}_l
 
+			# A widget placed over the row's right end (the board pane's Media
+			# button) hides whatever lies under it, and the scroll arrow with it.
+			# Keep the usable width and the arrows clear of that button.
+			set reserved [ReservedRight $tbf]
+			grid columnconfigure $tbf 3 -minsize $reserved
+			incr width [expr {-$reserved}]
+
 			if {$width < $rwidth} {
 				MakeArrow $toolbar $tbf r +1
 				MakeArrow $toolbar $tbf l -1
@@ -1896,6 +1903,21 @@ proc PlaceToolbarFrame {toolbar tbf dir incr} {
 			}
 		}
 	}
+}
+
+
+# Pixels at the right end of a horizontal toolbar row that the board pane's
+# placed Media button covers; 0 when it does not overlap this row.
+proc ReservedRight {tbf} {
+	set button [winfo parent $tbf].mediaButton
+	if {![winfo exists $button] || [winfo manager $button] ne "place" || ![winfo ismapped $button]} {
+		return 0
+	}
+	set top [winfo rooty $tbf]
+	set bottom [expr {$top + [winfo height $tbf]}]
+	set y [winfo rooty $button]
+	if {$y >= $bottom || $y + [winfo height $button] <= $top} { return 0 }
+	return [expr {max(0, [winfo rootx $tbf] + [winfo width $tbf] - [winfo rootx $button] + 4)}]
 }
 
 
