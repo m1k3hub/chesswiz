@@ -2593,6 +2593,25 @@ proc ChooseLanguage {parent} {
 	variable ::country::icon::flag
 
 	if {!$::scidb::dir::setup} { return }
+
+	if {[tk windowingsystem] eq "aqua"} {
+		# The chooser's frameless window is drawn blank on macOS, and the
+		# first launch then waits on it forever. Take the system language
+		# (English when it is not offered); View > Language changes it.
+		set codes {}
+		foreach lang [array names ::mc::input] {
+			if {[string length $lang]} { lappend codes [set ::mc::lang$lang] }
+		}
+		set code en
+		if {![catch { exec defaults read -g AppleLocale } locale]} {
+			set guess [string tolower [string range $locale 0 1]]
+			if {$guess in $codes} { set code $guess }
+		}
+		SetupLang $code
+		::mc::setLang $::mc::langID
+		return
+	}
+
 	wm protocol $parent WM_DELETE_WINDOW {#}
 	set dlg $parent.lang
 	tk::toplevel $dlg -class Scidb
