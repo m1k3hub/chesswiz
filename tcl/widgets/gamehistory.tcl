@@ -40,6 +40,7 @@ namespace eval history {
 namespace eval mc {
 
 set GameHistory	"Game History"
+set RecentGames	"Recent games"
 set Games			"Games"
 
 }
@@ -100,6 +101,17 @@ proc Build {w args} {
 	bind $t <Double-Button-1>	[namespace code [list OpenGame $t %x %y]]
 	bind $t <Key-space> [namespace code [list OpenGame $t]]
 
+	# a title, so the list reads as the recently opened games and not as
+	# stray text in an otherwise empty notation pane
+	::tk::label $f.title \
+		-text $mc::RecentGames \
+		-font TkHeadingFont \
+		-background white \
+		-anchor w \
+		-takefocus 0 \
+		;
+	bind $w <<LanguageChanged>> +[namespace code [list RetitleHistory $f.title]]
+	pack $f.title -side top -fill x -padx 6 -pady {8 0}
 	pack $t -side top
 
 	set linespace [font metrics [$t cget -font] -linespace]
@@ -125,6 +137,11 @@ proc Build {w args} {
 	proc ::$w {command args} "[namespace current]::WidgetProc $w \$command {*}\$args"
 
 	return $w
+}
+
+
+proc RetitleHistory {title} {
+	if {[winfo exists $title]} { $title configure -text $mc::RecentGames }
 }
 
 

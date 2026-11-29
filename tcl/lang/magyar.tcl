@@ -2432,6 +2432,7 @@
 
 ### gamehistory ########################################################
 ::game::history::mc::GameHistory	"Játszma történet"
+::game::history::mc::RecentGames	"Legut\u00f3bbi j\u00e1tszm\u00e1k"
 
 ### game ###############################################################
 ::game::mc::CloseDatabase				"Adatbázis bezárása"

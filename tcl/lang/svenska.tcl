@@ -2423,6 +2423,7 @@
 
 ### gamehistory ########################################################
 ::game::history::mc::GameHistory		"Partihistoria"
+::game::history::mc::RecentGames	"Senaste partier"
 
 ### game ###############################################################
 ::game::mc::CloseDatabase					"Stäng databasen"

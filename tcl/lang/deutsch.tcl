@@ -2469,6 +2469,7 @@
 
 ### gamehistory ########################################################
 ::game::history::mc::GameHistory	"Partienhistorie"
+::game::history::mc::RecentGames	"Zuletzt ge\u00f6ffnete Partien"
 
 ### game ###############################################################
 ::game::mc::CloseDatabase					"Datenbank schliessen"
