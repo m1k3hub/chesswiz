@@ -62,6 +62,8 @@ set StopSearchTip				"Stop the search (the engine keeps running)"
 set StopTimedOut				"The engine did not stop within %s seconds and was powered down."
 set NumberOfLines				"Number of lines the engine shows"
 set OpponentsView				"Opponents view"
+set MoreLines					"More engine lines"
+set FewerLines				"Fewer engine lines"
 set InsertMoveAsComment		"Insert move as comment"
 set SetupEvalEdges			"Setup evaluation edges"
 set InvalidEdgeValues		"Invalid edge values."
@@ -1746,6 +1748,44 @@ proc InsertMoves {tree what line} {
 	} else {
 		::scidb::engine::snapshot $id $what $line
 	}
+}
+
+
+# The engine the ChessBase keys act on: the running default engine, else the
+# first running one. "" when no engine is running.
+proc KeyboardEngine {} {
+	set running [Running]
+	if {![llength $running]} { return "" }
+	set name [defaultEngine]
+	foreach number $running {
+		if {[set ::engine::${number}::Vars(current:name)] eq $name} { return $number }
+	}
+	return [lindex $running 0]
+}
+
+
+# ChessBase Space / Ctrl+Space: insert the engine's best move (best line of
+# every engine line when all is set) into the game.
+proc InsertBestMove {{all 0}} {
+	variable NumberToTree
+
+	set number [KeyboardEngine]
+	if {$number eq "" || ![info exists NumberToTree($number)]} { return }
+	if {$all} {
+		InsertMoves $NumberToTree($number) all 0
+	} else {
+		InsertMoves $NumberToTree($number) var 0
+	}
+}
+
+
+# ChessBase + / -: one more or one less engine line.
+proc ChangeLineCount {delta} {
+	set number [KeyboardEngine]
+	if {$number eq ""} { return }
+	set n [expr {[MultiPV $number] + $delta}]
+	if {$n < 1} { return }
+	setLines $number $n
 }
 
 

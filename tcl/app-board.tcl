@@ -34,6 +34,11 @@ namespace eval mc {
 set ShowCrosstable			"Show tournament table for this game"
 set StartEngine				"Start chess analysis engine in new window"
 set InsertNullMove			"Insert null move"
+set TakeBack					"Take back move (continuation becomes a variation)"
+set JumpToMove					"Jump to move..."
+set JumpToMoveNumber			"Move number:"
+set AutoReplay					"Automatic replay"
+set StripVarsAndComments	"Remove variations and commentary"
 set SelectStartPosition		"Select Start Position"
 set LoadRandomGame			"Load random game"
 set AddNewGame					"Add New Game..."
@@ -108,6 +113,7 @@ proc build {w width height} {
 	set Vars(layout) Normal
 	set Vars(initialized) 0
 	set Vars(afterid:switched) {}
+	set Vars(afterid) {}
 
 	pack [set canv [tk::canvas $w.c -takefocus 1 -borderwidth 0]] -fill both -expand yes
 	$canv xview moveto 0
@@ -667,7 +673,7 @@ proc goto {step} {
 		} else {
 			variable ::browser::Options
 			after cancel $Vars(afterid)
-			set Vars(afterid) [after $Options(autoplayDelay) [namespace code { goto +1 }]]
+			set Vars(afterid) [after $Options(autoplay:delay) [namespace code { goto +1 }]]
 		}
 	}
 }
@@ -1341,6 +1347,72 @@ proc InsertNullMove {} {
 	if {![::application::pgn::empty?] && ![::scidb::game::query over]} {
 		::move::addMove dialog --
 	}
+}
+
+
+proc TakeBack {} { ::move::takeBack }
+
+
+proc ToggleReplay {} { ToggleAutoPlay }
+
+
+# ChessBase "Ctrl+Shift+Y": variations and commentary go, the main line stays.
+proc StripVariationsAndComments {} {
+	if {[::application::pgn::empty?]} { return }
+	::scidb::game::strip variations
+	::scidb::game::strip comments
+}
+
+
+# ChessBase Ctrl+G: ask for a move number and go to that move of the main
+# line (white's move of that number).
+proc JumpToMove {} {
+	variable JumpNumber_
+
+	set w .application.jumpToMove
+	if {[winfo exists $w]} { raise $w; focus $w.top.sb; return }
+	if {[::application::pgn::empty?]} { return }
+	set JumpNumber_ 1
+
+	set dlg [tk::toplevel $w -class Dialog]
+	set top [::ttk::frame $dlg.top]
+	pack $top
+	::ttk::label $top.l -text $mc::JumpToMoveNumber
+	::ttk::spinbox $top.sb -from 1 -to 9999 -increment 1 -width 5 -justify right \
+		-textvariable [namespace current]::JumpNumber_ -exportselection false
+	::validate::spinboxInt $top.sb -clamp no
+	::theme::configureSpinbox $top.sb
+	::widget::dialogButtons $dlg {ok cancel}
+	$dlg.cancel configure -command [list destroy $dlg]
+	$dlg.ok configure -command [namespace code [list DoJumpToMove $dlg]]
+	::bind $top.sb <Return> [namespace code [list DoJumpToMove $dlg]]
+	grid $top.l  -row 1 -column 1
+	grid $top.sb -row 1 -column 3
+	grid columnconfigure $top {0 2 4} -minsize $::theme::padding
+	grid rowconfigure $top {0 2} -minsize $::theme::padding
+	wm withdraw $dlg
+	wm title $dlg $mc::JumpToMove
+	wm transient $dlg .application
+	wm resizable $dlg false false
+	::util::place $dlg -parent .application -position center
+	wm deiconify $dlg
+	$top.sb selection range 0 end
+	focus $top.sb
+	::ttk::grabWindow $dlg
+	tkwait window $dlg
+	::ttk::releaseGrab $dlg
+}
+
+
+proc DoJumpToMove {dlg} {
+	variable JumpNumber_
+
+	set n $JumpNumber_
+	destroy $dlg
+	if {![string is integer -strict $n] || $n < 1} { return }
+	# move n is reached after white's n-th move, i.e. after 2n-1 plies
+	::scidb::game::go -1 start
+	goto [expr {2*$n - 1}]
 }
 
 

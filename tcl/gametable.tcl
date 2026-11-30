@@ -614,6 +614,7 @@ proc build {path getViewCmd {visibleColumns {}} {args {}}} {
 
 	BindAccelerators $path
 	bind $path <Control-c> [namespace code [list CopySelection $path]]
+	bind $path <Delete> [namespace code [list DeleteSelection $path]]
 	bind $path <Control-v> [namespace code [list PasteSelection $path]]
 	::bind $path <<LanguageChanged>>  [namespace code [list BindAccelerators $path]]
 	::bind $path <<LanguageChanged>> +[namespace code [list RefreshHeader $path 1]]
@@ -1915,6 +1916,35 @@ proc CopySelection {path} {
 	catch { ::game::clipboard::copy $base $variant $numbers }
 	return
 }
+
+# ChessBase Delete in the game list: mark the selected games as deleted
+# (ChessBase scheme only; the Chesswiz scheme keeps the context menu).
+proc DeleteSelection {path} {
+	if {$::application::Options(shortcut:scheme) ne "chessbase"} { return }
+	variable ${path}::Vars
+	set base [base $path]
+	set variant [::scidb::db::get variant?]
+	set view [{*}$Vars(viewcmd) $base $variant]
+	set table [::scrolledtable::table $path]
+	set rows {}
+	foreach item [$table.t selection get] {
+		set row [lindex [$table.t item tag names $item] 0]
+		if {[string is integer -strict $row] && $row >= 0} { lappend rows $row }
+	}
+	if {![llength $rows]} { set rows [list [::scrolledtable::selection $path]] }
+	::widget::busyCursor on
+	try {
+		foreach row [lsort -integer -unique $rows] {
+			if {$row < 0} { continue }
+			set index [::scrolledtable::rowToIndex $path $row]
+			catch { ::scidb::db::set delete $index $view $base $variant 1 }
+		}
+	} finally {
+		::widget::busyCursor off
+	}
+	return -code break
+}
+
 
 proc PasteSelection {path} {
 	set base [base $path]

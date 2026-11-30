@@ -54,13 +54,13 @@ Proc names below are relative to ::application unless prefixed with ::.
 | CERTAIN | Ctrl+F, database | Search games | database::OpenAdvancedSearch | Overrides application find-next only in database tab |
 | CERTAIN | Ctrl+X, database | New database | ::menu::dbNew .application Normal | Input widgets retain cut |
 | CERTAIN | Ctrl+move / Shift+move, board | Variation / overwrite | ::move::releaseSquare | Unmapped: mouse modifier semantics differ; outside keyboard-only scope |
-| CERTAIN | T, board | Take back and turn continuation into variation | — | Unmapped: no exact existing single command verified |
-| CERTAIN | Ctrl+G, board | Jump to numbered move | — | Unmapped: no matching dialog verified |
-| CERTAIN | *, board | Automatic replay | — | Unmapped: no matching controller verified |
-| CERTAIN | Ctrl+Shift+Y, board | Remove variations and commentary | — | Unmapped: no exact combined existing command |
-| CERTAIN | Space / Ctrl+Space, board | Insert engine move / all engines' best variation | analysis::InsertMoves | Unmapped: needs engine/line selection, no global equivalent |
-| CERTAIN | + / -, board with engine | Change engine line count | analysis::setLines | Unmapped: ambiguous with multiple engines |
-| CERTAIN | Delete, game list | Mark selected games deleted | — | Unmapped: board Delete truncates; do not conflate |
+| CERTAIN | T, board | Take back; next move becomes main line, old continuation a variation | ::move::takeBack | Next move entered uses the New Main Line action |
+| CERTAIN | Ctrl+G, board | Jump to numbered move | board::JumpToMove | Small dialog; takes Guess the Move's Ctrl+G on the board in this scheme |
+| CERTAIN | *, board | Automatic replay | board::ToggleReplay | Existing autoplay; also fixed its delay option name |
+| CERTAIN | Ctrl+Shift+Y, board | Remove variations and commentary | board::StripVariationsAndComments | strip variations + strip comments |
+| CERTAIN | Space / Ctrl+Space, board | Insert engine move / all engine lines | analysis::InsertBestMove 0 / 1 | Acts on the running default engine, else the first running one |
+| CERTAIN | + / -, board with engine | Change engine line count | analysis::ChangeLineCount | Same engine choice as Space; keypad +/- too |
+| CERTAIN | Delete, game list | Mark selected games deleted | gamestable::DeleteSelection | ChessBase scheme only; board Delete still truncates |
 | CERTAIN | Home/End, arrows, PageUp/Down, game list | List navigation | Tk list widget bindings | Retained; no board override on lists |
 | CERTAIN | Ctrl+A, game list | Select every game | Tk list widget bindings | Retained; no board override on lists |
 | UNSURE | Unverified, board | Promote variation | pgn::PromoteVariation | Official variations page documents action, not key |

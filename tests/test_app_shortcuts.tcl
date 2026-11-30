@@ -125,14 +125,16 @@ proc ::shortcutTest::Restore {} {
 }
 
 
-tcltest::test shortcuts-keyeditor-ids-registry {all 28 key-editor ids are unchanged registry ids} -setup {
+tcltest::test shortcuts-keyeditor-ids-registry {all 36 key-editor ids are unchanged registry ids} -setup {
 	set expected {
 		nav-back nav-forward nav-fast-back nav-fast-forward nav-start nav-end
 		nav-enter-var nav-leave-var board-flip board-null-move game-new
 		game-save game-replace game-next game-prev game-first game-last
 		annot-comment-after annot-comment-before annot-palette annot-marks
 		annot-good-move annot-bad-move app-quit app-find app-help app-log
-		app-fullscreen
+		app-fullscreen board-take-back board-jump-to-move board-replay
+		annot-strip-all engine-insert-move engine-insert-all
+		engine-more-lines engine-fewer-lines
 	}
 } -body {
 	set missing {}
@@ -144,7 +146,7 @@ tcltest::test shortcuts-keyeditor-ids-registry {all 28 key-editor ids are unchan
 		if {![dict exists $::action::Registry $id]} { lappend missing $id }
 	}
 	list [llength $expected] [expr {[lsort $tableIds] eq [lsort $expected]}] $missing
-} -result {28 1 {}}
+} -result {36 1 {}}
 
 
 tcltest::test shortcuts-saved-overrides {overrides saved before the redesign still apply and drive the menu labels} -setup {
@@ -160,7 +162,7 @@ tcltest::test shortcuts-saved-overrides {overrides saved before the redesign sti
 	list \
 		$::application::keyEditor::Options(shortcut:keys,game-save) \
 		[::application::keyEditor::CurrentKey game-save] \
-		[string match *SaveGame* [::shortcutTest::effective $board <Control-g>]] \
+		[string match *SaveGame* [::shortcutTest::effective $board <Control-Alt-b>]] \
 		[string match *SaveGame* [::shortcutTest::effective $board <Control-s>]] \
 		[::application::keyEditor::CurrentKey app-quit] \
 		[string match *shutdown* [bind .application <Control-j>]] \
@@ -173,7 +175,7 @@ tcltest::test shortcuts-saved-overrides {overrides saved before the redesign sti
 		[::shortcutTest::CascadeAccel NewGame]
 } -cleanup {
 	::shortcutTest::Restore
-} -result [::shortcutTest::Expected {Control-g Control-g 1 0 Control-j 1 F9 1 Control-Alt-g Ctrl+G Ctrl+J F9 Ctrl+Alt+G}]
+} -result [::shortcutTest::Expected {Control-Alt-b Control-Alt-b 1 0 Control-j 1 F9 1 Control-Alt-g Ctrl+Alt+B Ctrl+J F9 Ctrl+Alt+G}]
 
 
 tcltest::test shortcuts-rebind-moves-menu-label {rebinding changes the posted menu accelerator and reset restores it} -setup {
@@ -182,7 +184,7 @@ tcltest::test shortcuts-rebind-moves-menu-label {rebinding changes the posted me
 	set found [::shortcutTest::FindCommand $menu {::action::run game-save}]
 	set before [[lindex $found 0] entrycget [lindex $found 1] -accelerator]
 } -body {
-	::application::keyEditor::SetKey game-save Control-g
+	::application::keyEditor::SetKey game-save Control-Alt-b
 	set rebinding [[lindex $found 0] entrycget [lindex $found 1] -accelerator]
 	::application::keyEditor::ResetAction game-save
 	set reset [[lindex $found 0] entrycget [lindex $found 1] -accelerator]
@@ -190,7 +192,7 @@ tcltest::test shortcuts-rebind-moves-menu-label {rebinding changes the posted me
 } -cleanup {
 	destroy $menu
 	::shortcutTest::Restore
-} -result [::shortcutTest::Expected {Ctrl+S Ctrl+G Ctrl+S}]
+} -result [::shortcutTest::Expected {Ctrl+S Ctrl+Alt+B Ctrl+S}]
 
 
 tcltest::test shortcuts-new-database-new-game {Ctrl+Shift+N/G are the real New Database/New Game bindings} -setup {

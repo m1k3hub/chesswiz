@@ -478,7 +478,10 @@ proc addMove {confirmWindowType san args} {
 		}
 		::board::diagram::finishDrag $board
 		update idletasks
-		if {$Variation} {
+		if {$Variation == 2} {
+			# ChessBase "T": the move just taken back becomes a variation
+			set action "mainline"
+		} elseif {$Variation} {
 			set action "variation"
 		} else {
 			set action [ConfirmReplaceMove $confirmWindowType $opts(-actions)]
@@ -741,6 +744,17 @@ proc nextVariation {} {
 		}
 		set Variation 1
 	}
+}
+
+
+# ChessBase "T" (take back): step one ply back; the next move entered becomes
+# the new main continuation and the old continuation turns into a variation.
+proc takeBack {} {
+	variable Variation
+
+	if {[::scidb::game::position atStart?]} { return }
+	::scidb::game::go -1
+	set Variation 2
 }
 
 

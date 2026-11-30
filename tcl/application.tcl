@@ -519,6 +519,17 @@ proc ApplyShortcutScheme {args} {
 		Control-F10       {::application::board::LoadGame(any) .application prev}
 		Control-z         {::application::pgn::undo}
 		Alt-F2            {::application::ToggleShortcutEngine}
+		t                 {::move::takeBack}
+		Control-g         {::application::board::JumpToMove}
+		asterisk          {::application::board::ToggleReplay}
+		KP_Multiply       {::application::board::ToggleReplay}
+		Control-Shift-Y   {::application::board::StripVariationsAndComments}
+		space             {::application::analysis::InsertBestMove 0}
+		Control-space     {::application::analysis::InsertBestMove 1}
+		plus              {::application::analysis::ChangeLineCount +1}
+		KP_Add            {::application::analysis::ChangeLineCount +1}
+		minus             {::application::analysis::ChangeLineCount -1}
+		KP_Subtract       {::application::analysis::ChangeLineCount -1}
 	} {
 		# FilterKey preserves the sliding variation selector's handling.
 		set command [namespace code [list ShortcutBoardCommand %W %K %s $cmd]]
@@ -580,6 +591,13 @@ proc ShortcutEditingFocus {w} {
 proc ShortcutBoardCommand {w key state script} {
 	# Continue with widget/class editing even if an editable child inherits this tag.
 	if {[ShortcutEditable $w]} { return -code continue }
+	# Plain keys that a focused control needs for itself (Space presses a
+	# button, +/- move a scale or a tree) stay with that control.
+	if {$key in {space plus minus KP_Add KP_Subtract asterisk KP_Multiply t T}
+		&& [winfo class $w] in {TButton Button TCheckbutton Checkbutton TRadiobutton Radiobutton
+										TScale Scale TMenubutton Menubutton TNotebook Listbox Treeview TTreeview}} {
+		return -code continue
+	}
 	# Orientation is independent of the variation selector, which interprets
 	# letter keys as variation indices even when Control is pressed.
 	if {[string match {::application::board::Rotate *} $script]} {

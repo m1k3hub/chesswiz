@@ -173,7 +173,7 @@ tcltest::test key-editor-actions {the action table lists the expected actions} -
 		[expr {"app-find" in $actions}] \
 		[expr {"app-help" in $actions}] \
 		[expr {"app-log" in $actions}]
-} -result {28 1 1 1 1 1 1 1 1 1 1 1 1}
+} -result {36 1 1 1 1 1 1 1 1 1 1 1 1}
 
 tcltest::test key-editor-action-label {action labels come from the mc namespaces, without mnemonics} -body {
 	list \
@@ -210,22 +210,22 @@ tcltest::test key-editor-current-key {the current key follows the scheme and the
 tcltest::test key-editor-current-key-override {an override wins over the scheme key} -setup {
 	::keyEditorTest::scheme chesswiz
 } -body {
-	::application::keyEditor::SetKey game-save Control-g
+	::application::keyEditor::SetKey game-save Control-Alt-b
 	::application::keyEditor::CurrentKey game-save
 } -cleanup {
 	::keyEditorTest::restore
-} -result {Control-g}
+} -result {Control-Alt-b}
 
 tcltest::test key-editor-conflict-override {an override conflicts with another override} -setup {
 	array unset ::application::keyEditor::Options
 	::application::keyEditor::ApplyOverrides
-	set ::application::keyEditor::Options(shortcut:keys,game-save) Control-g
+	set ::application::keyEditor::Options(shortcut:keys,game-save) Control-Alt-b
 } -body {
-	catch {::application::keyEditor::SetKey game-replace Control-g} error
-	list [::application::keyEditor::Conflict game-replace Control-g] $error
+	catch {::application::keyEditor::SetKey game-replace Control-Alt-b} error
+	list [::application::keyEditor::Conflict game-replace Control-Alt-b] $error
 } -cleanup {
 	::keyEditorTest::restore
-} -result {{Ctrl+G is already used by Save as new game} {Ctrl+G is already used by Save as new game}}
+} -result {{Ctrl+Alt+B is already used by Save as new game} {Ctrl+Alt+B is already used by Save as new game}}
 
 tcltest::test key-editor-conflict-scheme {an override conflicts with a scheme key of the active scheme} -body {
 	::application::keyEditor::Conflict board-flip Control-s
@@ -267,7 +267,7 @@ tcltest::test key-editor-no-conflict {a free key and the action's own key do not
 	::keyEditorTest::scheme chesswiz
 } -body {
 	list \
-		[::application::keyEditor::Conflict game-save Control-g] \
+		[::application::keyEditor::Conflict game-save Control-Alt-b] \
 		[::application::keyEditor::Conflict game-save Control-s] \
 		[::application::keyEditor::Conflict game-save Control-S] \
 		[::application::keyEditor::Conflict board-null-move Control-0]
@@ -276,7 +276,7 @@ tcltest::test key-editor-no-conflict {a free key and the action's own key do not
 } -result {{} {} {} {}}
 
 tcltest::test key-editor-set-unknown {an unknown action is rejected} -body {
-	catch {::application::keyEditor::SetKey no-such-action Control-g} error
+	catch {::application::keyEditor::SetKey no-such-action Control-Alt-b} error
 	list $error [array size ::application::keyEditor::Options]
 } -result {{unknown action no-such-action} 0}
 
@@ -303,13 +303,13 @@ tcltest::test key-editor-override-board-tag {a board action override is bound on
 	::keyEditorTest::scheme chesswiz
 	set w $::application::board::Vars(widget:frame)
 } -body {
-	::application::keyEditor::SetKey game-save Control-g
+	::application::keyEditor::SetKey game-save Control-Alt-b
 	list \
-		[string match *SaveGame* [::keyEditorTest::effective $w <Control-g>]] \
-		[string match *FilterKey* [::keyEditorTest::effective $w <Control-g>]] \
-		[string match *ShortcutBoardCommand* [::keyEditorTest::effective $w <Control-g>]] \
+		[string match *SaveGame* [::keyEditorTest::effective $w <Control-Alt-b>]] \
+		[string match *FilterKey* [::keyEditorTest::effective $w <Control-Alt-b>]] \
+		[string match *ShortcutBoardCommand* [::keyEditorTest::effective $w <Control-Alt-b>]] \
 		[string match *SaveGame* [::keyEditorTest::effective $w <Control-s>]] \
-		[bind .application <Control-g>]
+		[bind .application <Control-Alt-b>]
 } -cleanup {
 	::keyEditorTest::restore
 } -result {1 1 0 0 {}}
@@ -318,10 +318,10 @@ tcltest::test key-editor-override-keeps-caps-lock {the new key works with Caps L
 	::keyEditorTest::scheme chesswiz
 	set w $::application::board::Vars(widget:frame)
 } -body {
-	::application::keyEditor::SetKey game-save Control-g
+	::application::keyEditor::SetKey game-save Control-Alt-b
 	list \
-		[string match *SaveGame* [::keyEditorTest::effective $w <Control-g>]] \
-		[string match *SaveGame* [::keyEditorTest::effective $w <Control-G>]]
+		[string match *SaveGame* [::keyEditorTest::effective $w <Control-Alt-b>]] \
+		[string match *SaveGame* [::keyEditorTest::effective $w <Control-Alt-B>]]
 } -cleanup {
 	::keyEditorTest::restore
 } -result {1 1}
@@ -444,12 +444,12 @@ tcltest::test key-editor-set-same {the scheme key itself drops an existing overr
 	set w $::application::board::Vars(widget:frame)
 } -body {
 	set first [::application::keyEditor::SetKey game-save Control-s]
-	::application::keyEditor::SetKey game-save Control-g
+	::application::keyEditor::SetKey game-save Control-Alt-b
 	set second [::application::keyEditor::SetKey game-save Control-s]
 	list $first $second \
 		[info exists ::application::keyEditor::Options(shortcut:keys,game-save)] \
 		[string match *SaveGame* [::keyEditorTest::effective $w <Control-s>]] \
-		[string match *SaveGame* [::keyEditorTest::effective $w <Control-g>]]
+		[string match *SaveGame* [::keyEditorTest::effective $w <Control-Alt-b>]]
 } -cleanup {
 	::keyEditorTest::restore
 } -result {{} {} 0 1 0}
@@ -458,11 +458,11 @@ tcltest::test key-editor-reset {reset restores the scheme binding of the board w
 	::keyEditorTest::scheme chesswiz
 	set w $::application::board::Vars(widget:frame)
 } -body {
-	::application::keyEditor::SetKey game-save Control-g
+	::application::keyEditor::SetKey game-save Control-Alt-b
 	::application::keyEditor::ResetAction game-save
 	list \
 		[info exists ::application::keyEditor::Options(shortcut:keys,game-save)] \
-		[string match *SaveGame* [::keyEditorTest::effective $w <Control-g>]] \
+		[string match *SaveGame* [::keyEditorTest::effective $w <Control-Alt-b>]] \
 		[string match *SaveGame* [::keyEditorTest::effective $w <Control-s>]]
 } -cleanup {
 	::keyEditorTest::restore
@@ -499,12 +499,12 @@ tcltest::test key-editor-reset-all {reset all removes every override and restore
 	::keyEditorTest::scheme chesswiz
 	set w $::application::board::Vars(widget:frame)
 } -body {
-	::application::keyEditor::SetKey game-save Control-g
+	::application::keyEditor::SetKey game-save Control-Alt-b
 	::application::keyEditor::SetKey app-log Control-b
 	::application::keyEditor::ResetAll
 	list \
 		[array size ::application::keyEditor::Options] \
-		[string match *SaveGame* [::keyEditorTest::effective $w <Control-g>]] \
+		[string match *SaveGame* [::keyEditorTest::effective $w <Control-Alt-b>]] \
 		[string match *SaveGame* [::keyEditorTest::effective $w <Control-s>]] \
 		[string match *log* [bind .application <Control-l>]] \
 		[string length [bind .application <Control-b>]]
@@ -516,20 +516,20 @@ tcltest::test key-editor-scheme-switch-keeps-overrides {switching the scheme kee
 	::keyEditorTest::scheme chesswiz
 	set w $::application::board::Vars(widget:frame)
 } -body {
-	::application::keyEditor::SetKey game-save Control-g
+	::application::keyEditor::SetKey game-save Control-Alt-b
 	::keyEditorTest::scheme chessbase
 	set inChessbase [list \
-		[string match *SaveGame* [::keyEditorTest::effective $w <Control-g>]] \
+		[string match *SaveGame* [::keyEditorTest::effective $w <Control-Alt-b>]] \
 		[bind ChessBaseBoard <Control-s>]]
 	::keyEditorTest::scheme chesswiz
 	list $inChessbase \
-		[string match *SaveGame* [::keyEditorTest::effective $w <Control-g>]] \
+		[string match *SaveGame* [::keyEditorTest::effective $w <Control-Alt-b>]] \
 		[string match *SaveGame* [::keyEditorTest::effective $w <Control-s>]] \
 		[bind .application <Control-s>] \
 		$::application::keyEditor::Options(shortcut:keys,game-save)
 } -cleanup {
 	::keyEditorTest::restore
-} -result {{1 {}} 1 0 {} Control-g}
+} -result {{1 {}} 1 0 {} Control-Alt-b}
 
 tcltest::test key-editor-persistence {overrides survive the options writer round trip} -setup {
 	set file [file join $::scidb::test::app::testDir tmp-app keys options.tcl]
@@ -537,7 +537,7 @@ tcltest::test key-editor-persistence {overrides survive the options writer round
 	set w $::application::board::Vars(widget:frame)
 	::keyEditorTest::scheme chesswiz
 } -body {
-	::application::keyEditor::SetKey game-save Control-g
+	::application::keyEditor::SetKey game-save Control-Alt-b
 	::application::keyEditor::SetKey app-quit Control-j
 	set fd [open $file w]
 	::application::keyEditor::WriteOptions $fd
@@ -545,14 +545,14 @@ tcltest::test key-editor-persistence {overrides survive the options writer round
 	# simulate a restart: drop the overrides and their bindings, then load
 	# the file and apply the scheme again
 	array unset ::application::keyEditor::Options
-	foreach s {Control-g Control-G} {
+	foreach s {Control-Alt-b Control-Alt-B} {
 		foreach widget $::application::board::Vars(need-binding) { bind $widget <$s> {} }
 	}
 	foreach s {Control-j Control-J} { bind .application <$s> {} }
 	source $file
 	::application::ApplyShortcutScheme
 	list \
-		[string match *SaveGame* [::keyEditorTest::effective $w <Control-g>]] \
+		[string match *SaveGame* [::keyEditorTest::effective $w <Control-Alt-b>]] \
 		[string match *SaveGame* [::keyEditorTest::effective $w <Control-s>]] \
 		[string match *shutdown* [bind .application <Control-j>]] \
 		[string match *shutdown* [bind .application <Control-Q>]] \
@@ -561,7 +561,7 @@ tcltest::test key-editor-persistence {overrides survive the options writer round
 } -cleanup {
 	file delete -force [file dirname $file]
 	::keyEditorTest::restore
-} -result {1 0 1 0 Control-g 1}
+} -result {1 0 1 0 Control-Alt-b 1}
 
 tcltest::test key-editor-dialog {the dialog lists the actions and captures a new key} -setup {
 	::application::ShortcutPreferences .application
@@ -576,7 +576,7 @@ tcltest::test key-editor-dialog {the dialog lists the actions and captures a new
 	set entry $dlg.content.keys.capture.entry
 	focus -force $entry
 	update
-	event generate $entry <KeyPress> -keysym g -state 0x4
+	event generate $entry <KeyPress> -keysym b -state 0xc
 	update
 	set shown [$entry get]
 	# Apply stores the override and re-binds the key
@@ -587,13 +587,13 @@ tcltest::test key-editor-dialog {the dialog lists the actions and captures a new
 		[$tree item game-save -values] \
 		$shown \
 		$::application::keyEditor::Options(shortcut:keys,game-save) \
-		[string match *SaveGame* [::keyEditorTest::effective $w <Control-g>]] \
+		[string match *SaveGame* [::keyEditorTest::effective $w <Control-Alt-b>]] \
 		[string match *SaveGame* [::keyEditorTest::effective $w <Control-s>]] \
 		[::application::keyEditor::CurrentKey game-save]
 } -cleanup {
 	::keyEditorTest::restore
 	catch {destroy .application.shortcutPreferences}
-} -result {28 Ctrl+G {New key: Ctrl+G} Control-g 1 0 Control-g}
+} -result {36 Ctrl+Alt+B {New key: Ctrl+Alt+B} Control-Alt-b 1 0 Control-Alt-b}
 
 tcltest::test key-editor-dialog-conflict {the dialog reports a conflict and does not apply it} -setup {
 	::application::ShortcutPreferences .application
@@ -628,7 +628,7 @@ tcltest::test key-editor-dialog-reset {the dialog resets one row and all rows} -
 	set tree $dlg.content.keys.list.tree
 	set w $::application::board::Vars(widget:frame)
 	::keyEditorTest::scheme chesswiz
-	::application::keyEditor::SetKey game-save Control-g
+	::application::keyEditor::SetKey game-save Control-Alt-b
 	update
 } -body {
 	$tree selection set game-save
@@ -639,7 +639,7 @@ tcltest::test key-editor-dialog-reset {the dialog resets one row and all rows} -
 		[array size ::application::keyEditor::Options] \
 		[string match *SaveGame* [::keyEditorTest::effective $w <Control-s>]] \
 		[$tree item game-save -values]]
-	::application::keyEditor::SetKey game-save Control-g
+	::application::keyEditor::SetKey game-save Control-Alt-b
 	::application::keyEditor::SetKey app-log Control-b
 	$dlg.content.keys.buttons.resetAll invoke
 	update

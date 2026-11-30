@@ -126,6 +126,14 @@ variable Actions {
 	{annot-comment-before	::application::pgn::mc::EditCommentBefore	board		Control-Shift-c		Control-Shift-A		{::application::pgn::editComment before}}
 	{annot-palette			::application::pgn::mc::EditAnnotation	board		Control-a				{}						{::application::pgn::editAnnotation}}
 	{annot-marks			::marks::mc::MarksPalette					board		Control-m				{}						{::application::pgn::openMarksPalette}}
+	{board-take-back		::application::board::mc::TakeBack			chessbase	{}						t						{::move::takeBack}}
+	{board-jump-to-move	::application::board::mc::JumpToMove		chessbase	{}						Control-g			{::application::board::JumpToMove}}
+	{board-replay			::application::board::mc::AutoReplay		chessbase	{}						asterisk				{::application::board::ToggleReplay}}
+	{annot-strip-all		::application::board::mc::StripVarsAndComments chessbase {}				Control-Shift-Y	{::application::board::StripVariationsAndComments}}
+	{engine-insert-move	::application::analysis::mc::Add(move)	chessbase	{}						space					{::application::analysis::InsertBestMove 0}}
+	{engine-insert-all	::application::analysis::mc::Add(all)		chessbase	{}						Control-space		{::application::analysis::InsertBestMove 1}}
+	{engine-more-lines	::application::analysis::mc::MoreLines	chessbase	{}						plus					{::application::analysis::ChangeLineCount +1}}
+	{engine-fewer-lines	::application::analysis::mc::FewerLines	chessbase	{}						minus					{::application::analysis::ChangeLineCount -1}}
 	{annot-good-move		::annotation::mc::Nag(1)					chessbase	{}						exclam				{::annotation::addNag infix 1}}
 	{annot-bad-move			::annotation::mc::Nag(2)					chessbase	{}						question				{::annotation::addNag infix 2}}
 	{app-quit				::menu::mc::Quit							app		Control-q				Control-q			{::application::shutdown}}
