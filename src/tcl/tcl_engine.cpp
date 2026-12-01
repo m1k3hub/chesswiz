@@ -626,6 +626,20 @@ namespace {
 }
 
 
+// The engine's lines belong to the position it was analysing. When the game
+// moved on (or the line cannot be attached here) the line is skipped instead
+// of violating the preconditions of Game::addVariation/mergeVariation.
+static bool
+canInsertLine(Game const& game, MoveList const& moves, move::Position pos)
+{
+	if (moves.isEmpty())
+		return false;
+	if (pos == move::Ante && !game.isAfterLineStart())
+		return false;
+	return game.isValidVariation(moves, pos);
+}
+
+
 static void
 mergeVariation(Game& game, MoveList moves)
 {
@@ -640,7 +654,8 @@ mergeVariation(Game& game, MoveList moves)
 		pos = move::Ante;
 	}
 
-	game.mergeVariation(moves, pos);
+	if (canInsertLine(game, moves, pos))
+		game.mergeVariation(moves, pos);
 }
 
 
@@ -667,24 +682,32 @@ addVariation(Game& game, MoveList moves, bool opponentsView)
 		pos = move::Ante;
 	}
 
-	game.addVariation(moves, pos);
+	if (pos == move::Post && game.isBeforeLineEnd())
+	{
+		// an alternative to a move that is already played (or already a
+		// variation here) adds nothing
+		if (moves[0] == game.nextMove())
+			return;
+
+		for (unsigned i = 0, n = game.subVariationCount(); i < n; ++i)
+		{
+			if (moves[0] == game.nextMove(i))
+				return;
+		}
+	}
+
+	if (canInsertLine(game, moves, pos))
+		game.addVariation(moves, pos);
 }
 
 
 static void
 addVariation(Game& game, Move move, bool opponentsView)
 {
-	if (opponentsView)
-	{
-		MoveList moves;
-		moves.append(Move::null());
-		moves.append(move);
-		game.addVariation(moves);
-	}
-	else
-	{
-		game.addVariation(move);
-	}
+	// the line version also handles the end of a line and invalid lines
+	MoveList moves;
+	moves.append(move);
+	addVariation(game, moves, opponentsView);
 }
 
 
