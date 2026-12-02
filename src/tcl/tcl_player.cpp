@@ -165,7 +165,7 @@ getMinMax(Tcl_Interp* ti, Tcl_Obj* val, int& min, int& max, char const* msg)
 		|| Tcl_GetIntFromObj(ti, objs[0], &min) != TCL_OK
 		|| Tcl_GetIntFromObj(ti, objs[1], &max) != TCL_OK)
 	{
-		error(CmdFilter, nullptr, nullptr, msg);
+		error(CmdFilter, nullptr, nullptr, "%s", msg);
 		return false;
 	}
 	return true;

@@ -347,7 +347,7 @@ DatabaseCodec::makeCodec(mstl::string const& name, Mode mode)
 		case format::Pgn:				return new sci::Codec;
 		case format::Scidb:			return mode == Existing ? sci::Codec::makeCodec(name) : new sci::Codec;
 		case format::Scid3:			return new si3::Codec;
-		case format::Invalid:		M_THROW(Exception("unexpected file format " + ext));
+		case format::Invalid:		M_THROW(Exception("unexpected file format %s", ext.c_str()));
 	}
 
 	return nullptr; // unreachable
@@ -399,7 +399,7 @@ DatabaseCodec::getAttributes(	mstl::string const& filename,
 			return Reader::getAttributes(filename, numGames, description);
 
 		case format::Invalid:
-			M_THROW(Exception("unexpected file format " + ext));
+			M_THROW(Exception("unexpected file format %s", ext.c_str()));
 	}
 
 	return false; // never reeached
@@ -422,7 +422,7 @@ DatabaseCodec::getSuffixes(mstl::string const& filename, StringList& result)
 		case format::Scid3:			// fallthru
 		case format::Scid4:			si3::Codec::getSuffixes(filename, result); break;
 		case format::Pgn:				result.push_back(ext); break;
-		case format::Invalid:		M_THROW(Exception("unexpected file format " + ext));
+		case format::Invalid:		M_THROW(Exception("unexpected file format %s", ext.c_str()));
 	}
 
 	if (::isupper(ext.front()))

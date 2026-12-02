@@ -971,7 +971,7 @@ CreateBusy(
 {
     Busy *busyPtr;
     int length, x, y;
-    const char *fmt;
+    bool isTop;
     char *name;
     Tk_Window tkBusy, tkChild, tkParent;
     Window parent;
@@ -981,13 +981,12 @@ CreateBusy(
     x = y = 0;
     length = strlen(Tk_Name(tkRef));
     name = static_cast<char*>(ckalloc(length + 6));
-    if (Tk_IsTopLevel(tkRef)) {
-	fmt = "_Busy";		/* Child */
+    isTop = Tk_IsTopLevel(tkRef);
+    if (isTop) {
 	tkParent = tkRef;
     } else {
 	Tk_Window tkwin;
 
-	fmt = "%s_Busy";	/* Sibling */
 	tkParent = Tk_Parent(tkRef);
 	for (tkwin = tkRef; (tkwin != nullptr) && !Tk_IsTopLevel(tkwin);
 		tkwin = Tk_Parent(tkwin)) {
@@ -1002,7 +1001,11 @@ CreateBusy(
 	    tkChild = NextChild(tkChild)) {
 	Tk_MakeWindowExist(tkChild);
     }
-    sprintf(name, fmt, Tk_Name(tkRef));
+    if (isTop) {
+	snprintf(name, length + 6, "_Busy");
+    } else {
+	snprintf(name, length + 6, "%s_Busy", Tk_Name(tkRef));
+    }
     tkBusy = Tk_CreateWindow(interp, tkParent, name, nullptr);
     ckfree(name);
 

@@ -648,7 +648,7 @@ inline char const* language_tag(unsigned code)
 inline void append_step(mstl::string& out, unsigned ms)
 {
 	char buf[32];
-	sprintf(buf, "Step: %u\n", ms);
+	snprintf(buf, sizeof(buf), "Step: %u\n", ms);
 	out += buf;
 }
 
@@ -662,7 +662,7 @@ inline void write_board_sync(mstl::string& out, mstl::string const& mediaId,
 	for (unsigned i = 0; i < timeline.size(); ++i)
 	{
 		char buf[32];
-		sprintf(buf, "Step: %u\n", timeline[i]);
+		snprintf(buf, sizeof(buf), "Step: %u\n", timeline[i]);
 		out += buf;
 	}
 	for (unsigned i = 0; i < events.size(); ++i)
@@ -674,7 +674,7 @@ inline void write_board_sync(mstl::string& out, mstl::string const& mediaId,
 			case BoardAction:
 				for (unsigned a = 0; a < e.arrows.size(); ++a)
 				{
-					sprintf(buf, "Arrow: %d, %u, ",
+					snprintf(buf, sizeof(buf), "Arrow: %d, %u, ",
 						static_cast<int>(e.timestampMs + 0.5),
 						e.arrows[a].style);
 					out += buf;
@@ -685,7 +685,7 @@ inline void write_board_sync(mstl::string& out, mstl::string const& mediaId,
 				}
 				for (unsigned m = 0; m < e.marks.size(); ++m)
 				{
-					sprintf(buf, "Mark: %d, %u, ",
+					snprintf(buf, sizeof(buf), "Mark: %d, %u, ",
 						static_cast<int>(e.timestampMs + 0.5),
 						e.marks[m].style);
 					out += buf;
@@ -696,7 +696,7 @@ inline void write_board_sync(mstl::string& out, mstl::string const& mediaId,
 			case Annotation:
 				if (!e.text.empty())
 				{
-					sprintf(buf, "Comment: %d, %s, %s, \"",
+					snprintf(buf, sizeof(buf), "Comment: %d, %s, %s, \"",
 						static_cast<int>(e.timestampMs + 0.5),
 						e.textBefore ? "pre" : "post",
 						language_tag(e.language));
@@ -706,13 +706,13 @@ inline void write_board_sync(mstl::string& out, mstl::string const& mediaId,
 				}
 				if (e.moveGlyph)
 				{
-					sprintf(buf, "Symbols: %d, %u\n",
+					snprintf(buf, sizeof(buf), "Symbols: %d, %u\n",
 						static_cast<int>(e.timestampMs + 0.5), e.moveGlyph);
 					out += buf;
 				}
 				if (e.medalBits)
 				{
-					sprintf(buf, "Symbols: %d, %u\n",
+					snprintf(buf, sizeof(buf), "Symbols: %d, %u\n",
 						static_cast<int>(e.timestampMs + 0.5), e.medalBits);
 					out += buf;
 				}
@@ -721,11 +721,11 @@ inline void write_board_sync(mstl::string& out, mstl::string const& mediaId,
 			case UnAnnotate:
 			case AddAnnoText:
 			case WebOrigin:
-				sprintf(buf, "Reset: %d\n", static_cast<int>(e.timestampMs + 0.5));
+				snprintf(buf, sizeof(buf), "Reset: %d\n", static_cast<int>(e.timestampMs + 0.5));
 				out += buf;
 				break;
 			case SyncCounter:
-				sprintf(buf, "Step: %d\n", static_cast<int>(e.timestampMs + 0.5));
+				snprintf(buf, sizeof(buf), "Step: %d\n", static_cast<int>(e.timestampMs + 0.5));
 				out += buf;
 				break;
 		}

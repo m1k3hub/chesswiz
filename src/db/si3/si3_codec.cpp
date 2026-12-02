@@ -128,7 +128,7 @@ static void
 checkNamebase(unsigned maxFrequency, char const* msg)
 {
 	if (maxFrequency > MaxFrequency)
-		IO_RAISE(Namebase, Encoding_Failed, msg);
+		IO_RAISE(Namebase, Encoding_Failed, "%s", msg);
 }
 
 

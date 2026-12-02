@@ -75,7 +75,7 @@ char ErrorText[96] = "";
 
 void recordError(HRESULT hr)
 {
-    sprintf(ErrorText, "Media Foundation error 0x%08lx.", static_cast<unsigned long>(hr));
+    snprintf(ErrorText, sizeof(ErrorText), "Media Foundation error 0x%08lx.", static_cast<unsigned long>(hr));
 }
 
 
@@ -291,7 +291,7 @@ int getEngine(Tcl_Interp* ti, char const* name)
     } else if (strcmp(name, "error-text") == 0) {
         if (failed) {
             char text[128];
-            sprintf(text, "Media Foundation error %u (%s; HRESULT 0x%08lx).",
+            snprintf(text, sizeof(text), "Media Foundation error %u (%s; HRESULT 0x%08lx).",
                 unsigned(error->GetErrorCode()), engineErrorName(error->GetErrorCode()),
                 static_cast<unsigned long>(error->GetExtendedErrorCode()));
             Tcl_SetObjResult(ti, Tcl_NewStringObj(text, -1));

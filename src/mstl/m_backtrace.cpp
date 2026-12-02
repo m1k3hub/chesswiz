@@ -134,7 +134,14 @@ namespace {
 struct pstream : public iostream
 {
 	pstream(string const& cmd) { m_fp = ::popen(cmd.c_str(), "r"); }
-	~pstream() throw() { ::fclose(m_fp); }
+	~pstream() throw()
+	{
+		if (m_fp)
+		{
+			::pclose(m_fp);
+			m_fp = 0;
+		}
+	}
 
 	bool is_open() const { return m_fp != 0; }
 };
@@ -540,9 +547,8 @@ mstl::backtrace::symbols_gdb()
 {
 	char const GDB_Script[] = "set width 5000\nbacktrace\nquit\n";
 
-	char script_name[128];
-	snprintf(script_name, sizeof(script_name), "/tmp/gdb-script.%ld", long(::getpid()));
-	int fd = ::open(script_name, O_WRONLY | O_CREAT | O_TRUNC, 0770);
+	char script_name[] = "/tmp/gdb-script.XXXXXX";
+	int fd = ::mkstemp(script_name);
 	if (fd == -1)
 		return false;
 	::write(fd, GDB_Script, sizeof(GDB_Script) - 1);
@@ -550,11 +556,17 @@ mstl::backtrace::symbols_gdb()
 
 	string cmd(gdb_cmd(script_name));
 	if (cmd.empty())
+	{
+		::unlink(script_name);
 		return false;
+	}
 
 	pstream strm(cmd);
 	if (!strm.is_open())
+	{
+		::unlink(script_name);
 		return false;
+	}
 
 //	m_skip = 4;	seems to be too much on some systems
 

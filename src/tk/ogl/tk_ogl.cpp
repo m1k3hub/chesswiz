@@ -7,6 +7,7 @@
 
 // ======================================================================
 // Copyright: (C) 2011-2013 Gregor Cramer
+// Modified for Chesswiz, 2026; see docs/UPSTREAM.md
 // ======================================================================
 
 // ======================================================================
@@ -2850,7 +2851,7 @@ ogl_loadBitmapFont(	Ogl const* ogl,
 	if (!strchr (fontname, '-'))
 	{
 		// Font specification does not seem to be in XLFD notation.
-		sprintf(simpleFont, "-*-%s-%s-%c-*-*-%s-*-*-*-*-*-*-*", fontname, weight, slant[0], fontsize);
+		snprintf(simpleFont, sizeof(simpleFont), "-*-%s-%s-%c-*-*-%s-*-*-*-*-*-*-*", fontname, weight, slant[0], fontsize);
 		name = simpleFont;
 	}
 	else
@@ -2858,7 +2859,7 @@ ogl_loadBitmapFont(	Ogl const* ogl,
 		name = (char const*)fontname;
 	}
 
-	sprintf(msgStr, "FontName: %s\n", name);
+	snprintf(msgStr, sizeof(msgStr), "FontName: %s\n", name);
 	assert(name);
 
 #if defined(__unix__)
@@ -2869,7 +2870,7 @@ ogl_loadBitmapFont(	Ogl const* ogl,
 	first = fontinfo->min_char_or_byte2;
 	last = fontinfo->max_char_or_byte2;
 
-	sprintf(msgStr, "Font: (%d, %d)\n", first, last);
+	snprintf(msgStr, sizeof(msgStr), "Font: (%d, %d)\n", first, last);
 
 #elif defined(__WIN32__)
 
@@ -2898,7 +2899,7 @@ ogl_loadBitmapFont(	Ogl const* ogl,
 	first = tm.tmFirstChar;
 	last = tm.tmLastChar;
 
-	sprintf(msgStr, "Font: %s Size: %d (%d, %d)\n", fa.family, fa.size, first, last);
+	snprintf(msgStr, sizeof(msgStr), "Font: %s Size: %d (%d, %d)\n", fa.family, fa.size, first, last);
 
 #elif defined(__MacOSX__)
 

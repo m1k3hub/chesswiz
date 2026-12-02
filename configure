@@ -1902,7 +1902,7 @@ proc checkGCC {cc} {
         # kernel headers from user space" warning (the inventor
         # of this warning has no serious experience in software
         # development).
-        foreach opt {-fno-stack-protector -Wno-cpp} {
+        foreach opt {-fstack-protector-strong -Wno-cpp} {
             if {[ProbeGCC TestCompilerFlag $cc [list %FLAG% $opt]]} {
                 set compiler($opt) $opt
             }
@@ -2020,7 +2020,7 @@ proc writeMakefile {success} {
     global option defaults environment package compiler warnings
     global feature configure subdir tcl_platform engines bitmode
 
-    set extra_c_flags "-pipe -Wno-format-security"
+    set extra_c_flags "-pipe"
     foreach opt [array names compiler -*] {
         if {[string length $compiler($opt)]} {
             Append extra_c_flags $compiler($opt)

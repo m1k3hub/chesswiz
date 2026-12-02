@@ -71,7 +71,7 @@ startRoutine(Thread::Runnable& runnable, mstl::exception*& exception)
 	{
 		fprintf(stderr, "*** exception catched in worker thread ***\n");
 		fprintf(stderr, "%s\n", exc.what());
-		exception = new mstl::exception(exc.what());
+		exception = new mstl::exception("%s", exc.what());
 	}
 	catch (...)
 	{
