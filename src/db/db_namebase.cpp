@@ -37,10 +37,82 @@
 #include "m_cast.h"
 #include "m_assert.h"
 
+#include <algorithm>
+#include <stdint.h>
 #include <string.h>
 #include <ctype.h>
 
 using namespace db;
+
+
+static unsigned const HashThreshold = 64;
+
+
+inline static uint64_t
+hashBytes(char const* s, unsigned len)
+{
+	uint64_t h = 14695981039346656037ULL;
+	for (unsigned i = 0; i < len; ++i)
+	{
+		h ^= static_cast<unsigned char>(s[i]);
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+
+inline static uint64_t
+hashMix(uint64_t h, uint64_t v)
+{
+	h ^= v;
+	h *= 1099511628211ULL;
+	return h;
+}
+
+
+inline static uint64_t
+hashName(mstl::string const& s)
+{
+	return hashBytes(s.c_str(), s.size());
+}
+
+
+inline static uint64_t
+hashKey(NamebaseSite::Key const& k)
+{
+	return hashMix(hashName(k.name), uint64_t(k.value));
+}
+
+
+inline static uint64_t
+hashKey(NamebaseEvent::Key const& k)
+{
+	return hashMix(hashMix(hashName(k.name), uint64_t(k.value.m_key)), uintptr_t(k.value.m_site));
+}
+
+
+inline static uint64_t
+hashKey(NamebasePlayer::Key const& k)
+{
+	uint32_t fid = k.value.m_fideIdFlag ? k.fideID : 0u;
+	return hashMix(hashMix(hashName(k.name), uint64_t(k.value.m_key & NamebasePlayer::SortMask)), uint64_t(fid));
+}
+
+
+template <typename EntryT, typename KeyT>
+inline static EntryT*
+findInHash(mstl::vector<Namebase::Entry*> const& table, KeyT const& key, uint64_t h)
+{
+	unsigned mask = table.size() - 1;
+	unsigned slot = unsigned(h) & mask;
+	while (Namebase::Entry* e = table[slot])
+	{
+		if (*static_cast<EntryT const*>(e) == key)
+			return static_cast<EntryT*>(e);
+		slot = (slot + 1) & mask;
+	}
+	return nullptr;
+}
 
 
 static bool
@@ -106,6 +178,8 @@ Namebase::Namebase(Type type)
 	,m_nextId(0)
 	,m_maxUsage(0)
 	,m_used(0)
+	,m_hashCount(0)
+	,m_unsorted(false)
 	,m_isConsistent(true)
 	,m_isPrepared(false)
 //	,m_freeSetIsEmpty(true)
@@ -168,9 +242,161 @@ Namebase::beforeClear()
 }
 
 
+uint64_t
+Namebase::hashEntry(Entry const* e) const
+{
+	switch (m_type)
+	{
+		case Site:
+			return hashMix(hashName(e->name()), uint64_t(static_cast<SiteEntry const*>(e)->m_value));
+
+		case Event:
+		{
+			EventEntry const* ev = static_cast<EventEntry const*>(e);
+			return hashMix(hashMix(hashName(ev->name()), uint64_t(ev->m_value.m_key)), uintptr_t(ev->m_value.m_site));
+		}
+
+		case Player:
+		{
+			PlayerEntry const* pe = static_cast<PlayerEntry const*>(e);
+			uint32_t fid = (pe->m_fideIdFlag && pe->m_player) ? pe->m_player->fideID() : 0u;
+			return hashMix(hashMix(hashName(pe->name()), uint64_t(pe->m_value & NamebasePlayer::SortMask)), uint64_t(fid));
+		}
+
+		case Annotator:
+		case Round:
+			return hashName(e->name());
+	}
+
+	return hashName(e->name());
+}
+
+
+void
+Namebase::rehashHash(unsigned newCap) const
+{
+	List next(newCap, static_cast<Entry*>(nullptr));
+	unsigned mask = newCap - 1;
+
+	for (unsigned i = 0; i < m_hash.size(); ++i)
+	{
+		if (Entry* e = m_hash[i])
+		{
+			unsigned slot = unsigned(hashEntry(e)) & mask;
+			while (next[slot])
+				slot = (slot + 1) & mask;
+			next[slot] = e;
+		}
+	}
+
+	m_hash.swap(next);
+}
+
+
+void
+Namebase::buildHash() const
+{
+	unsigned cap = 256;
+	unsigned need = m_list.size() * 2 + 16;
+	while (cap < need)
+		cap <<= 1;
+
+	m_hash.clear();
+	m_hash.resize(cap, static_cast<Entry*>(nullptr));
+	m_hashCount = 0;
+	unsigned mask = cap - 1;
+
+	for (unsigned i = 0; i < m_list.size(); ++i)
+	{
+		Entry* e = m_list[i];
+		unsigned slot = unsigned(hashEntry(e)) & mask;
+		while (m_hash[slot])
+			slot = (slot + 1) & mask;
+		m_hash[slot] = e;
+		++m_hashCount;
+	}
+}
+
+
+void
+Namebase::hashInsert(Entry* entry) const
+{
+	if (m_hash.empty())
+		buildHash();
+
+	if ((m_hashCount + 1) * 2 >= m_hash.size())
+		rehashHash(m_hash.size() << 1);
+
+	unsigned mask = m_hash.size() - 1;
+	unsigned slot = unsigned(hashEntry(entry)) & mask;
+	while (m_hash[slot])
+		slot = (slot + 1) & mask;
+	m_hash[slot] = entry;
+	++m_hashCount;
+}
+
+
+void
+Namebase::clearHash() const
+{
+	if (!m_hash.empty())
+	{
+		List empty;
+		m_hash.swap(empty);
+		m_hashCount = 0;
+	}
+}
+
+
+void
+Namebase::doSort() const
+{
+	if (!m_unsorted)
+		return;
+
+	Entry** first = m_list.data();
+	Entry** last = first + m_list.size();
+
+	switch (m_type)
+	{
+		case Player:
+			std::sort(first, last,
+				[](Entry const* a, Entry const* b) {
+					return *static_cast<PlayerEntry const*>(a) < *static_cast<PlayerEntry const*>(b);
+				});
+			break;
+
+		case Site:
+			std::sort(first, last,
+				[](Entry const* a, Entry const* b) {
+					return *static_cast<SiteEntry const*>(a) < *static_cast<SiteEntry const*>(b);
+				});
+			break;
+
+		case Event:
+			std::sort(first, last,
+				[](Entry const* a, Entry const* b) {
+					return *static_cast<EventEntry const*>(a) < *static_cast<EventEntry const*>(b);
+				});
+			break;
+
+		case Annotator:
+		case Round:
+			std::sort(first, last,
+				[](Entry const* a, Entry const* b) {
+					return *a < *b;
+				});
+			break;
+	}
+
+	m_unsorted = false;
+}
+
+
 unsigned
 Namebase::linkPlayerVariants(mstl::vector<unsigned>* ambiguous)
 {
+	ensureSorted();
 	M_REQUIRE(type() == Player);
 
 	unsigned linked = 0;
@@ -204,6 +430,7 @@ Namebase::linkPlayerVariants(mstl::vector<unsigned>* ambiguous)
 bool
 Namebase::linkPlayer(unsigned index, db::Player* player)
 {
+	ensureSorted();
 	M_REQUIRE(type() == Player);
 	M_REQUIRE(index < m_list.size());
 	M_REQUIRE(player);
@@ -230,6 +457,7 @@ Namebase::reserve(unsigned size, unsigned limit)
 unsigned
 Namebase::findMatches(mstl::string const& name, Matches& result, unsigned maxMatches) const
 {
+	ensureSorted();
 	if (maxMatches == 0)
 		return 0;
 
@@ -366,6 +594,29 @@ Namebase::insertSite(mstl::string const& name,
 	{
 		NamebaseSite::Key key(name, country);
 
+		if (!m_hash.empty() || m_list.size() >= HashThreshold)
+		{
+			if (m_hash.empty())
+				buildHash();
+
+			if (SiteEntry* existing = findInHash<SiteEntry>(m_hash, key, hashKey(key)))
+				return existing;
+
+			if (m_list.size() >= limit)
+				return nullptr;
+
+			entry = makeSiteEntry(name, p);
+			entry->m_value = key.value;
+			entry->m_id = id == InvalidId ? nextFreeId() : id;
+			reserve(m_list.size() + 1, limit);
+			m_list.push_back(entry);
+			hashInsert(entry);
+			m_unsorted = true;
+			m_isConsistent = false;
+			m_isModified = true;
+			return entry;
+		}
+
 		List::iterator i = mstl::lower_bound(m_list.begin(), m_list.end(), key);
 
 		if (i != m_list.end() && *static_cast<SiteEntry const*>(*i) == key)
@@ -384,6 +635,8 @@ Namebase::insertSite(mstl::string const& name,
 	}
 	else
 	{
+		ensureSorted();
+		clearHash();
 		m_list.push_back(entry = makeSiteEntry(name, p));
 		entry->m_value = country;
 
@@ -424,6 +677,29 @@ Namebase::insertEvent(	mstl::string const& name,
 	{
 		NamebaseEvent::Key key(name, type, dateYear, dateMonth, dateDay, timeMode, eventMode, site);
 
+		if (!m_hash.empty() || m_list.size() >= HashThreshold)
+		{
+			if (m_hash.empty())
+				buildHash();
+
+			if (EventEntry* existing = findInHash<EventEntry>(m_hash, key, hashKey(key)))
+				return existing;
+
+			if (m_list.size() >= limit)
+				return nullptr;
+
+			entry = makeEventEntry(name);
+			entry->m_value = key.value;
+			entry->m_id = id == InvalidId ? nextFreeId() : id;
+			reserve(m_list.size() + 1, limit);
+			m_list.push_back(entry);
+			hashInsert(entry);
+			m_unsorted = true;
+			m_isConsistent = false;
+			m_isModified = true;
+			return entry;
+		}
+
 		List::iterator i = mstl::lower_bound(m_list.begin(), m_list.end(), key);
 
 		if (i != m_list.end() && *static_cast<EventEntry const*>(*i) == key)
@@ -442,6 +718,8 @@ Namebase::insertEvent(	mstl::string const& name,
 	}
 	else
 	{
+		ensureSorted();
+		clearHash();
 		m_list.push_back(entry = makeEventEntry(name));
 
 		entry->m_value.m_dateYear = Date::encodeYearTo10Bits(dateYear);
@@ -597,6 +875,37 @@ Namebase::insertPlayer(	mstl::string const& name,
 		NamebasePlayer::Key key(name, fideID, federation, title, type, sex,
 										fideIdFlag, federationFlag, titleFlag, typeFlag, sexFlag);
 
+		if (!m_hash.empty() || m_list.size() >= HashThreshold)
+		{
+			if (m_hash.empty())
+				buildHash();
+
+			if (PlayerEntry* existing = findInHash<PlayerEntry>(m_hash, key, hashKey(key)))
+				return existing;
+
+			if (m_list.size() >= limit)
+				return nullptr;
+
+			entry = makePlayerEntry(name, p);
+			entry->m_id = id == InvalidId ? nextFreeId() : id;
+			entry->m_federation = federation;
+			entry->m_title = title;
+			entry->m_species = type;
+			entry->m_sex = sex;
+			entry->m_federationFlag = federationFlag;
+			entry->m_titleFlag = titleFlag;
+			entry->m_speciesFlag = typeFlag;
+			entry->m_sexFlag = sexFlag;
+			entry->m_fideIdFlag = fideIdFlag;
+			reserve(m_list.size() + 1, limit);
+			m_list.push_back(entry);
+			hashInsert(entry);
+			m_unsorted = true;
+			m_isConsistent = false;
+			m_isModified = true;
+			return entry;
+		}
+
 		List::iterator i = mstl::lower_bound(m_list.begin(), m_list.end(), key);
 
 		if (i != m_list.end() && *static_cast<PlayerEntry const*>(*i) == key)
@@ -612,6 +921,8 @@ Namebase::insertPlayer(	mstl::string const& name,
 	}
 	else
 	{
+		ensureSorted();
+		clearHash();
 		m_list.push_back(entry = makePlayerEntry(name, p));
 	}
 
@@ -627,6 +938,7 @@ Namebase::insertPlayer(	mstl::string const& name,
 	entry->m_fideIdFlag = fideIdFlag;
 
 #ifdef SCI_NAMEBASE_FIX
+	if (!limit)
 	{
 		unsigned i = size() - 1;
 
@@ -667,6 +979,28 @@ Namebase::insert(mstl::string const& name, unsigned id, unsigned limit)
 	M_REQUIRE(name.size() <= NamebaseEntry::MaxNameLength);
 //	M_REQUIRE(limit == 0 || id == InvalidId || id < limit);
 
+	if (!m_hash.empty() || m_list.size() >= HashThreshold)
+	{
+		if (m_hash.empty())
+			buildHash();
+
+		if (Entry* existing = findInHash<Entry>(m_hash, name, hashName(name)))
+			return existing;
+
+		if (limit <= m_list.size())
+			return nullptr;
+
+		Entry* entry = makeEntry(name);
+		entry->m_id = id == InvalidId ? nextFreeId() : id;
+		reserve(m_list.size() + 1, limit);
+		m_list.push_back(entry);
+		hashInsert(entry);
+		m_unsorted = true;
+		m_isConsistent = false;
+		m_isModified = true;
+		return entry;
+	}
+
 	List::iterator i = mstl::lower_bound(m_list.begin(), m_list.end(), name);
 
 	if (i != m_list.end() && *i == name)
@@ -693,6 +1027,8 @@ Namebase::insert(mstl::string const& name, unsigned id, unsigned limit)
 Namebase::Entry const*
 Namebase::append(mstl::string const& name, unsigned id)
 {
+	ensureSorted();
+	clearHash();
 	M_REQUIRE(!isReadonly());
 	M_REQUIRE(this->type() != Site);
 	M_REQUIRE(this->type() != Event);
@@ -720,6 +1056,7 @@ Namebase::findPlayerIndex(	mstl::string const& name,
 									species::ID type,
 									sex::ID sex) const
 {
+	ensureSorted();
 	M_REQUIRE(this->type() == Player);
 
 	NamebasePlayer::Key key(name,
@@ -751,6 +1088,7 @@ Namebase::findEventIndex(	mstl::string const& name,
 									event::Mode eventMode,
 									NamebaseSite const* site) const
 {
+	ensureSorted();
 	M_REQUIRE(this->type() == Event);
 	M_REQUIRE(site);
 
@@ -768,6 +1106,7 @@ Namebase::findEventIndex(	mstl::string const& name,
 int
 Namebase::findSiteIndex(mstl::string const& name, country::Code country) const
 {
+	ensureSorted();
 	M_REQUIRE(this->type() == Site);
 
 	NamebaseSite::Key key(name, country);
@@ -784,6 +1123,7 @@ Namebase::findSiteIndex(mstl::string const& name, country::Code country) const
 int
 Namebase::findAnnotatorIndex(mstl::string const& name) const
 {
+	ensureSorted();
 	M_REQUIRE(this->type() == Annotator);
 
 	List::const_iterator i = mstl::lower_bound(m_list.begin(), m_list.end(), name);
@@ -798,6 +1138,7 @@ Namebase::findAnnotatorIndex(mstl::string const& name) const
 NamebaseSite const*
 Namebase::findSite(mstl::string const& name, country::Code country) const
 {
+	ensureSorted();
 	M_REQUIRE(this->type() == Site);
 
 	NamebaseSite::Key key(name, country);
@@ -814,6 +1155,7 @@ Namebase::findSite(mstl::string const& name, country::Code country) const
 int
 Namebase::search(mstl::string const& name, unsigned startIndex) const
 {
+	ensureSorted();
 	M_REQUIRE(startIndex == InvalidIndex || startIndex < size());
 
 	unsigned skip = 0;
@@ -834,6 +1176,8 @@ Namebase::clear()
 	beforeClear();
 
 	m_list.clear();
+	clearHash();
+	m_unsorted = false;
 //	m_freeSet.clear();
 //	m_reuseSet.clear();
 	m_lookupSet.clear();
@@ -901,6 +1245,8 @@ Namebase::copy(mstl::string& dst, mstl::string const& src)
 void
 Namebase::cleanup()
 {
+	ensureSorted();
+	clearHash();
 	M_REQUIRE(isReadonly());
 
 	for (List::reverse_iterator i = m_list.rbegin(); i != m_list.rend(); ++i)
@@ -940,6 +1286,8 @@ Namebase::decrRef(Entry* entry)
 void
 Namebase::update()
 {
+	ensureSorted();
+	clearHash();
 	M_REQUIRE(!isReadonly());
 
 //	IdSet	usedSet(mstl::max(List::size_type(m_nextId), m_list.size()));
@@ -1022,6 +1370,8 @@ Namebase::update()
 void
 Namebase::setPrepared(unsigned maxFrequency, unsigned maxId, unsigned maxUsage)
 {
+	ensureSorted();
+	clearHash();
 	m_used = m_list.size();
 	m_isConsistent = true;
 	m_isPrepared = true;
@@ -1075,6 +1425,7 @@ Namebase::nextFreeId()
 int
 Namebase::lookupPosition(PlayerEntry const* entry) const
 {
+	ensureSorted();
 	List::const_iterator i = mstl::lower_bound(m_list.begin(), m_list.end(), NamebasePlayer::Key(*entry));
 	return i == m_list.end() || *i != entry ? -1 : int(i - m_list.begin());
 }
@@ -1083,6 +1434,7 @@ Namebase::lookupPosition(PlayerEntry const* entry) const
 int
 Namebase::lookupPosition(EventEntry const* entry) const
 {
+	ensureSorted();
 	List::const_iterator i = mstl::lower_bound(m_list.begin(), m_list.end(), NamebaseEvent::Key(*entry));
 	return i == m_list.end() || *i != entry ? -1 : int(i - m_list.begin());
 }
@@ -1091,6 +1443,7 @@ Namebase::lookupPosition(EventEntry const* entry) const
 int
 Namebase::lookupPosition(SiteEntry const* entry) const
 {
+	ensureSorted();
 	List::const_iterator i = mstl::lower_bound(m_list.begin(), m_list.end(), NamebaseSite::Key(*entry));
 	return i == m_list.end() || *i != entry ? -1 : int(i - m_list.begin());
 }
@@ -1099,6 +1452,7 @@ Namebase::lookupPosition(SiteEntry const* entry) const
 int
 Namebase::lookupPosition(Entry const* entry) const
 {
+	ensureSorted();
 	List::const_iterator i = mstl::lower_bound(m_list.begin(), m_list.end(), entry->name());
 	return i == m_list.end() || *i != entry ? -1 : int(i - m_list.begin());
 }
@@ -1107,6 +1461,7 @@ Namebase::lookupPosition(Entry const* entry) const
 void
 Namebase::rename(NamebaseEntry* entry, mstl::string const& name)
 {
+	clearHash();
 	M_REQUIRE(!isReadonly());
 	M_REQUIRE(entry);
 	M_REQUIRE(sys::utf8::validate(name));
@@ -1153,6 +1508,8 @@ Namebase::finishRenaming()
 	}
 
 	m_list.qsort(cmpFunc);
+	clearHash();
+	m_unsorted = false;
 }
 
 // vi:set ts=3 sw=3:

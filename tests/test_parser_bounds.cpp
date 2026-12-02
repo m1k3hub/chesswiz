@@ -482,6 +482,110 @@ void testSciNamebaseBounds(mstl::string const& tmpDir)
 	printf("PASS: testSciNamebaseBounds\n");
 }
 
+void testNamebaseBulkRoundTrip(mstl::string const& tmpDir)
+{
+	// Exercise the deferred-sort + hash fast path (> HashThreshold = 64) across
+	// players, events, sites, and annotators with duplicates and out-of-order names,
+	// then save to .sci/.scn/.scg, reload, and verify every game & sorted lookup.
+	mstl::string pgnPath(tmpDir + "/nb_bulk.pgn");
+	mstl::string sciPath(tmpDir + "/nb_bulk.sci");
+
+	unsigned const N = 220;
+	{
+		FILE* f = fopen(pgnPath.c_str(), "wb");
+		EXPECT_TRUE(f != nullptr, "open nb_bulk.pgn for write");
+		if (f)
+		{
+			for (unsigned i = 0; i < N; ++i)
+			{
+				// Reverse-ordered + interleaved duplicates to stress hashing & sorting
+				unsigned wIdx = (N - 1 - i);
+				unsigned bIdx = (i * 37) % N;
+				unsigned evIdx = (149 - (i % 150));
+				unsigned stIdx = (evIdx * 13) % 120;
+				unsigned anIdx = (89 - (i % 90));
+				fprintf(f,
+					"[Event \"Evt_%04u\"]\n"
+					"[Site \"Site_%04u\"]\n"
+					"[Date \"2024.01.01\"]\n"
+					"[Round \"%u\"]\n"
+					"[White \"Player_%04u\"]\n"
+					"[Black \"Player_%04u\"]\n"
+					"[Annotator \"Anno_%04u\"]\n"
+					"[Result \"1-0\"]\n\n"
+					"1.e4 e5 1-0\n\n",
+					evIdx, stIdx, i + 1, wIdx, bIdx, anIdx);
+			}
+			fclose(f);
+		}
+	}
+
+	util::Progress& progress = util::Progress::null();
+	{
+		Database db(sciPath, sys::utf8::Codec::utf8(), storage::OnDisk, variant::Normal);
+		mstl::ifstream pgn(pgnPath, mstl::ios_base::in | mstl::ios_base::binary);
+		QuietPgnReader reader(pgn, variant::Normal, sys::utf8::Codec::automatic());
+		db.importGames(reader, progress);
+		db.save(progress);
+		db.close();
+	}
+
+	{
+		Database db(sciPath, sys::utf8::Codec::utf8(), permission::ReadOnly, progress);
+		EXPECT_TRUE(db.countGames() == N, "nb_bulk should reload all N games");
+
+		Namebase const& players = db.namebase(Namebase::Player);
+		Namebase const& events  = db.namebase(Namebase::Event);
+		Namebase const& sites   = db.namebase(Namebase::Site);
+		Namebase const& annos   = db.namebase(Namebase::Annotator);
+
+		EXPECT_TRUE(players.size() == N, "expected exact deduplicated player count");
+		EXPECT_TRUE(events.size() == 150, "expected exact deduplicated event count");
+		EXPECT_TRUE(sites.size() == 120, "expected exact deduplicated site count");
+		EXPECT_TRUE(annos.size() == 90, "expected exact deduplicated annotator count");
+
+		// Verify strict sorted order across all four namebases
+		for (unsigned i = 1; i < players.size(); ++i)
+			EXPECT_TRUE(*players.playerAt(i - 1) < *players.playerAt(i), "players must stay strictly sorted");
+		for (unsigned i = 1; i < events.size(); ++i)
+			EXPECT_TRUE(*events.eventAt(i - 1) < *events.eventAt(i), "events must stay strictly sorted");
+		for (unsigned i = 1; i < sites.size(); ++i)
+			EXPECT_TRUE(*sites.siteAt(i - 1) < *sites.siteAt(i), "sites must stay strictly sorted");
+		for (unsigned i = 1; i < annos.size(); ++i)
+			EXPECT_TRUE(*annos.entryAt(i - 1) < *annos.entryAt(i), "annotators must stay strictly sorted");
+
+		// Verify every reloaded game maps back to the exact original names
+		for (unsigned i = 0; i < N; ++i)
+		{
+			unsigned wIdx = (N - 1 - i);
+			unsigned bIdx = (i * 37) % N;
+			unsigned evIdx = (149 - (i % 150));
+			unsigned stIdx = (evIdx * 13) % 120;
+			unsigned anIdx = (89 - (i % 90));
+			char expW[32], expB[32], expE[32], expS[32], expA[32];
+			snprintf(expW, sizeof(expW), "Player_%04u", wIdx);
+			snprintf(expB, sizeof(expB), "Player_%04u", bIdx);
+			snprintf(expE, sizeof(expE), "Evt_%04u", evIdx);
+			snprintf(expS, sizeof(expS), "Site_%04u", stIdx);
+			snprintf(expA, sizeof(expA), "Anno_%04u", anIdx);
+
+			GameInfo const& info = db.gameInfo(i);
+			EXPECT_TRUE(info.playerName(color::White) == expW, "reloaded White player mismatch");
+			EXPECT_TRUE(info.playerName(color::Black) == expB, "reloaded Black player mismatch");
+			EXPECT_TRUE(info.event() == expE, "reloaded Event mismatch");
+			EXPECT_TRUE(info.site() == expS, "reloaded Site mismatch");
+			EXPECT_TRUE(info.annotator() == expA, "reloaded Annotator mismatch");
+		}
+
+		// Verify binary search / lookupPosition work after reload
+		EXPECT_TRUE(players.search(mstl::string("Player_0123")) >= 0, "players.search must find Player_0123");
+		EXPECT_TRUE(annos.findAnnotatorIndex(mstl::string("Anno_0042")) >= 0, "findAnnotatorIndex must find Anno_0042");
+		db.close();
+	}
+
+	printf("PASS: testNamebaseBulkRoundTrip\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -504,6 +608,7 @@ int main(int argc, char** argv)
 	testCbhAnnotationBounds();
 	testSciDecoderUnterminatedTag();
 	testSciNamebaseBounds(tmpDir);
+	testNamebaseBulkRoundTrip(tmpDir);
 
 	if (argc < 2)
 	{

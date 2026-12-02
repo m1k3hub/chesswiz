@@ -275,6 +275,14 @@ private:
 
 	unsigned nextFreeId();
 
+	void ensureSorted() const;
+	void doSort() const;
+	void buildHash() const;
+	void rehashHash(unsigned newCap) const;
+	void hashInsert(Entry* entry) const;
+	void clearHash() const;
+	uint64_t hashEntry(Entry const* entry) const;
+
 	void beforeClear();
 
 	Entry* makeEntry(mstl::string const& name);
@@ -287,7 +295,10 @@ private:
 	unsigned	m_nextId;
 	unsigned	m_maxUsage;
 	unsigned	m_used;
-	List		m_list;
+	mutable List		m_list;
+	mutable List		m_hash;
+	mutable unsigned	m_hashCount;
+	mutable bool		m_unsorted;
 //	IdSet		m_freeSet;
 //	IdSet		m_reuseSet;
 	IdSet		m_lookupSet;

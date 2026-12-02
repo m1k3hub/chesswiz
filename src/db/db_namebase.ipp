@@ -15,6 +15,7 @@
 
 // ======================================================================
 // Copyright: (C) 2009-2013 Gregor Cramer
+// Modified for Chesswiz, 2026; see docs/UPSTREAM.md
 // ======================================================================
 
 // ======================================================================
@@ -83,9 +84,19 @@ Namebase::used() const
 
 
 inline
+void
+Namebase::ensureSorted() const
+{
+	if (__m_unlikely(m_unsorted))
+		doSort();
+}
+
+
+inline
 unsigned
 Namebase::realIndex(unsigned number) const
 {
+	ensureSorted();
 	M_REQUIRE(number < used());
 
 	if (m_used == m_list.size())
@@ -99,6 +110,7 @@ inline
 unsigned
 Namebase::lookupIndex(unsigned number) const
 {
+	ensureSorted();
 	M_REQUIRE(number < size());
 
 	if (m_used == m_list.size())
@@ -112,6 +124,7 @@ inline
 Namebase::Entry const*
 Namebase::entryAt(unsigned index) const
 {
+	ensureSorted();
 	M_REQUIRE(index < size());
 	return m_list[index];
 }
@@ -121,6 +134,7 @@ inline
 Namebase::Entry*
 Namebase::entryAt(unsigned index)
 {
+	ensureSorted();
 	M_REQUIRE(index < size());
 	return m_list[index];
 }
@@ -130,6 +144,7 @@ inline
 Namebase::SiteEntry const*
 Namebase::siteAt(unsigned index) const
 {
+	ensureSorted();
 	M_REQUIRE(type() == Site);
 	M_REQUIRE(index < size());
 
@@ -141,6 +156,7 @@ inline
 Namebase::SiteEntry*
 Namebase::siteAt(unsigned index)
 {
+	ensureSorted();
 	M_REQUIRE(type() == Site);
 	M_REQUIRE(index < size());
 
@@ -152,6 +168,7 @@ inline
 Namebase::EventEntry const*
 Namebase::eventAt(unsigned index) const
 {
+	ensureSorted();
 	M_REQUIRE(type() == Event);
 	M_REQUIRE(index < size());
 
@@ -163,6 +180,7 @@ inline
 Namebase::EventEntry*
 Namebase::eventAt(unsigned index)
 {
+	ensureSorted();
 	M_REQUIRE(type() == Event);
 	M_REQUIRE(index < size());
 
@@ -174,6 +192,7 @@ inline
 Namebase::PlayerEntry const*
 Namebase::playerAt(unsigned index) const
 {
+	ensureSorted();
 	M_REQUIRE(type() == Player);
 	M_REQUIRE(index < size());
 
@@ -185,6 +204,7 @@ inline
 Namebase::PlayerEntry*
 Namebase::playerAt(unsigned index)
 {
+	ensureSorted();
 	M_REQUIRE(type() == Player);
 	M_REQUIRE(index < size());
 
@@ -231,6 +251,7 @@ inline
 Namebase::Entry const*
 Namebase::entry(unsigned index) const
 {
+	ensureSorted();
 	M_REQUIRE(isConsistent());
 	M_REQUIRE(index < used());
 
@@ -242,6 +263,7 @@ inline
 Namebase::Entry*
 Namebase::entry(unsigned index)
 {
+	ensureSorted();
 	M_REQUIRE(isConsistent());
 	M_REQUIRE(index < used());
 
@@ -253,6 +275,7 @@ inline
 Namebase::SiteEntry const*
 Namebase::site(unsigned index) const
 {
+	ensureSorted();
 	M_REQUIRE(type() == Site);
 	M_REQUIRE(isConsistent());
 	M_REQUIRE(index < used());
@@ -265,6 +288,7 @@ inline
 Namebase::SiteEntry*
 Namebase::site(unsigned index)
 {
+	ensureSorted();
 	M_REQUIRE(type() == Site);
 	M_REQUIRE(isConsistent());
 	M_REQUIRE(index < used());
@@ -277,6 +301,7 @@ inline
 Namebase::EventEntry const*
 Namebase::event(unsigned index) const
 {
+	ensureSorted();
 	M_REQUIRE(type() == Event);
 	M_REQUIRE(isConsistent());
 	M_REQUIRE(index < used());
@@ -289,6 +314,7 @@ inline
 Namebase::EventEntry*
 Namebase::event(unsigned index)
 {
+	ensureSorted();
 	M_REQUIRE(type() == Event);
 	M_REQUIRE(isConsistent());
 	M_REQUIRE(index < used());
@@ -301,6 +327,7 @@ inline
 Namebase::PlayerEntry const*
 Namebase::player(unsigned index) const
 {
+	ensureSorted();
 	M_REQUIRE(type() == Player);
 	M_REQUIRE(isConsistent());
 	M_REQUIRE(index < used());
@@ -349,6 +376,7 @@ inline
 Namebase::PlayerEntry*
 Namebase::player(unsigned index)
 {
+	ensureSorted();
 	M_REQUIRE(type() == Player);
 	M_REQUIRE(isConsistent());
 	M_REQUIRE(index < used());
