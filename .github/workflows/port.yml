@@ -89,6 +89,25 @@ jobs:
           sudo fc-cache -f /usr/local/share/fonts/truetype/Scidb || true
       # Use tests/Makefile's own 1920x1080x24 Xvfb + openbox surface.
       - run: make -C tests app-tcl APP_TCL_ARGS="-shard ${{ matrix.shard }}/8"
+
+  linux-sanitizers:
+    name: linux (ASan + UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential tcl8.6-dev tk8.6-dev zlib1g-dev
+      - name: Run mstl / LZO / zstream ASan tests
+        run: |
+          make -C tests test_mstl_core test_lzo_stream test_zstream_tell
+          ./tests/test_mstl_core
+          ./tests/test_lzo_stream
+          ./tests/test_zstream_tell
+      - name: Run CQL6 ASan + UBSan + robustness fuzzer suite
+        run: make -C src/cql6 -f Makefile.scidb -j4 asan-ci
   windows-cross:
     runs-on: ubuntu-24.04
     timeout-minutes: 90

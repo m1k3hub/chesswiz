@@ -7,6 +7,7 @@
 
 // ======================================================================
 // Copyright: (C) 2009-2017 Gregor Cramer
+// Modified for Chesswiz, 2026; see docs/UPSTREAM.md
 // ======================================================================
 
 // ======================================================================
@@ -36,7 +37,10 @@ namespace mstl {
 class exception;
 class string;
 
-namespace bits { void prepare_msg(exception&, char const*, unsigned, char const*, char const*); }
+namespace bits {
+void prepare_msg(exception&, char const*, unsigned, char const*, char const*);
+void prepare_exc(exception&, char const*, unsigned, char const*, char const*);
+}
 
 
 class basic_exception
@@ -97,9 +101,7 @@ protected:
 
 private:
 
-#ifndef __OPTIMIZE__
 	friend void bits::prepare_msg(exception& exc, char const*, unsigned, char const*, char const*);
-#endif
 
 	string* m_report;
 	::mstl::backtrace	m_backtrace;

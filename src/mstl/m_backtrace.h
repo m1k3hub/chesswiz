@@ -7,6 +7,7 @@
 
 // ======================================================================
 // Copyright: (C) 2009-2013 Gregor Cramer
+// Modified for Chesswiz, 2026; see docs/UPSTREAM.md
 // ======================================================================
 
 // ======================================================================
@@ -47,14 +48,15 @@ public:
 
 private:
 
-#ifndef __OPTIMIZE__
+	// Keep the class layout invariant across -O0 and -O2 translation units
+	// so mstl::exception has a single ABI regardless of per-file optimization.
 	typedef chunk_allocator<char,false> allocator;
 
 	void symbols();
-# ifdef __unix__
+#ifdef __unix__
 	bool symbols_gdb();
 	bool symbols_linux();
-# endif
+#endif
 
 	void*			m_addresses[64];	///< Addresses of each function on the stack.
 	char*			m_symbols[64];		///< Symbols corresponding to each address.
@@ -62,7 +64,6 @@ private:
 	allocator*	m_allocator;		///< Allocator for symbols.
 	unsigned		m_skip;				///< Skip first m_skip symbols.
 	string*		m_trace;				///< Result of text_write().
-#endif
 
 	static bool m_isEnabled;
 };

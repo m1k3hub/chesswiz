@@ -46,7 +46,7 @@ TEST_PGN_20000 ?= /tmp/cql_test/mega_20000.pgn
 TEST_PGN_20000_VARSAFE ?= /tmp/cql_test/mega_20000_varsafe.pgn
 ORACLE_BIN ?= /tmp/cql_oracle/cql
 
-.PHONY: all lib clean test oracle20k filelock stdout_race robustness stress strace-gate asan tsan asan-build tsan-build
+.PHONY: all lib clean test oracle20k filelock stdout_race robustness stress strace-gate asan asan-ci tsan asan-build tsan-build
 
 all: lib
 
@@ -162,6 +162,20 @@ asan: asan-build
 	cd . && env $(ASAN_ENV) ./build/asan/stdout_race $(TEST_PGN_3000)
 	cd . && env $(ASAN_ENV) ./build/asan/oracle20k full $(TEST_PGN_20000) $(ORACLE_BIN) $(TEST_PGN_20000_VARSAFE)
 	cd . && env $(ASAN_ENV) ./build/asan/stress $(TEST_PGN_3000) 1 16 20000
+
+# Self-contained CI sanitizer gate using tracked repository fixtures only
+# (no external /tmp/cql_test PGN or oracle binary required).
+CI_PGN ?= ../../tests/fixtures/tactics.pgn
+asan-ci:
+	$(MAKE) -f Makefile.scidb SAN=asan BUILD_DIR=build/asan \
+	  CXXFLAGS="$(BASE_FLAGS) $(ASAN_FLAGS)" TEST_CXXFLAGS="$(TEST_BASE_FLAGS) $(ASAN_FLAGS)" \
+	  build/asan/annotation_limits build/asan/legal_prefix build/asan/repeated_search build/asan/robustness build/asan/multiscript build/asan/feed_modes
+	env $(ASAN_ENV) ./build/asan/annotation_limits
+	env $(ASAN_ENV) ./build/asan/legal_prefix
+	env $(ASAN_ENV) ./build/asan/repeated_search
+	env $(ASAN_ENV) ./build/asan/robustness 4
+	env $(ASAN_ENV) ./build/asan/multiscript $(CI_PGN)
+	env $(ASAN_ENV) ./build/asan/feed_modes $(CI_PGN)
 
 tsan-build:
 	$(MAKE) -f Makefile.scidb SAN=tsan BUILD_DIR=build/tsan \

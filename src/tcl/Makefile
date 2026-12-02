@@ -115,10 +115,9 @@ FORCE:
 
 # Snapshot conversion is on the GUI thread: optimize this adapter even in
 # the otherwise unoptimized developer build to keep each slice productive.
-# mstl::backtrace changes layout with __OPTIMIZE__; preserve the ABI of
-# the surrounding unoptimized libraries when adding this local optimization.
+# mstl::backtrace keeps an invariant layout across -O0 and -O2 builds.
 ifeq ($(filter -O%,$(OPTIMIZE) $(CXXFLAGS) $(SYS_CXXFLAGS) $(EXTRA_CXXFLAGS)),)
-tcl_cql6.o: EXTRA_CXXFLAGS += -O2 -U__OPTIMIZE__
+tcl_cql6.o: EXTRA_CXXFLAGS += -O2
 endif
 tcl_cql6.o: EXTRA_CXXFLAGS += $(CQL6_FLAGS)
 tcl_cql6.o: ../cql6/cql6_api.h tcl_cql6.h

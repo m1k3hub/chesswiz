@@ -46,6 +46,10 @@ void backtrace::disable() { m_isEnabled = false; }
 #if defined(__OPTIMIZE__) || defined(_WIN32) || defined(__APPLE__)
 
 backtrace::backtrace(bool)
+	:m_nframes(0)
+	,m_allocator(0)
+	,m_skip(0)
+	,m_trace(0)
 {
 #ifdef __APPLE__
 	static bool const logged = (::fputs("Chesswiz: external debugger backtraces are unavailable on macOS\n", stderr), true);
@@ -55,14 +59,17 @@ backtrace::backtrace(bool)
 	(void)logged;
 #endif
 }
-backtrace::backtrace(backtrace const&) {}
+backtrace::backtrace(backtrace const&)
+	:m_nframes(0)
+	,m_allocator(0)
+	,m_skip(0)
+	,m_trace(0)
+{}
 backtrace::~backtrace() throw() {}
 
 backtrace const& backtrace::operator=(backtrace const&) { return *this; }
 bool backtrace::is_debug_mode() { return false; }
-#if (defined(_WIN32) || defined(__APPLE__)) && !defined(__OPTIMIZE__)
 bool backtrace::empty() const { return true; }
-#endif
 void backtrace::text_write(ostringstream&, unsigned) const {}
 
 #else // __OPTIMIZE__

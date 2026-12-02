@@ -7,6 +7,7 @@
 
 // ======================================================================
 // Copyright: (C) 2009-2017 Gregor Cramer
+// Modified for Chesswiz, 2026; see docs/UPSTREAM.md
 // ======================================================================
 
 // ======================================================================
@@ -119,8 +120,6 @@ void exception::set_report(string const& report) { m_report->assign(report); }
 void exception::set_backtrace(::mstl::backtrace const& backtrace) { m_backtrace = backtrace; }
 
 
-#ifndef __OPTIMIZE__
-
 #ifdef __GNUC__
 # include <cxxabi.h>
 #endif
@@ -189,7 +188,5 @@ mstl::bits::prepare_exc(mstl::exception& exc,
 
 #endif
 }
-
-#endif // __OPTIMIZE__
 
 // vi:set ts=3 sw=3:
