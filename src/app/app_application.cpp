@@ -1979,7 +1979,12 @@ Application::switchGame(unsigned position, ReferenceGames updateReferenceGames)
 	if (m_currentPosition == position)
 		return;
 
-	EditGame& game = *m_gameMap[position];
+	GameMap::iterator i = m_gameMap.find(position);
+
+	if (i == m_gameMap.end() || !i->second || !i->second->data.game)
+		M_RAISE("no game at position %u", position);
+
+	EditGame& game = *i->second;
 
 	if (!game.data.game->subscriber())
 		return; // not yet ready for update
@@ -2081,7 +2086,12 @@ Application::game(unsigned position)
 
 	M_REQUIRE(containsGameAt(position));
 
-	return *m_gameMap.find(position)->second->data.game;
+	GameMap::iterator i = m_gameMap.find(position);
+
+	if (i == m_gameMap.end() || !i->second || !i->second->data.game)
+		M_RAISE("no game at position %u", position);
+
+	return *i->second->data.game;
 }
 
 
@@ -2093,7 +2103,12 @@ Application::game(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return *m_gameMap.find(position)->second->data.game;
+	GameMap::const_iterator i = m_gameMap.find(position);
+
+	if (i == m_gameMap.end() || !i->second || !i->second->data.game)
+		M_RAISE("no game at position %u", position);
+
+	return *i->second->data.game;
 }
 
 
