@@ -187,13 +187,31 @@ proc ::ai::provider::useKeepAlive {} {
 }
 
 
+variable ActiveTokens {}
+
 # Extract status, HTTP code and UTF-8 body from an http token and clean it up.
 proc ::ai::provider::finishToken {token} {
+	variable ActiveTokens
+	set idx [lsearch -exact $ActiveTokens $token]
+	if {$idx >= 0} { set ActiveTokens [lreplace $ActiveTokens $idx $idx] }
 	set status [::http::status $token]
 	set code [::http::ncode $token]
 	set data [body $token]
 	::http::cleanup $token
 	return [list $status $code $data]
+}
+
+
+# Cancel all in-flight asynchronous HTTP requests owned by ai::provider.
+proc ::ai::provider::cancelAll {} {
+	variable ActiveTokens
+	set tokens $ActiveTokens
+	set ActiveTokens {}
+	foreach token $tokens {
+		catch { ::http::reset $token cancelled }
+		catch { ::http::cleanup $token }
+	}
+	return [llength $tokens]
 }
 
 
@@ -272,8 +290,11 @@ proc ::ai::provider::body {token} {
 # http/tls package, unresolvable host) are reported through <failed>, called
 # with the error message, so the caller's callback always runs.
 proc ::ai::provider::requestAsync {url body done failed {headers {}}} {
-	if {[catch {request $url $body -command $done -headers $headers} err]} {
-		after 0 [list {*}$failed $err]
+	variable ActiveTokens
+	if {[catch {request $url $body -command $done -headers $headers} tok]} {
+		after 0 [list {*}$failed $tok]
+	} else {
+		lappend ActiveTokens $tok
 	}
 	return
 }

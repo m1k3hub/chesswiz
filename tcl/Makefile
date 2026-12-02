@@ -264,10 +264,13 @@ SOURCES = \
 	app-assistant-search.tcl \
 	app-assistant-engine.tcl \
 	app-assistant-ui.tcl \
+	app-assistant-ux.tcl \
 	app-assistant-ai.tcl \
 	app-assistant-route.tcl \
 	app-assistant-args.tcl \
 	app-assistant-offers.tcl \
+	app-assistant-workflows.tcl \
+	app-assistant-automate.tcl \
 	app-assistant-jobs.tcl \
 	app-assistant-panel.tcl \
 	app-diagnose.tcl \

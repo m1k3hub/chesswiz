@@ -17,3 +17,32 @@ print b6f80f3c2: print the current game.
 # metadata {"name":"print","confirm":0,"debug":0,"params_schema":"{\"type\":\"object\",\"properties\":{}}"}
 run_action 2bbabc414: run a registered action by id.
 # metadata {"name":"run_action","confirm":0,"debug":0,"params_schema":"{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"the action id, e.g. menu.file.open or open_database\"},\"arguments\":{\"type\":\"object\",\"description\":\"named arguments for the action\",\"additionalProperties\":true}},\"required\":[\"id\"]}"}
+# Foolproof assistant UX, deterministic workflows, and end-to-end automation tools.
+assistant_undo foolproof-assistant: undo the last reversible assistant change (game edit, UI config, layout, filter).
+run_workflow foolproof-assistant: execute a deterministic multi-step workflow with single upfront confirmation.
+play_engine foolproof-assistant: start a live game against an engine immediately without a setup dialog.
+run_engine_match foolproof-assistant: launch an automated engine-vs-engine match directly.
+play_moves foolproof-assistant: play SAN/UCI moves directly on the active board game.
+annotate_move foolproof-assistant: attach comments, NAG symbols, arrows, and square highlights to the current move.
+manage_variation foolproof-assistant: promote, delete, strip comments/variations, or make main line on the active game.
+edit_game_headers foolproof-assistant: update PGN header tags on the active board game.
+save_game foolproof-assistant: save or replace the current board game directly into the active database.
+open_book foolproof-assistant: open a Polyglot, CTG, or Arena opening book.
+book_moves foolproof-assistant: probe the open opening book for candidate moves and weights.
+repertoire_progress foolproof-assistant: inspect spaced-repetition repertoire trainer progress and weak/due cards.
+start_repertoire_drill foolproof-assistant: launch a repertoire trainer drill directly for a chosen repertoire and color.
+create_database foolproof-assistant: create, attach, and select a new Scidb database.
+export_games_direct foolproof-assistant: export games directly to PGN, HTML, or PDF without a modal dialog.
+strip_database foolproof-assistant: bulk-strip comments, variations, annotations, or tags from the active database.
+deduplicate_database foolproof-assistant: report duplicate games in the active database.
+media_control foolproof-assistant: control Chesswiz media playback (status, play, pause, stop, seek, volume, play_entry).
+board3d_control foolproof-assistant: show, hide, or configure the 3D board viewer (camera, theme, pieces).
+configure_ui foolproof-assistant: configure dark mode, theme, board flip, and font size directly.
+import_lichess_study foolproof-assistant: import a Lichess study by URL or 8-character ID into the active database.
+td_status foolproof-assistant: inspect the active Tournament Director event status.
+td_create_event foolproof-assistant: create a Tournament Director Swiss/Round-Robin/Knockout event with auto-managed revision and idempotency.
+td_register_player foolproof-assistant: register players into the active Tournament Director event.
+td_pair_round foolproof-assistant: generate pairings for a Tournament Director round.
+td_enter_result foolproof-assistant: record a board result in a Tournament Director round.
+td_standings foolproof-assistant: retrieve current standings for the active Tournament Director event.
+td_export_trf foolproof-assistant: export Tournament Director results/games to TRF or PGN.

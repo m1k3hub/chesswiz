@@ -1275,9 +1275,9 @@ proc ::application::ask::SendToAssistant {} {
 	if {[llength [info commands ::application::assistant::show]]} {
 		catch { ::application::assistant::show }
 	}
-	set ::application::assistant::QuestionMode 1
- set failed [catch {::application::assistant::ask $text} accepted]
- set ::application::assistant::QuestionMode 0
+	set ::application::assistant::QuestionMode [expr {$::application::ask::Mode eq "question" ? 1 : 0}]
+	set failed [catch {::application::assistant::ask $text} accepted]
+	set ::application::assistant::QuestionMode 0
  if {$failed} {
 		catch {::ui::message [format $mc::Failed $accepted]}
 		return "break"

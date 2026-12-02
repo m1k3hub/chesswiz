@@ -103,8 +103,11 @@ proc ::application::assistant::Step {round} {
 		}
 		::ai::provider::configure -options {}
 	}
+	variable TurnGen
+	if {![info exists TurnGen]} { set TurnGen 0 }
+	set gen $TurnGen
 	::ai::provider::chatAsync $messages $tools \
-		[namespace code [list OnReply $round]]
+		[namespace code [list OnReply $round $gen]]
 }
 
 
@@ -129,8 +132,16 @@ proc ::application::assistant::TryBackup {round result} {
 }
 
 
-proc ::application::assistant::OnReply {round result} {
+proc ::application::assistant::OnReply {round args} {
 	variable Priv
+	variable TurnGen
+	if {[llength $args] == 2} {
+		lassign $args gen result
+		if {[info exists TurnGen] && $gen != $TurnGen} { return }
+	} else {
+		set result [lindex $args 0]
+	}
+	if {!$Priv(busy)} { return }
 	if {![dict get $result ok]
 	 && (![info exists Priv(resultFacts)] || $Priv(resultFacts) eq "")
 	 && [TryBackup $round $result]} { return }
@@ -902,6 +913,10 @@ proc ::application::assistant::DatabaseFactSupport {request evidence} {
 		list_open_databases {return [regexp {^(?:please )?(?:list|show)(?: me)?(?: the)? open databases$} $request]}
 		database_summary {return [regexp {^(?:please )?(?:(?:show|summarize)(?: me)?(?: the)? (?:current|active) database(?: summary)?|how many games are in (?:the )?(?:current|active) database)$} $request]}
 		current_game {return [regexp {^(?:please )?(?:show|read)(?: me)?(?: the)? current game$} $request]}
+		list_engines {return [regexp {^(?:please )?(?:list|show)(?: me)?(?: the)?(?: available| installed)? engines$} $request]}
+		book_moves {return [regexp {^(?:please )?(?:show|what are|list)(?: the)?(?: opening)? book moves} $request]}
+		td_status - td_standings {return [regexp {^(?:please )?(?:show|what is|get)(?: the)?(?: tournament| td)?(?: status| standings| pairings)} $request]}
+		repertoire_progress {return [regexp {^(?:please )?(?:show|what is)(?: my)? repertoire(?: progress| status| stats)} $request]}
 	}
 	return 0
 }
@@ -1034,6 +1049,10 @@ proc ::application::assistant::Finish {result round} {
 		}
 		lappend Priv(messages) [dict create role assistant content $text]
 		Append assistant $text
+		if {[llength [info commands ::application::assistant::PostTurnChips]]
+		 && ![regexp -nocase {chesswiz cannot do that} $text]} {
+			catch { PostTurnChips }
+		}
 		set event [list reply $text]
 	} elseif {[ExecutedReply] ne ""} {
 		# Keep failure diagnostics and the error event, but tell the user

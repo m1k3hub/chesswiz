@@ -21,12 +21,14 @@ proc ::application::assistant::build {frame width height} {
 	set bottom [ttk::frame $frame.bottom]
 	set entry [ttk::entry $bottom.entry]
 	set send [ttk::button $bottom.send -text $mc::Send -command [namespace code SendEntry]]
+	set stop [ttk::button $bottom.stop -text $mc::Stop -state disabled -command [namespace code cancel]]
 	set clear [ttk::button $bottom.clear -text $mc::Clear -command [namespace code clear]]
 	# One click collapses the startup panel and clears its option (VAL-AI-011).
 	set hide [ttk::button $bottom.hide -text $::application::assistant::panel::mc::Hide \
 		-command ::application::assistant::panel::Hide]
 	pack $hide -side right -padx {2 4} -pady 4
 	pack $clear -side right -padx {2 4} -pady 4
+	pack $stop -side right -padx 2 -pady 4
 	pack $send -side right -padx 2 -pady 4
 	pack $entry -side left -fill x -expand yes -padx {4 2} -pady 4
 	# Speech input enters only through the Ask field (VAL-AI-005); the
@@ -66,6 +68,8 @@ proc ::application::assistant::build {frame width height} {
 	}
 
 	bind $entry <Return> [namespace code SendEntry]
+	bind $entry <Escape> [namespace code { if {$::application::assistant::Priv(busy)} { ::application::assistant::cancel; break } }]
+	bind $text <Escape> [namespace code { if {$::application::assistant::Priv(busy)} { ::application::assistant::cancel; break } }]
 	# history: Up/Down step through earlier requests that start with what
 	# is typed; Tab (or Right at the end) takes the suggested completion
 	bind $entry <Up> "[namespace code [list HistoryStep -1]]; break"
@@ -78,6 +82,7 @@ proc ::application::assistant::build {frame width height} {
 	set Priv(text) $text
 	set Priv(entry) $entry
 	set Priv(send) $send
+	set Priv(stop) $stop
 	set Priv(clear) $clear
 	set Priv(mic) $mic
 	set Priv(status) $status
@@ -120,6 +125,9 @@ proc ::application::assistant::ConfigureTags {text} {
 		$text tag configure error -foreground darkred
 		$text tag configure info -foreground #707070
 	}
+	if {[llength [info commands ::application::assistant::ConfigureLinkTags]]} {
+		ConfigureLinkTags $text
+	}
 }
 
 
@@ -130,7 +138,7 @@ proc ::application::assistant::closed {frame} {
 	variable Priv
 
 	if {$frame ne $Priv(window)} { return }
-	foreach key {window text entry send clear mic status} { set Priv($key) {} }
+	foreach key {window text entry send stop clear mic status} { set Priv($key) {} }
 }
 
 
@@ -163,7 +171,18 @@ proc ::application::assistant::SendEntry {} {
 	if {![winfo exists $Priv(entry)]} { return }
 	set request [$Priv(entry) get]
 	if {![string length [string trim $request]] || $Priv(busy)} { return }
-	if {![::application::ai::cloudReady $Priv(window)]} { return }
+	# Offline-first Tier-0: run local deterministic commands, engine checks and
+	# built-in grammar commands immediately without requiring a cloud API key.
+	set localOk [expr {[llength [info commands ::application::assistant::CanHandleLocally]]
+		&& [CanHandleLocally $request]}]
+	if {!$localOk && [llength [info commands ::application::assistant::ModelConfigured?]]
+	 && ![ModelConfigured?]} {
+		$Priv(entry) delete 0 end
+		HistoryAdd $request
+		ShowOfflineGuidance $request
+		return
+	}
+	if {!$localOk && ![::application::ai::cloudReady $Priv(window)]} { return }
 	$Priv(entry) delete 0 end
 	HistoryAdd $request
 	ask $request
@@ -303,6 +322,9 @@ proc ::application::assistant::SetBusy {flag} {
 	set Priv(busy) $flag
 	if {![winfo exists $Priv(window)]} { return }
 	$Priv(send) configure -state [expr {$flag ? "disabled" : "normal"}]
+	if {[info exists Priv(stop)] && $Priv(stop) ne "" && [winfo exists $Priv(stop)]} {
+		$Priv(stop) configure -state [expr {$flag ? "normal" : "disabled"}]
+	}
 	$Priv(status) configure -text [expr {$flag ? $mc::Thinking : $mc::Ready}]
 }
 
@@ -313,7 +335,12 @@ proc ::application::assistant::Append {tag text} {
 	if {![winfo exists $Priv(text)]} { return }
 	set prefix [expr {$tag eq "user" ? "> " : ""}]
 	$Priv(text) configure -state normal
+	set startIdx [$Priv(text) index "end - 1 char"]
 	$Priv(text) insert end "$prefix$text\n" $tag
+	set endIdx [$Priv(text) index "end - 1 char"]
+	if {$tag eq "assistant" && [llength [info commands ::application::assistant::DecorateAssistantLine]]} {
+		catch { DecorateAssistantLine $Priv(text) $startIdx $endIdx "$prefix$text" }
+	}
 	$Priv(text) configure -state disabled
 	$Priv(text) see end
 }

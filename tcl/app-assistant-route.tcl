@@ -99,7 +99,7 @@ variable RouteSentinel existing_assistant
 # changes data or opens a native dialog, for a one-pass classifier. They stay
 # available to the model loop, which reads the whole sentence and the
 # conversation; they are just never picked by the router.
-variable RouteExclude {convert_database save_working_set training_set download_games list_engines study_plan}
+variable RouteExclude {convert_database save_working_set training_set download_games list_engines study_plan create_database strip_database import_lichess_study save_game run_engine_match play_engine}
 
 # Typed refusal families for request-level policy (before planning tools).
 variable RefusalCriteria {
@@ -648,6 +648,16 @@ proc ::application::assistant::RouteFallback {request} {
 		}
 	}
 
+	# Offline-first Tier-0: when no LLM is configured (or on explicit local
+	# quick commands outside stub test runs), execute deterministically in 0ms.
+	set isStub [expr {[info exists ::ai::provider::Config(name)] && $::ai::provider::Config(name) eq "stub"}]
+	if {$RouteMode ne "off" && !$isStub
+	 && [llength [info commands ::application::assistant::ExecuteLocalTier0]]} {
+		if {[ExecuteLocalTier0 $request]} {
+			return
+		}
+	}
+
 	Step 0
 }
 
@@ -826,6 +836,9 @@ proc ::application::assistant::ClarifyRouted {request candidates invocations rou
 	}
 	set question "Your request matches several actions. Which did you mean: $joined?"
 	Finish [dict create ok 1 message [dict create role assistant content $question]] $round
+	if {[llength [info commands ::application::assistant::RenderClarifyChips]]} {
+		catch { RenderClarifyChips $candInvocations }
+	}
 	return
 }
 

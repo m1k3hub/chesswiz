@@ -645,6 +645,12 @@ variable Actions {
 		{{"type":"object","properties":{"id":{"type":"string","description":"the action id, e.g. menu.file.open or open_database"},"arguments":{"type":"object","description":"named arguments for the action","additionalProperties":true}},"required":["id"]}}
 		::application::assistant::DoRunAction
 	}
+	assistant_undo {
+		0 0 "undo the last assistant change"
+		"Undo the most recent reversible change performed by the assistant (board moves, comments, layout/pane switch, search filter, or UI theme/flip)."
+		{{"type":"object","properties":{}}}
+		::application::assistant::DoAssistantUndo
+	}
 }
 
 variable System {You are the assistant of Chesswiz, a chess database application.
@@ -654,7 +660,15 @@ online games without a named source, open the download dialog. Discover these
 through find_capability and run_action. Listing engines, building a puzzle
 file, or choosing a download source yourself does not perform those requests.
 For a move number in the current game use goto_move; never spend a tool round
-per half-move. Finish a load-and-export request by running the current-game
+per half-move. Prefer direct automation tools over dialog openers whenever the
+user wants an action completed: play_engine to start a game vs an engine,
+run_workflow for multi-step jobs (prepare, review, study_opening, play_match,
+engine_match, import_and_clean, publish_games, drill_repertoire, td_round,
+workspace_preset), play_moves/annotate_move/manage_variation/edit_game_headers/save_game
+for editing games, open_book/book_moves for opening books, media_control and
+board3d_control for media and 3D board, configure_ui for theme/dark mode/flip/font,
+td_* for Tournament Director workflows, and assistant_undo to revert changes.
+Finish a load-and-export request by running the current-game
 export action after loading, rather than exporting the database.
 User restrictions on tools take precedence over choosing a related action.
 If the requested answer requires a prohibited tool, decline and run nothing.
@@ -899,6 +913,9 @@ proc ::application::assistant::ask {request args} {
 	set Priv(userDeclinedPlan) 0
 	set Priv(lastRequest) $request
 	set Priv(clearAfterTurn) 0
+	set Priv(turnUndoId) ""
+	set Priv(turnUndoLabel) ""
+	if {[info exists ::application::assistant::TurnGen]} { incr ::application::assistant::TurnGen }
 
 	if {![llength $Priv(messages)]} {
 		variable DebugSystem

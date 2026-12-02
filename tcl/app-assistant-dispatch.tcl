@@ -224,6 +224,29 @@ proc ::application::assistant::RunTool {name cargs {approval {}}} {
 		set asked 1
 	}
 
+	# Record a reversible Undo snapshot before state-changing tools run
+	if {[llength [info commands ::application::assistant::undo::record]]} {
+		catch {
+			switch -- $name {
+				set_position - engine_play - annotate_game - play_moves - annotate_move - manage_variation - edit_game_headers {
+					::application::assistant::undo::snapshotGame [string map {_ " "} $name]
+				}
+				switch_tab - pane {
+					::application::assistant::undo::snapshotLayout [string map {_ " "} $name]
+				}
+				show_search {
+					::application::assistant::undo::snapshotFilter "filter game list"
+				}
+				configure_ui {
+					::application::assistant::undo::snapshotUi "change interface setting"
+				}
+			}
+		}
+	}
+	if {[llength [info commands ::application::assistant::SetProgress]]} {
+		catch { SetProgress "Running [string map {_ " "} $name]\u2026" }
+	}
+
 	if {[catch { set reply [{*}$handler {*}[dict values $checked]] } err opts]} {
 		RecordError assistant "$name: $err" [dict get $opts -errorinfo]
 		return [list error $asked "error: $err"]
@@ -234,6 +257,11 @@ proc ::application::assistant::RunTool {name cargs {approval {}}} {
 	# from the handler's return, so an error is never logged as success.
 	if {[string match "error:*" $reply]} { return [list error $asked $reply] }
 	set reply [WithMenu $name [Scrub $reply]]
+	# Offer 1-click player disambiguation chips whenever a player query matches multiple names
+	if {$name in {player_stats prepare_against opponent_brief}
+	 && [llength [info commands ::application::assistant::preflight::offerPlayerDisambiguation]]} {
+		catch { ::application::assistant::preflight::offerPlayerDisambiguation $reply $name $cargs name }
+	}
 	set limit [ReplyLimit $name]
 	if {[string length $reply] > $limit} {
 		set reply "[string range $reply 0 $limit-1]\n... (truncated)"
