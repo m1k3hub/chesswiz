@@ -144,7 +144,7 @@ namespace eval ::application::assistant {
     variable TablebaseUrl https://tablebase.lichess.ovh/standard
     proc Later {} { return tablebaseToken }
 }
-loadProc $root/tcl/app-assistant.tcl ::application::assistant::DoTablebase
+loadProc $root/tcl/app-assistant-engine.tcl ::application::assistant::DoTablebase
 test https-tablebase-recovery {tablebase lookup restores HTTPS after removal} -body {
     catch {::http::unregister https}
     ::application::assistant::DoTablebase {8/8/8/8/8/8/4k3/7K w - - 0 1}

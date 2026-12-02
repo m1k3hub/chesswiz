@@ -258,6 +258,13 @@ SOURCES = \
 	game-clipboard.tcl \
 	context.tcl \
 	app-assistant.tcl \
+	app-assistant-loop.tcl \
+	app-assistant-dispatch.tcl \
+	app-assistant-db.tcl \
+	app-assistant-search.tcl \
+	app-assistant-engine.tcl \
+	app-assistant-ui.tcl \
+	app-assistant-ai.tcl \
 	app-assistant-route.tcl \
 	app-assistant-args.tcl \
 	app-assistant-offers.tcl \

@@ -26,7 +26,10 @@ namespace eval ::mpaths {
 	# These hold the English user strings the assistant, the player card
 	# and the setup scan show.  Language catalogs override them.
 	variable EnglishFiles {
-		app-assistant.tcl player-card.tcl app-ask.tcl
+		app-assistant.tcl app-assistant-loop.tcl app-assistant-dispatch.tcl
+		app-assistant-db.tcl app-assistant-search.tcl app-assistant-engine.tcl
+		app-assistant-ui.tcl app-assistant-ai.tcl
+		player-card.tcl app-ask.tcl
 		app-setup-scan.tcl ai-provider.tcl app-assistant-panel.tcl
 	}
 	# Surfaces that are not the menu bar.  Each maps to the live context

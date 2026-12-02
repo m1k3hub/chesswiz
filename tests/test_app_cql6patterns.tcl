@@ -91,7 +91,7 @@ tcltest::test cql6-patterns-parity {all vetted scripts match legacy semantics wi
 } -result 1
 # Load the production query functions without the assistant's UI/provider setup.
 namespace eval ::application::assistant {}
-set file [open [file join [file dirname [info script]] .. tcl app-assistant.tcl]]
+set file [open [file join [file dirname [info script]] .. tcl app-assistant-search.tcl]]
 set collecting 0; set code {}
 while {[gets $file line] >= 0} {
     if {!$collecting && [regexp {^proc ::application::assistant::(BuildQuery|SearchView|Combine|PatternRun|PatternIndexed|PatternSearchWait|PatternSearchNotify|PatternSearchFinished) } $line]} {set collecting 1}
