@@ -16,8 +16,19 @@ Makefile.in
 Makefile.in.bak
 
 
-# vendor engine trees (built locally, not part of scidb)
-engines/
+# local/untracked engine builds and vendor checkouts (anchored so tracked
+# engines/, opening-report/engines/, and tcl/engines/ stay visible to git)
+/engines/reckless/
+/engines/stockfish-fork-*/
+/engines/stockfish-latest/
+/engines/stockfish-scidb-compat/
+/engines/stockfish/stockfish-chesswiz
+/engines/stockfish/stockfish-scidb
+/engines/stockfish/src/stockfish
+/engines/stockfish/src/.depend
+/engines/stockfish/src/*.nnue
+/engines/Sjeng/sjeng-chesswiz
+/engines/Sjeng/sjeng-scidb
 
 # compiled probe/tool binaries
 src/probe_encode960

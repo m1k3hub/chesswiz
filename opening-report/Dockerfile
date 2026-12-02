@@ -5,7 +5,10 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY runtime_adapter.py .
+COPY *.py ./
+COPY alembic.ini ./
+COPY db/ ./db/
+COPY engines/ ./engines/
 
 # Local data directory for file storage when S3 is not configured
 RUN mkdir -p /app/data

@@ -12,5 +12,15 @@ if {$::tcl_platform(platform) eq "unix" && ![info exists ::env(CHESSWIZ_TEST_REA
 		file attributes [file join $stubDir $opener] -permissions 0755
 	}
 	set ::env(PATH) "$stubDir:$::env(PATH)"
+	set ::_cwNoOpenStubDir $stubDir
+	if {![llength [info commands ::_cwNoOpenOrigExit]]} {
+		rename ::exit ::_cwNoOpenOrigExit
+		proc ::exit {{code 0}} {
+			if {[info exists ::_cwNoOpenStubDir]} {
+				catch { file delete -force -- $::_cwNoOpenStubDir }
+			}
+			::_cwNoOpenOrigExit $code
+		}
+	}
 	unset stubDir
 }

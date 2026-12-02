@@ -65,7 +65,7 @@ COVERAGE_DIR := $(TEST_DIR)coverage
 # job relinking or deleting what another is executing.  Run serially.
 .NOTPARALLEL:
 
-.PHONY: all test tcl app-tcl cpp cpp-src 2cbh-elo ai-tests chess-facts ai-facts ai-claims ai-engine ai-eco ai-generate ai-ui ai-tools ai-precedent ai-narrate ai-annotations ai-rhetoric corpus-tests clean help report
+.PHONY: all test tcl app-tcl smoke cpp cpp-src 2cbh-elo ai-tests chess-facts ai-facts ai-claims ai-engine ai-eco ai-generate ai-ui ai-tools ai-precedent ai-narrate ai-annotations ai-rhetoric corpus-tests clean distclean help report
 
 all: tcl app-tcl cpp ai-tests corpus-tests
 
@@ -472,13 +472,16 @@ $(TEST_REPORT):
 
 clean:
 	@echo "Cleaning test artifacts..."
-	@rm -rf $(TEST_DIR)tmp/*
-	@rm -f $(TEST_DIR)test_cpp_backend
-	@rm -f $(TEST_DIR)2cbh_elo_validation
-	@rm -f $(TEST_REPORT)
+	@rm -rf $(TEST_DIR)tmp/* $(TEST_DIR)tmp-pdf/*
+	@find $(TEST_DIR)tmp-app -maxdepth 1 -name 'no-open-*' -exec rm -rf {} + 2>/dev/null || true
+	@rm -f $(TEST_DIR)test_cpp_backend $(TEST_DIR)test_corr_duration \
+		$(TEST_DIR)test_mstl_core $(TEST_DIR)test_lzo_stream \
+		$(TEST_DIR)test_zstream_tell $(TEST_DIR)test_parser_bounds \
+		$(TEST_DIR)2cbh_elo_validation
+	@rm -f $(TEST_REPORT) $(TEST_DIR)app_test_report.txt
 	@rm -rf $(COVERAGE_DIR)
-	@find $(TEST_DIR) -name "*.tcl~" -delete
-	@find $(TEST_DIR) -name "*.log" -delete
+	@find $(TEST_DIR) -maxdepth 2 -name "*.tcl~" -delete
+	@find $(TEST_DIR) -maxdepth 2 -name "*.log" -delete
 
 distclean: clean
 	@rm -rf $(TEST_DIR)__pycache__
