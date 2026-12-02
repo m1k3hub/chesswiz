@@ -1990,7 +1990,7 @@ proc ::board3d::openWebGLViewer {} {
 		if {![catch { ::platform::sys::openURL $url }]} { return 1 }
 		if {[tk windowingsystem] eq "x11"} {
 			foreach browser {firefox chromium chromium-browser google-chrome} {
-				if {![catch { exec $browser $url & }]} { return 1 }
+				if {![catch { exec $browser -- $url & }]} { return 1 }
 			}
 		}
 	}

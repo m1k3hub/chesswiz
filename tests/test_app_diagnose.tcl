@@ -148,6 +148,38 @@ tcltest::test diag-secrets-scrubbed {a credential in the environment never reach
 	::scidb::test::diag::cleanup
 } -result {0 1 1}
 
+tcltest::test diag-inmemory-secrets-scrubbed {in-memory AI, Lichess and ICCF secrets are scrubbed from tool replies} -setup {
+	::scidb::test::diag::setup
+	set ::scidb::test::diag::savedProviderKeys [expr {[info exists ::ai::provider::Config(keys)] ? $::ai::provider::Config(keys) : {}}]
+	set ::scidb::test::diag::hadLichess [info exists ::application::download::Options(lichess:token)]
+	if {$::scidb::test::diag::hadLichess} { set ::scidb::test::diag::savedLichess $::application::download::Options(lichess:token) }
+	set ::scidb::test::diag::hadIccf [info exists ::iccf::xfcc::Config(password)]
+	if {$::scidb::test::diag::hadIccf} { set ::scidb::test::diag::savedIccf $::iccf::xfcc::Config(password) }
+	dict set ::ai::provider::Config(keys) testprov sk-inmem-provider-secret-999
+	set ::application::download::Options(lichess:token) lip_inmem_lichess_secret_888
+	set ::iccf::xfcc::Config(password) iccf-inmem-pass-777
+} -body {
+	set r1 [::scidb::test::diag::tool read_variable {name ::ai::provider::Config pattern keys}]
+	set r2 [::scidb::test::diag::tool read_variable {name ::application::download::Options pattern lichess:token}]
+	set r3 [::scidb::test::diag::tool read_variable {name ::iccf::xfcc::Config pattern password}]
+	list [string match "*sk-inmem-provider-secret*" $r1] [string match "*<redacted:provider:testprov>*" $r1] \
+		[string match "*lip_inmem_lichess_secret*" $r2] [string match "*<redacted:lichess:token>*" $r2] \
+		[string match "*iccf-inmem-pass*" $r3] [string match "*<redacted:iccf:password>*" $r3]
+} -cleanup {
+	set ::ai::provider::Config(keys) $::scidb::test::diag::savedProviderKeys
+	if {$::scidb::test::diag::hadLichess} {
+		set ::application::download::Options(lichess:token) $::scidb::test::diag::savedLichess
+	} else {
+		unset -nocomplain ::application::download::Options(lichess:token)
+	}
+	if {$::scidb::test::diag::hadIccf} {
+		set ::iccf::xfcc::Config(password) $::scidb::test::diag::savedIccf
+	} else {
+		unset -nocomplain ::iccf::xfcc::Config(password)
+	}
+	::scidb::test::diag::cleanup
+} -result {0 1 0 1 0 1}
+
 tcltest::test diag-stack-names-the-stalled-code {the stack text shows the procs being executed} -setup {
 	::scidb::test::diag::setup
 } -body {

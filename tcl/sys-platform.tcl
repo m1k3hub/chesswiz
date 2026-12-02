@@ -239,6 +239,9 @@ proc alive {pid} {
 # macOS: exec open $x &
 # Linux: exec xdg-open $x &
 proc openURL {x} {
+	if {[string match -* $x]} {
+		error "refusing URL or path starting with '-': $x"
+	}
 	if {$::tcl_platform(platform) eq "windows"} {
 		set start [auto_execok start]
 		if {$start eq {}} {
@@ -250,7 +253,7 @@ proc openURL {x} {
 		}
 		exec {*}$start "" $x &
 	} elseif {$::tcl_platform(os) eq "Darwin"} {
-		exec open $x &
+		exec open -- $x &
 	} else {
 		# Linux as now
 		exec xdg-open $x &
@@ -330,17 +333,17 @@ proc speak {text {wav ""}} {
 		return [WinSpeak $text $wav 0]
 	} elseif {$::tcl_platform(os) eq "Darwin"} {
 		if {$wav ne ""} {
-			::util::execSafe say -o $wav --data-format=LEI16@22050 $text
+			::util::execSafe say -o $wav --data-format=LEI16@22050 -- $text
 		} else {
-			::util::execSafe say $text
+			::util::execSafe say -- $text
 		}
 		return 1
 	} else {
 		# Linux as now
 		if {$wav ne ""} {
-			::util::execSafe espeak-ng -w $wav -s 165 $text
+			::util::execSafe espeak-ng -w $wav -s 165 -- $text
 		} else {
-			::util::execSafe espeak-ng -s 165 $text
+			::util::execSafe espeak-ng -s 165 -- $text
 		}
 		return 1
 	}
@@ -498,23 +501,70 @@ proc touch {path} {
 }
 
 # Call after `package require tls`, before https requests. Packaged Windows
-# and Aqua builds carry Mozilla roots for their private OpenSSL library.
+# and Aqua builds carry Mozilla roots for their private OpenSSL library;
+# Unix/Linux builds use SSL_CERT_FILE/SSL_CERT_DIR or the system CA store.
+# Preserve an explicit -cafile/-cadir already configured by a caller or test.
 proc tlsInit {} {
+	set cur {}
+	if {[info exists ::tls::defaults]} {
+		set cur $::tls::defaults
+	}
+	if {("-cafile" in $cur) || ("-cadir" in $cur)} {
+		if {"-require" ni $cur} {
+			::tls::init {*}$cur -require 1
+		}
+		return
+	}
+
+	set cafile ""
+	set cadir ""
 	if {$::tcl_platform(platform) eq "windows"} {
 		set cafile [file join [file dirname [info nameofexecutable]] cacert.pem]
 	} elseif {$::tcl_platform(os) eq "Darwin"} {
 		set cafile [file join [file dirname [info nameofexecutable]] .. Resources cacert.pem]
-	} else { return }
-	if {[file isfile $cafile]} { ::tls::init -cafile $cafile -require 1 }
+	}
+	if {$cafile eq "" || ![file isfile $cafile]} {
+		set cafile ""
+		if {[info exists ::env(SSL_CERT_FILE)] && [file isfile $::env(SSL_CERT_FILE)]} {
+			set cafile $::env(SSL_CERT_FILE)
+		} elseif {[info exists ::env(SSL_CERT_DIR)] && [file isdirectory $::env(SSL_CERT_DIR)]} {
+			set cadir $::env(SSL_CERT_DIR)
+		} else {
+			foreach candidate {
+				/etc/ssl/certs/ca-certificates.crt
+				/etc/pki/tls/certs/ca-bundle.crt
+				/etc/ssl/ca-bundle.pem
+				/etc/ssl/cert.pem
+			} {
+				if {[file isfile $candidate]} {
+					set cafile $candidate
+					break
+				}
+			}
+			if {$cafile eq "" && [file isdirectory /etc/ssl/certs]} {
+				set cadir /etc/ssl/certs
+			}
+		}
+	}
+
+	if {$cafile ne ""} {
+		::tls::init -cafile $cafile -require 1
+	} elseif {$cadir ne ""} {
+		::tls::init -cadir $cadir -require 1
+	} else {
+		::tls::init -require 1
+	}
 }
 
 # HTTP invokes this command as ?socket options? host port. Derive SNI for
 # each connection: the protocol registry is global, not specific to a host.
+# Always pass -require 1 so peer certificate verification stays enforced
+# even if another caller resets ::tls::init defaults.
 proc tlsSocket {args} {
 	set host [lindex $args end-1]
 	set port [lindex $args end]
 	set opts [lrange $args 0 end-2]
-	return [::tls::socket -servername $host {*}$opts $host $port]
+	return [::tls::socket -require 1 -servername $host {*}$opts $host $port]
 }
 
 # Call immediately before each HTTPS request. Other users of the global

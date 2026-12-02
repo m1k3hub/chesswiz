@@ -75,10 +75,13 @@ proc ::lichess::api::TokenDelete {} {
 # The URL is already query-encoded: ::web::open would escape each '&', and
 # cmd.exe's start would split the query at it, so neither may see it.
 proc ::lichess::api::OpenBrowser {url} {
+	if {![regexp -nocase {^https?://} $url]} {
+		error "refusing non-HTTP URL: $url"
+	}
 	if {$::tcl_platform(platform) eq "windows"} {
 		exec rundll32 url.dll,FileProtocolHandler $url &
 	} elseif {$::tcl_platform(os) eq "Darwin"} {
-		exec open $url &
+		exec open -- $url &
 	} else {
 		exec xdg-open $url &
 	}

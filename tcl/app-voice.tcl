@@ -794,8 +794,11 @@ proc ::application::voice::RunAsync {argv script} {
 
 	set dir [TempDir]
 	file mkdir $dir
+	if {$::tcl_platform(platform) eq "unix"} {
+		catch { file attributes $dir -permissions 0700 }
+	}
 	set errFile [file join $dir voice-cmd-[incr Priv(asyncCount)].err]
-	if {[catch { set chan [open "|[list {*}$argv] 2>$errFile" r] } err]} {
+	if {[catch { set chan [open "|[list {*}$argv 2> $errFile]" r] } err]} {
 		catch { file delete $errFile }
 		after 0 [list {*}$script [list ok 0 error $err]]
 		return

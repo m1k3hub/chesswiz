@@ -93,7 +93,7 @@ proc ::scidb::test::s1::wait {var} {
 }
 
 
-tcltest::test provider-tls-sni {the https handler passes the host as the SNI server name} -body {
+tcltest::test provider-tls-sni {the https handler passes -require 1 and the host as the SNI server name} -body {
 	catch { package require tls }
 	rename ::tls::socket ::scidb::test::s1::realTlsSocket
 	proc ::tls::socket {args} { set ::scidb::test::s1::TlsArgs $args ; return fake-socket }
@@ -102,7 +102,7 @@ tcltest::test provider-tls-sni {the https handler passes the host as the SNI ser
 	rename ::tls::socket {}
 	rename ::scidb::test::s1::realTlsSocket ::tls::socket
 	list $result $args
-} -result {fake-socket {-servername api.typesafe.ai api.typesafe.ai 443}}
+} -result {fake-socket {-require 1 -servername api.typesafe.ai api.typesafe.ai 443}}
 
 tcltest::test systemone-body {questions are encoded in the /v1/systemone shape} -setup {
 	::ai::systemone::configure -backend kev

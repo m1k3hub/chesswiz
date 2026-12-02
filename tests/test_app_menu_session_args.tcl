@@ -60,6 +60,26 @@ tcltest::test session-args-iccf {save credentials through real config writer; re
     array set ::iccf::xfcc::Config $config
 } -result {1 0 generated-user generated-secret 0}
 
+tcltest::test session-args-iccf-brace-safe {ICCF WriteConfig quotes special characters without Tcl injection} -setup {
+    ::scidb::test::actions::ready
+    set config [array get ::iccf::xfcc::Config]
+    unset -nocomplain ::iccf_inject_probe
+} -body {
+    set evil "user\} ; set ::iccf_inject_probe 1 ; #\{"
+    set ::iccf::xfcc::Config(username) $evil
+    set ::iccf::xfcc::Config(password) {secret!123}
+    set ::iccf::xfcc::Config(endpoint) {https://example.test/xfcc}
+    set path [file join $::env(HOME) iccf-options-brace.tcl]
+    set f [open $path w]; ::iccf::xfcc::WriteConfig $f; close $f
+    set ::iccf::xfcc::Config(username) {}
+    set ::iccf::xfcc::Config(password) {}
+    source $path
+    list [info exists ::iccf_inject_probe] [expr {$::iccf::xfcc::Config(username) eq $evil}] $::iccf::xfcc::Config(password)
+} -cleanup {
+    unset -nocomplain ::iccf_inject_probe
+    array set ::iccf::xfcc::Config $config
+} -result {0 1 secret!123}
+
 tcltest::test session-args-play {real UCI reply, draw decline, takeback, resignation and pipe cleanup through public operator} -setup {
     ::scidb::test::actions::ready
     set engines $::engine::Engines

@@ -196,8 +196,11 @@ proc ::ai::transcript::runAsync {argv script} {
 
 	set dir [tempDir]
 	file mkdir $dir
+	if {$::tcl_platform(platform) eq "unix"} {
+		catch { file attributes $dir -permissions 0700 }
+	}
 	set errFile [file join $dir ai-transcript-[incr Count].err]
-	if {[catch { set chan [open "|[list {*}$argv] 2>$errFile" r] } err]} {
+	if {[catch { set chan [open "|[list {*}$argv 2> $errFile]" r] } err]} {
 		after 0 [list {*}$script [list ok 0 error $err]]
 		return
 	}

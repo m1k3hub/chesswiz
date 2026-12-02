@@ -371,17 +371,48 @@ proc cancelTimer {id} {
 # keep secrets away from the model
 # ----------------------------------------------------------------------
 
-# Every value of an environment variable that names a credential, replaced
-# by its variable name wherever it occurs in <text>. Debug tools read
-# arbitrary variables and the model may be a remote one.
+# Every value of an environment variable or in-memory credential store that
+# names a secret, replaced by its label wherever it occurs in <text>. Debug
+# tools read arbitrary variables and the model may be a remote one.
 proc scrub {text} {
-	set map {}
+	set pairs {}
 	foreach name [array names ::env] {
 		if {![regexp -nocase {key|token|secret|passw|credential|auth} $name]} { continue }
 		set value $::env($name)
-		if {[string length $value] >= 8} { lappend map $value "<redacted:$name>" }
+		if {[string length $value] >= 8} { lappend pairs [list $value "<redacted:$name>"] }
 	}
-	if {![llength $map]} { return $text }
+	if {[array exists ::application::ai::Keys]} {
+		foreach k [array names ::application::ai::Keys] {
+			set value $::application::ai::Keys($k)
+			if {[string length $value] >= 6} { lappend pairs [list $value "<redacted:ai:$k>"] }
+		}
+	}
+	if {[info exists ::ai::provider::Config(keys)] && [llength $::ai::provider::Config(keys)] >= 2} {
+		catch {
+			dict for {k value} $::ai::provider::Config(keys) {
+				if {[string length $value] >= 6} { lappend pairs [list $value "<redacted:provider:$k>"] }
+			}
+		}
+	}
+	foreach {var label} {
+		::ai::systemone::Config(apiKey)                   systemone:apiKey
+		::application::download::Options(lichess:token)   lichess:token
+		::iccf::xfcc::Config(password)                    iccf:password
+	} {
+		if {[info exists $var]} {
+			set value [set $var]
+			if {[string length $value] >= 6} { lappend pairs [list $value "<redacted:$label>"] }
+		}
+	}
+	if {![llength $pairs]} { return $text }
+	# Sort longest secret first so shorter substrings do not partially mask longer keys.
+	set pairs [lsort -decreasing -command [list apply {{a b} {
+		expr {[string length [lindex $a 0]] - [string length [lindex $b 0]]}
+	}}] $pairs]
+	set map {}
+	foreach p $pairs {
+		lappend map [lindex $p 0] [lindex $p 1]
+	}
 	return [string map $map $text]
 }
 

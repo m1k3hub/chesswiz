@@ -76,10 +76,13 @@ proc open {parent url} {
 			}
 			while {[string length $DefaultBrowser]} {
 				if {[info exists Options($DefaultBrowser)]} {
-					set options [string map [list %url% $url] $Options($DefaultBrowser)]
-					if {![catch {exec $DefaultBrowser {*}$options &}]} { break }
+					set argv {}
+					foreach opt $Options($DefaultBrowser) {
+						lappend argv [string map [list %url% $url] $opt]
+					}
+					if {![catch {exec $DefaultBrowser {*}$argv &}]} { break }
 				}
-				if {![catch {exec $DefaultBrowser [list $url] &}]} { break }
+				if {![catch {exec $DefaultBrowser -- $url &}]} { break }
 				lappend Excluded $DefaultBrowser
 				set DefaultBrowser [FindDefaultBrowser]
 			}

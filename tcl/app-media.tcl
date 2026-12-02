@@ -2307,7 +2307,7 @@ proc application::media::ExternalStreamPlayer {os {exists {file isfile}} {regist
 proc application::media::OpenStreamExternal {url} {
     variable Priv
     set command [ExternalStreamPlayer $::tcl_platform(os)]
-    if {[llength $command] && ![catch {exec {*}$command $url &}]} {
+    if {[llength $command] && ![catch {exec {*}$command -- $url &}]} {
         set Priv(statusbar) "Opened in VLC"
         return 1
     }

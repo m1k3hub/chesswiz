@@ -471,7 +471,7 @@ proc loadCredentials {username password {endpoint ""}} {
 # since writeItem doesn't obfuscate the password
 proc WriteConfig {chan} {
 	variable Config
-	puts $chan "::iccf::xfcc::loadCredentials {$Config(username)} {[obfuscate $Config(password)]} {$Config(endpoint)}"
+	puts $chan [list ::iccf::xfcc::loadCredentials $Config(username) [obfuscate $Config(password)] $Config(endpoint)]
 }
 ::options::hookWriter [namespace current]::WriteConfig
 

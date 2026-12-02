@@ -2750,8 +2750,13 @@ proc ::application::assistant::CheckArgs {name cargs} {
 			if {$source eq "lichess" && $lichess eq ""} {
 				error "source 'lichess' needs the 'lichess' argument with links or game ids"
 			}
-			if {$source eq "url" && $url eq ""} {
-				error "source 'url' needs the 'url' argument"
+			if {$source eq "url"} {
+				if {$url eq ""} {
+					error "source 'url' needs the 'url' argument"
+				}
+				if {![regexp -nocase {^https?://} $url]} {
+					error "url must start with http:// or https://"
+				}
 			}
 			set site [OptArg $cargs site Chess.com]
 			if {$site ni {Chess.com Lichess}} { error "site must be 'Chess.com' or 'Lichess'" }
