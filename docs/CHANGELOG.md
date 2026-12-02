@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0 beta 3 (2026-12-02)
+
+### Foolproof Assistant & End-to-End Automation
+- **Offline-first Tier-0 commands**: instant local execution without an AI API key for board flips, dark/light mode, 3D board toggle, Undo, engine best-move evaluation, opening setup, repertoire drill, workspace presets, media playback, and all 51 grammar commands. Offline prompts outside Tier-0 show inline one-click guidance chips instead of blocking modal popups.
+- **Stop/Cancel & 1-click Undo**: added a live Stop button (and `Escape`) that cancels in-flight HTTP, engine, and workflow runs and safely drops stale replies; added a 20-entry reversible Undo journal (`assistant_undo`) for board moves, annotations, header edits, UI changes, layouts, and filters.
+- **Interactive transcript & unified `Ctrl+K`**: `#<N>` game references and nearest-action suggestions are clickable directly in the transcript, disambiguation options render as 1-click chips, and unmatched natural language in `Ctrl+K` command mode hands off seamlessly to the full tool-capable Assistant.
+- **Deterministic multi-step workflows (`run_workflow`)**: 12 code-owned workflows (`prepare`, `review`, `repertoire`, `train`, `study_opening`, `play_match`, `engine_match`, `import_and_clean`, `publish_games`, `drill_repertoire`, `td_round`, `workspace_preset`) with single upfront confirmation and live per-step progress.
+- **28 new direct automation tools**: immediate `play_engine`, `run_engine_match`, `play_moves`, `annotate_move` (comments, NAGs, arrows, square highlights), `manage_variation`, `edit_game_headers`, `save_game`, `open_book`, `book_moves`, `repertoire_progress`, `start_repertoire_drill`, `create_database`, `export_games_direct` (PGN/HTML/PDF), `strip_database`, `deduplicate_database`, `media_control`, `board3d_control`, `configure_ui`, `import_lichess_study`, and the full conversational Tournament Director suite (`td_status`, `td_create_event`, `td_register_player`, `td_pair_round`, `td_enter_result`, `td_standings`, `td_export_trf`).
+
+### Security, Performance & Desktop Fixes
+- **Security & parser hardening**: enforced Linux TLS certificate verification, hardened SCI/2CBH/CBH/CBV binary parsers against bounds and DoS issues, enabled `-fstack-protector-strong`, guarded Tcl `exec` and secret scrubbing, and enforced Bearer auth on opening-report routes.
+- **Performance**: eliminated quadratic $O(U^2)$ distinct-name PGN import overhead via lazy Namebase hashing, enabled HTTP keep-alive for AI requests, capped default engine threads, and fixed invalid game-slot null dereferences.
+- **Desktop & platform polish**: native macOS menubar (`Edit`, `Window`, `Help`), skipped blank macOS first-run language chooser, added ChessBase-compatible shortcuts (`T`, `Ctrl+G`, `*`, `Ctrl+Shift+Y`, `Space`, `Ctrl+Space`, `+/-`, `Delete`), Escape-to-cancel on file dialogs, and refreshed Chesswiz branding strings.
+
 ## Unreleased — board style, piece sets and desktop fixes
 
 - **Wizard** is the default piece set; unknown or empty saved set names fall
