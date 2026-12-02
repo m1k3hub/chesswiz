@@ -841,7 +841,6 @@ $(SCRIPT): $(SOURCES) Makefile ../Makefile.in
 	( for f in $(SOURCES); do cat "$$f" && echo || exit 1; done ) > "$$tmp.in" \
 		|| { echo "ERROR: cannot read the sources of $(SCRIPT)"; exit 1; }; \
 	LC_ALL=C sed                                          \
-		-e 's/# vi:set ts=3 sw=3:/update idletasks/'        \
 		-e 's#%SHAREDIR%#$(call sedrepl,$(DATADIR))#g'      \
 		-e 's#%ENGINESDIR%#$(call sedrepl,$(ENGINESDIR))#g' \
 		-e 's#%USERDIRNAME%#$(call sedrepl,$(USERDIRNAME))#g' \
