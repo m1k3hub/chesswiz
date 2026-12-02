@@ -393,15 +393,12 @@ proc ::ai::systemone::Answers {code status data} {
 }
 
 
-proc ::ai::systemone::evaluate {state questions} {
+proc ::ai::systemone::evaluate {state questions args} {
 	variable Config
 
 	if {![enabled]} { error "no System One backend is configured" }
-	set token [Request $state $questions]
-	set status [::http::status $token]
-	set code [::http::ncode $token]
-	set data [::ai::provider::body $token]
-	::http::cleanup $token
+	set token [Request $state $questions {*}$args]
+	lassign [::ai::provider::finishToken $token] status code data
 	return [Answers $code $status $data]
 }
 
@@ -413,17 +410,13 @@ proc ::ai::systemone::evaluate {state questions} {
 # criteria, or confidence below the (per-backend calibrated) threshold. The
 # caller falls back to its own behaviour on "".
 proc ::ai::systemone::chooseSync {feature state question args} {
-	variable Config
 	array set opts {-timeout 3000 -threshold 0.6}
 	array set opts $args
 
 	if {![enabled] || ![qualified $feature]} { return "" }
 	if {[dict get $question type] ne "choice"} { error "chooseSync needs a choice question" }
 
-	set saved $Config(timeoutMs)
-	set Config(timeoutMs) $opts(-timeout)
-	set rc [catch { evaluate $state [dict create q $question] } answers]
-	set Config(timeoutMs) $saved
+	set rc [catch { evaluate $state [dict create q $question] -timeout $opts(-timeout) } answers]
 	if {$rc || ![dict exists $answers q]} { return "" }
 
 	set answer [dict get $answers q]
@@ -438,7 +431,6 @@ proc ::ai::systemone::chooseSync {feature state question args} {
 # above the (per-backend calibrated) threshold; an id is absent on any
 # abstention. Used to fill several closed-set tool arguments at once.
 proc ::ai::systemone::chooseManySync {feature state questions args} {
-	variable Config
 	array set opts {-timeout 3000 -threshold 0.6}
 	array set opts $args
 
@@ -446,10 +438,7 @@ proc ::ai::systemone::chooseManySync {feature state questions args} {
 	if {![enabled] || ![qualified $feature]} { return {} }
 	if {![dict size $questions]} { return {} }
 
-	set saved $Config(timeoutMs)
-	set Config(timeoutMs) $opts(-timeout)
-	set rc [catch { evaluate $state $questions } answers]
-	set Config(timeoutMs) $saved
+	set rc [catch { evaluate $state $questions -timeout $opts(-timeout) } answers]
 	if {$rc} { return {} }
 
 	set out {}
@@ -479,10 +468,7 @@ proc ::ai::systemone::evaluateAsync {state questions script} {
 
 
 proc ::ai::systemone::OnReply {script token} {
-	set status [::http::status $token]
-	set code [::http::ncode $token]
-	set data [::ai::provider::body $token]
-	::http::cleanup $token
+	lassign [::ai::provider::finishToken $token] status code data
 	if {[catch { Answers $code $status $data } answers]} {
 		set result [list ok 0 error $answers]
 	} else {
@@ -496,13 +482,11 @@ proc ::ai::systemone::Request {state questions args} {
 	variable Config
 
 	set body [body $state $questions]
-	# the provider's request honours its own timeout; ours applies here
-	set saved $::ai::provider::Config(timeoutMs)
-	set ::ai::provider::Config(timeoutMs) $Config(timeoutMs)
-	set rc [catch { ::ai::provider::request $Config(endpoint) $body -headers [Headers] {*}$args } token]
-	set ::ai::provider::Config(timeoutMs) $saved
-	if {$rc} { error $token }
-	return $token
+	# Pass our timeout per-request so neither ::ai::provider::Config(timeoutMs)
+	# nor ::ai::systemone::Config(timeoutMs) is ever mutated across concurrent
+	# requests or nested event-loop callbacks.
+	return [::ai::provider::request $Config(endpoint) $body \
+		-timeout $Config(timeoutMs) -headers [Headers] {*}$args]
 }
 
 

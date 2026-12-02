@@ -172,9 +172,36 @@ proc ::ai::provider::jsonObject {pairs} {
 }
 
 
+# Reuse persistent HTTP/1.1 connections on Unix so repeated HTTPS calls
+# (e.g., System One classification/ranking) do not pay a 20-26 ms OpenSSL
+# handshake + CA store reload on every request. Disabled on Windows where
+# tcltls lacks writable events and uses PolledHttpWrite; SCIDB_HTTP_KEEPALIVE=0
+# forces fresh connections everywhere for diagnostics.
+proc ::ai::provider::useKeepAlive {} {
+	if {[info exists ::env(SCIDB_HTTP_KEEPALIVE)]} {
+		set v [string tolower [string trim $::env(SCIDB_HTTP_KEEPALIVE)]]
+		if {$v in {0 false off no}} { return 0 }
+		if {$v in {1 true on yes}} { return 1 }
+	}
+	return [expr {$::tcl_platform(platform) ne "windows"}]
+}
+
+
+# Extract status, HTTP code and UTF-8 body from an http token and clean it up.
+proc ::ai::provider::finishToken {token} {
+	set status [::http::status $token]
+	set code [::http::ncode $token]
+	set data [body $token]
+	::http::cleanup $token
+	return [list $status $code $data]
+}
+
+
 # Issue a JSON POST.  The http package writes -query as raw bytes (and sizes
 # Content-Length by character count), so the body must be UTF-8 encoded here
 # or any non-ASCII text corrupts the request.  https needs the tls package.
+# Callers may pass -timeout or -keepalive in <args> to override defaults
+# per-request without mutating Config(timeoutMs).
 proc ::ai::provider::request {url body args} {
 	variable Config
 
@@ -182,7 +209,17 @@ proc ::ai::provider::request {url body args} {
 	if {[string match -nocase https://* $url]} {
 		::platform::sys::tlsRegister
 	}
-	catch { ::http::config -postfresh 1 -repost 1 }
+	set timeout $Config(timeoutMs)
+	set keepAlive [useKeepAlive]
+	set extra {}
+	foreach {k v} $args {
+		switch -- $k {
+			-timeout   { set timeout $v }
+			-keepalive { set keepAlive $v }
+			default    { lappend extra $k $v }
+		}
+	}
+	catch { ::http::config -postfresh [expr {!$keepAlive}] -repost 1 }
 	set payload [encoding convertto utf-8 $body]
 	set qblock [expr {max(65536, [string length $payload] + 1)}]
 
@@ -190,10 +227,36 @@ proc ::ai::provider::request {url body args} {
 		-type "application/json; charset=utf-8" \
 		-query $payload \
 		-queryblocksize $qblock \
-		-keepalive 0 \
-		-timeout $Config(timeoutMs) \
+		-keepalive $keepAlive \
+		-timeout $timeout \
 		-binary 1 \
-		{*}$args]
+		{*}$extra]
+}
+
+
+# Issue a binary GET with shared TLS registration and keep-alive defaults.
+proc ::ai::provider::httpGet {url args} {
+	variable Config
+
+	need http
+	if {[string match -nocase https://* $url]} {
+		::platform::sys::tlsRegister
+	}
+	set timeout $Config(timeoutMs)
+	set keepAlive [useKeepAlive]
+	set extra {}
+	foreach {k v} $args {
+		switch -- $k {
+			-timeout   { set timeout $v }
+			-keepalive { set keepAlive $v }
+			default    { lappend extra $k $v }
+		}
+	}
+	return [::http::geturl $url \
+		-keepalive $keepAlive \
+		-timeout $timeout \
+		-binary 1 \
+		{*}$extra]
 }
 
 
@@ -316,11 +379,7 @@ proc ::ai::provider::post {body args} {
 
 	set url [expr {$opts(-url) ne "" ? $opts(-url) : $Config(endpoint)}]
 	set token [request $url $body -headers $opts(-headers)]
-
-	set status [::http::status $token]
-	set code [::http::ncode $token]
-	set data [body $token]
-	::http::cleanup $token
+	lassign [finishToken $token] status code data
 
 	if {$status ne "ok" || $code != 200} {
 		error "ai::provider: HTTP $code $status from $url"
@@ -409,10 +468,7 @@ proc ::ai::provider::ollamaAsync {prompt system script} {
 
 
 proc ::ai::provider::onOllama {script token} {
-	set status [::http::status $token]
-	set code [::http::ncode $token]
-	set data [body $token]
-	::http::cleanup $token
+	lassign [finishToken $token] status code data
 
 	if {$status ne "ok" || $code != 200} {
 		set down [expr {$status ne "ok" || $code == 429 || $code >= 500}]
@@ -452,18 +508,15 @@ proc ::ai::provider::OllamaThinks {model} {
 	set base [regsub {/api/.*$} $Config(endpoint) {}]
 	if {$base eq "" || $model eq ""} { return 0 }
 	catch {
-		need http
 		need json
-		if {[string match -nocase https://* $base]} { ::platform::sys::tlsRegister }
-		set token [::http::geturl $base/api/show -timeout 3000 -binary 1 \
-			-type application/json -query [encoding convertto utf-8 "\{\"model\":\"[jsonEscape $model]\"\}"]]
-		if {[::http::ncode $token] == 200} {
-			set d [json::json2dict [body $token]]
+		set token [request $base/api/show "\{\"model\":\"[jsonEscape $model]\"\}" -timeout 3000]
+		lassign [finishToken $token] status code data
+		if {$status eq "ok" && $code == 200} {
+			set d [json::json2dict $data]
 			if {[dict exists $d capabilities] && "thinking" in [dict get $d capabilities]} {
 				set Thinks($model) 1
 			}
 		}
-		::http::cleanup $token
 	}
 	return $Thinks($model)
 }
@@ -994,10 +1047,7 @@ proc ::ai::provider::CloudError {provider code data} {
 proc ::ai::provider::anthropicChat {messages tools} {
 	need json
 	set token [request [anthropicUrl] [anthropicBody $messages $tools] -headers [anthropicHeaders]]
-	set code [::http::ncode $token]
-	set status [::http::status $token]
-	set data [body $token]
-	::http::cleanup $token
+	lassign [finishToken $token] status code data
 	if {$status ne "ok" || $code != 200} { error [CloudError Anthropic $code $data] }
 	return [anthropicReply $data]
 }
@@ -1162,10 +1212,7 @@ proc ::ai::provider::openaiChat {messages tools} {
 	need json
 	set headers [list Authorization "Bearer [NeedKey [Current]]"]
 	set token [request [openaiUrl] [openaiBody $messages $tools] -headers $headers]
-	set code [::http::ncode $token]
-	set status [::http::status $token]
-	set data [body $token]
-	::http::cleanup $token
+	lassign [finishToken $token] status code data
 	if {$status ne "ok" || $code != 200} { error [CloudError [label [Current]] $code $data] }
 	return [openaiReply $data]
 }
@@ -1186,15 +1233,11 @@ proc ::ai::provider::modelsAsync {provider script {timeoutMs 8000}} {
 	variable Endpoint
 
 	if {[catch {
-		need http
 		need json
 		set key [NeedKey $provider]
 		set url [string map {/chat/completions /models} $Endpoint($provider)]
-		if {[string match -nocase https://* $url]} {
-			::platform::sys::tlsRegister
-		}
-		::http::geturl $url -headers [list Authorization "Bearer $key"] -timeout $timeoutMs \
-			-binary 1 -command [namespace code [list OnModelList $provider $script]]
+		httpGet $url -headers [list Authorization "Bearer $key"] -timeout $timeoutMs \
+			-command [namespace code [list OnModelList $provider $script]]
 	} err]} {
 		after 0 [list [namespace current]::failAsync $script $err]
 	}
@@ -1203,10 +1246,7 @@ proc ::ai::provider::modelsAsync {provider script {timeoutMs 8000}} {
 
 
 proc ::ai::provider::OnModelList {provider script token} {
-	set status [::http::status $token]
-	set code [::http::ncode $token]
-	set data [body $token]
-	::http::cleanup $token
+	lassign [finishToken $token] status code data
 
 	if {$status ne "ok" || $code != 200} {
 		set err [expr {$status ne "ok" ? "[label $provider]: $status" : [CloudError [label $provider] $code $data]}]
@@ -1291,10 +1331,7 @@ proc ::ai::provider::OnCloud {provider mode script args} {
 	} else {
 		lassign $args url reqBody headers attempt token
 	}
-	set status [::http::status $token]
-	set code [::http::ncode $token]
-	set data [body $token]
-	::http::cleanup $token
+	lassign [finishToken $token] status code data
 
 	if {$status in {timeout eof} && $attempt < 1 && $url ne ""} {
 		requestAsync $url $reqBody \
@@ -1481,10 +1518,7 @@ proc ::ai::provider::StripReasoning {text} {
 
 
 proc ::ai::provider::onOllamaChat {script token} {
-	set status [::http::status $token]
-	set code [::http::ncode $token]
-	set data [body $token]
-	::http::cleanup $token
+	lassign [finishToken $token] status code data
 
 	if {$status ne "ok" || $code != 200} {
 		set down [expr {$status ne "ok" || $code == 429 || $code >= 500}]
@@ -1515,9 +1549,7 @@ proc ::ai::provider::onOllamaChat {script token} {
 # The chooser must not keep its menu callback waiting for the HTTP reply.
 proc ::ai::provider::ollamaModelsAsync {script {base http://localhost:11434} {timeoutMs 3000}} {
 	if {[catch {
-		need http
-		if {[string match -nocase https://* $base]} { ::platform::sys::tlsRegister }
-		::http::geturl $base/api/tags -timeout $timeoutMs -binary 1 \
+		httpGet $base/api/tags -timeout $timeoutMs \
 			-command [namespace code [list OnModels $script]]
 	} error]} {
 		after 0 [list {*}$script [dict create ok 0 error $error]]
@@ -1527,13 +1559,11 @@ proc ::ai::provider::ollamaModelsAsync {script {base http://localhost:11434} {ti
 
 
 proc ::ai::provider::OnModels {script token} {
+	lassign [finishToken $token] status httpCode data
 	set code [catch {
-		set status [::http::status $token]
-		set httpCode [::http::ncode $token]
 		if {$status ne "ok" || $httpCode != 200} { error "HTTP $httpCode $status" }
-		parseModels [body $token]
+		parseModels $data
 	} result]
-	::http::cleanup $token
 	if {$code} {
 		{*}$script [dict create ok 0 error $result]
 	} else {
@@ -1637,15 +1667,17 @@ proc ::ai::provider::resolveFrontier {args} {
 
 # One HTTP request inside the resolver coroutine: {status code body}.
 proc ::ai::provider::CoFetch {url timeout {body ""}} {
-	need http
-	if {[string match -nocase https://* $url]} { catch { ::platform::sys::tlsRegister } }
-	set cmd [list ::http::geturl $url -timeout $timeout -binary 1 -command [info coroutine]]
-	if {$body ne ""} { lappend cmd -type application/json -query [encoding convertto utf-8 $body] }
-	if {[catch $cmd token]} { return [list error 0 $token] }
+	if {$body ne ""} {
+		if {[catch { request $url $body -timeout $timeout -command [info coroutine] } token]} {
+			return [list error 0 $token]
+		}
+	} else {
+		if {[catch { httpGet $url -timeout $timeout -command [info coroutine] } token]} {
+			return [list error 0 $token]
+		}
+	}
 	set token [yield]
-	set result [list [::http::status $token] [::http::ncode $token] [body $token]]
-	::http::cleanup $token
-	return $result
+	return [finishToken $token]
 }
 
 # 1 when <tag> answers through the local Ollama now (pulling its small

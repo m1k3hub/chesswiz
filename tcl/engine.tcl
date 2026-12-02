@@ -695,7 +695,7 @@ proc initVars {number} {
 		current:name "" \
 		current:protocol UCI \
 		current:memory $memory \
-		current:cores [expr {max(1, [::scidb::misc::numberOfProcessors] - 1)}] \
+		current:cores [expr {max(1, min(8, [::scidb::misc::numberOfProcessors] / 2))}] \
 		current:priority $::mc::Normal \
 		current:profile Default \
 		engine:name "" \

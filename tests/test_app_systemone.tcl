@@ -863,5 +863,76 @@ tcltest::test import-log-result-doctor-hook {logResult reaches the import doctor
 		[string match {*\[info commands ::ai::import::Text\]*} $body]
 } -result {1 1 0}
 
+tcltest::test provider-keepalive-reuse {sequential POSTs reuse one keep-alive TCP socket on Unix} -body {
+	set ::scidb::test::s1::kaAccepts 0
+	set ::scidb::test::s1::kaReqs 0
+	set ::scidb::test::s1::kaChans {}
+	proc ::scidb::test::s1::kaAccept {chan addr port} {
+		incr ::scidb::test::s1::kaAccepts
+		lappend ::scidb::test::s1::kaChans $chan
+		set ::scidb::test::s1::kaBuf($chan) ""
+		fconfigure $chan -translation binary -blocking 0
+		fileevent $chan readable [list ::scidb::test::s1::kaServe $chan]
+	}
+	proc ::scidb::test::s1::kaServe {chan} {
+		append ::scidb::test::s1::kaBuf($chan) [::read $chan]
+		if {[eof $chan] && $::scidb::test::s1::kaBuf($chan) eq ""} {
+			catch { close $chan }
+			unset -nocomplain ::scidb::test::s1::kaBuf($chan)
+			return
+		}
+		set end [string first "\r\n\r\n" $::scidb::test::s1::kaBuf($chan)]
+		if {$end < 0} { return }
+		set head [string range $::scidb::test::s1::kaBuf($chan) 0 $end-1]
+		set len 0
+		regexp -nocase {content-length:\s*([0-9]+)} $head -> len
+		set total [expr {$end + 4 + $len}]
+		if {[string length $::scidb::test::s1::kaBuf($chan)] < $total} { return }
+		set ::scidb::test::s1::kaBuf($chan) [string range $::scidb::test::s1::kaBuf($chan) $total end]
+		incr ::scidb::test::s1::kaReqs
+		set reply "{\"n\":$::scidb::test::s1::kaReqs}"
+		puts -nonewline $chan "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: [string length $reply]\r\nConnection: keep-alive\r\n\r\n$reply"
+		flush $chan
+	}
+	set srv [socket -server ::scidb::test::s1::kaAccept -myaddr 127.0.0.1 0]
+	set port [lindex [fconfigure $srv -sockname] 2]
+	set t1 [::ai::provider::request http://127.0.0.1:$port/ka {{"a":1}}]
+	lassign [::ai::provider::finishToken $t1] s1 c1 d1
+	set t2 [::ai::provider::request http://127.0.0.1:$port/ka {{"a":2}}]
+	lassign [::ai::provider::finishToken $t2] s2 c2 d2
+	catch { close $srv }
+	foreach ch $::scidb::test::s1::kaChans { catch { close $ch } }
+	list $s1 $c1 $d1 $s2 $c2 $d2 $::scidb::test::s1::kaAccepts
+} -result {ok 200 {{"n":1}} ok 200 {{"n":2}} 1}
+
+tcltest::test systemone-timeout-no-global-mutation {per-request timeout never mutates global provider or systemone Config} -setup {
+	::scidb::test::s1::start [list [::scidb::test::s1::choice noise 0.9]]
+} -body {
+	set savedProv $::ai::provider::Config(timeoutMs)
+	set savedS1 $::ai::systemone::Config(timeoutMs)
+	set ::ai::provider::Config(timeoutMs) 98765
+	set ::ai::systemone::Config(timeoutMs) 54321
+	set seen {}
+	rename ::http::geturl ::http::_testOrigGeturl
+	proc ::http::geturl {url args} {
+		set ::scidb::test::s1::seenTimeout [list \
+			$::ai::provider::Config(timeoutMs) \
+			$::ai::systemone::Config(timeoutMs) \
+			[expr {[set k [lsearch -exact $args -timeout]] >= 0 ? [lindex $args [expr {$k + 1}]] : ""}]]
+		return [::http::_testOrigGeturl $url {*}$args]
+	}
+	set rc [catch {
+		::ai::systemone::evaluate "state" {verdict {type choice criteria {bug "" noise ""}}} -timeout 1234
+	} res]
+	rename ::http::geturl {}
+	rename ::http::_testOrigGeturl ::http::geturl
+	set afterState [list $::ai::provider::Config(timeoutMs) $::ai::systemone::Config(timeoutMs)]
+	set ::ai::provider::Config(timeoutMs) $savedProv
+	set ::ai::systemone::Config(timeoutMs) $savedS1
+	list $rc $::scidb::test::s1::seenTimeout $afterState
+} -cleanup {
+	::scidb::test::s1::stop
+} -result {0 {98765 54321 1234} {98765 54321}}
+
 ::tcltest::cleanupTests
 return
