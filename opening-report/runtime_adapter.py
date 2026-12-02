@@ -552,6 +552,60 @@ app = FastAPI(title="scidb-beta Runtime Adapter", version="0.1.0", lifespan=_lif
 app.include_router(play_router, prefix="/api")
 app.include_router(play_ws_router)
 
+_PUBLIC_API_PATHS = frozenset({
+    "/api/health",
+    "/api/health/live",
+    "/api/health/ready",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/auth/me",
+})
+_PUBLIC_API_PREFIXES = ("/api/play/",)
+
+
+def _auth_enforcement_enabled() -> bool:
+    """Return True when /api/* routes must require a verified Bearer token.
+
+    Enforced automatically in production, whenever OIDC is configured, or when
+    explicitly enabled via SCIDB_REQUIRE_AUTH=1. Local development without OIDC
+    keeps unauthenticated convenience access unless SCIDB_REQUIRE_AUTH is set.
+    """
+    if config.is_production():
+        return True
+    if OIDC_JWKS_URI or OIDC_INTROSPECTION_URI:
+        return True
+    return os.environ.get("SCIDB_REQUIRE_AUTH", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _safe_redirect_target(target: str | None, default: str) -> str:
+    """Restrict auth redirect targets to local relative paths (prevents open redirect)."""
+    if not target:
+        return default
+    if not target.startswith("/") or target.startswith("//") or "\\" in target:
+        return default
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in target):
+        return default
+    return target
+
+
+@app.middleware("http")
+async def _api_auth_middleware(request: Request, call_next):
+    path = request.url.path
+    if (
+        request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and path not in _PUBLIC_API_PATHS
+        and not path.startswith(_PUBLIC_API_PREFIXES)
+        and _auth_enforcement_enabled()
+    ):
+        payload = await _authenticate_bearer(request.headers.get("authorization"))
+        if not payload:
+            _audit_log("auth.rejected", path=path, ip=_client_ip(request))
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        request.state.user = payload
+    return await call_next(request)
+
+
 # CORS is environment-driven (SCIDB_ALLOWED_ORIGINS). Wildcard origins are
 # never combined with credentials; in production they are a startup error.
 app.add_middleware(CORSMiddleware, **config.cors_settings())
@@ -1215,18 +1269,20 @@ def _get_auth_payload_sync(authorization: str | None) -> dict[str, Any] | None:
     return _decode_dummy_jwt(token)
 
 
-@app.get("/api/auth/me")
-async def auth_me(authorization: str | None = Header(default=None)):
-    """Return the decoded user from the Bearer token, or 401 if unauthenticated."""
-    # Try sync JWT verification first (handles RS256 + dummy fallback)
+async def _authenticate_bearer(authorization: str | None) -> dict[str, Any] | None:
+    """Validate a Bearer token via RS256 JWKS, dev dummy JWT, or OIDC introspection."""
     payload = _get_auth_payload_sync(authorization)
-
-    # If sync path failed and introspection is configured, try async introspection
     if not payload and OIDC_INTROSPECTION_URI and authorization:
         token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
         if token:
             payload = await _introspect_token(token)
+    return payload
 
+
+@app.get("/api/auth/me")
+async def auth_me(authorization: str | None = Header(default=None)):
+    """Return the decoded user from the Bearer token, or 401 if unauthenticated."""
+    payload = await _authenticate_bearer(authorization)
     if not payload:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     return {
@@ -1246,7 +1302,7 @@ async def auth_login(redirect: str | None = None):
     the callback URI so the frontend can test the flow end-to-end.
     """
     _audit_log("auth.login")
-    callback = redirect or "/auth/callback"
+    callback = _safe_redirect_target(redirect, "/auth/callback")
     return RedirectResponse(url=callback, status_code=302)
 
 
@@ -1254,7 +1310,7 @@ async def auth_login(redirect: str | None = None):
 async def auth_logout(redirect: str | None = None):
     """No-op redirect for OIDC sign-out compatibility."""
     _audit_log("auth.logout")
-    target = redirect or "/"
+    target = _safe_redirect_target(redirect, "/")
     return RedirectResponse(url=target, status_code=302)
 
 
@@ -1269,7 +1325,7 @@ async def proxy_explorer(explorer_type: str, request: Request):
         return JSONResponse({"error": "Unknown explorer type"}, status_code=400)
     # Forward the query string from the incoming request to Lichess
     query_string = str(request.url.query) if request.url.query else ""
-    return _explorer_proxy(explorer_type, query_string=query_string)
+    return await _explorer_proxy(explorer_type, query_string=query_string)
 
 
 # Cache TTLs for the Lichess proxies. Masters data changes slowly; the
@@ -2404,6 +2460,22 @@ async def export_database(database_id: str, req: ExportRequest):
 # WebSocket endpoints
 # ---------------------------------------------------------------------------
 
+async def _authorize_websocket(websocket: WebSocket) -> bool:
+    """Enforce Bearer auth on WebSocket upgrades when auth enforcement is active."""
+    if not _auth_enforcement_enabled():
+        return True
+    auth_header = websocket.headers.get("authorization")
+    if not auth_header:
+        token = websocket.query_params.get("token", "").strip()
+        if token:
+            auth_header = f"Bearer {token}"
+    payload = await _authenticate_bearer(auth_header)
+    if not payload:
+        await websocket.close(code=4401)
+        return False
+    return True
+
+
 @app.websocket("/api/ws/events")
 async def ws_events(websocket: WebSocket):
     """Stream job progress events for imports, searches, reports, maintenance.
@@ -2411,6 +2483,8 @@ async def ws_events(websocket: WebSocket):
     When Redis is configured, subscribes to the ``scidb:events`` pub/sub
     channel. Otherwise uses the in-memory queue.
     """
+    if not await _authorize_websocket(websocket):
+        return
     await websocket.accept()
     websocket_opened("events")
     try:
@@ -2462,6 +2536,8 @@ async def ws_analysis(websocket: WebSocket, job_id: str):
     When Redis is configured, subscribes to ``scidb:analysis:{job_id}``.
     Otherwise uses the in-memory queue.
     """
+    if not await _authorize_websocket(websocket):
+        return
     await websocket.accept()
     websocket_opened("analysis")
     try:

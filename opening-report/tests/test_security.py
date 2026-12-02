@@ -585,3 +585,78 @@ def test_unlimited_route_returns_true_without_store(monkeypatch):
     import asyncio
     ok = asyncio.run(ra._check_rate_limit("10.1.2.3", "/api/unlimited"))
     assert ok is True
+
+
+# ---------------------------------------------------------------------------
+# API route auth enforcement & open-redirect protection
+# ---------------------------------------------------------------------------
+
+def test_api_routes_require_auth_when_oidc_or_prod_enabled(monkeypatch):
+    """When OIDC is configured (or production / SCIDB_REQUIRE_AUTH=1), non-public
+    /api/* routes reject unauthenticated requests with 401."""
+    monkeypatch.setattr(config, "SCIDB_ENV", "production")
+    monkeypatch.setattr(ra, "OIDC_JWKS_URI", "https://idp.example/.well-known/jwks.json")
+    monkeypatch.setattr(ra, "_verify_jwt_rs256", lambda t: {"sub": "u-1"} if t == "valid-token" else None)
+
+    for method, path, kwargs in [
+        ("GET", "/api/databases", {}),
+        ("POST", "/api/databases", {"json": {"name": "X", "format": "PGN"}}),
+        ("POST", "/api/searches", {"json": {"type": "advanced", "query": {}}}),
+        ("POST", "/api/analysis/start", {"json": {"fen": "start"}}),
+        ("PATCH", "/api/games/g-001", {"json": {"white": "Evil"}}),
+        ("DELETE", "/api/jobs/job-1", {}),
+    ]:
+        resp = client.request(method, path, **kwargs)
+        assert resp.status_code == 401, f"{method} {path} should require auth"
+
+    # Public health probes and CORS preflight stay reachable without a token.
+    assert client.get("/api/health/live").status_code == 200
+    assert client.options(
+        "/api/databases",
+        headers={"Origin": "http://localhost:8765", "Access-Control-Request-Method": "GET"},
+    ).status_code == 200
+
+    # Valid Bearer token unlocks protected routes.
+    ok_resp = client.get("/api/databases", headers={"Authorization": "Bearer valid-token"})
+    assert ok_resp.status_code == 200
+
+
+def test_require_auth_env_flag_enforces_in_dev(monkeypatch):
+    """SCIDB_REQUIRE_AUTH=1 enforces Bearer auth even in development."""
+    monkeypatch.setattr(config, "SCIDB_ENV", "development")
+    monkeypatch.setattr(ra, "OIDC_JWKS_URI", "")
+    monkeypatch.setenv("SCIDB_REQUIRE_AUTH", "1")
+    monkeypatch.setenv("SCIDB_ALLOW_INSECURE_DEV_AUTH", "1")
+
+    assert client.get("/api/databases").status_code == 401
+    token = _make_dummy_jwt()
+    assert client.get("/api/databases", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+
+
+def test_websocket_rejects_unauthenticated_when_enforced(monkeypatch):
+    """WebSocket /api/ws/events closes with 4401 when auth is enforced and missing."""
+    from starlette.websockets import WebSocketDisconnect
+
+    monkeypatch.setattr(config, "SCIDB_ENV", "production")
+    monkeypatch.setattr(ra, "OIDC_JWKS_URI", "https://idp.example/.well-known/jwks.json")
+    monkeypatch.setattr(ra, "_verify_jwt_rs256", lambda t: None)
+
+    with pytest.raises((WebSocketDisconnect, Exception)):
+        with client.websocket_connect("/api/ws/events"):
+            pass
+
+
+def test_auth_login_and_logout_reject_open_redirects():
+    """External or protocol-relative redirect targets fall back to safe local paths."""
+    for bad in ("https://evil.example", "http://evil.example/x", "//evil.example", "/\\evil.example", "/ok\r\nSet-Cookie: a=1"):
+        r_login = client.get("/api/auth/login", params={"redirect": bad}, follow_redirects=False)
+        assert r_login.status_code == 302
+        assert r_login.headers["location"] == "/auth/callback"
+
+        r_logout = client.get("/api/auth/logout", params={"redirect": bad}, follow_redirects=False)
+        assert r_logout.status_code == 302
+        assert r_logout.headers["location"] == "/"
+
+    r_ok = client.get("/api/auth/login", params={"redirect": "/app/repertoire"}, follow_redirects=False)
+    assert r_ok.status_code == 302
+    assert r_ok.headers["location"] == "/app/repertoire"
