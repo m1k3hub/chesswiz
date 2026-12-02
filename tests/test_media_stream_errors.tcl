@@ -229,13 +229,13 @@ tcltest::test external-message {VLC launch, failed VLC and browser failure} -set
     set first $::application::media::Priv(statusbar)
     set ::failExec 1
     set b [::application::media::OpenStreamExternal $url]
-    list $a $first [lindex $::launch 1] $b $::application::media::Priv(statusbar) $::browser
+    list $a $first [lrange $::launch 1 2] $b $::application::media::Priv(statusbar) $::browser
 } -cleanup {
     rename exec {}
     rename savedExec exec
     rename ::application::media::ExternalStreamPlayer {}
     rename ::application::media::savedPlayer ::application::media::ExternalStreamPlayer
-} -result {1 {Opened in VLC} https://example.test/a?x=1&y=two%20words 1 {Opened in your browser} https://example.test/a?x=1&y=two%20words}
+} -result {1 {Opened in VLC} {-- https://example.test/a?x=1&y=two%20words} 1 {Opened in your browser} https://example.test/a?x=1&y=two%20words}
 
 tcltest::test external-unavailable {failed browser launch does not report success} -setup {
     rename ::application::media::ExternalStreamPlayer ::application::media::savedPlayer
