@@ -859,6 +859,16 @@ proc ::application::assistant::DoTdStatus {path event} {
 	return "Tournament status: $st"
 }
 
+proc ::application::assistant::TdRunAction {actionId tdArgs} {
+	if {[catch { set res [::action::run $actionId $tdArgs] } err]} {
+		return [list 0 "error: $err"]
+	}
+	if {[string match "error:*" $res] || [string match "declined*" $res]} {
+		return [list 0 $res]
+	}
+	return [list 1 $res]
+}
+
 proc ::application::assistant::DoTdCreateEvent {name system kind rounds players time_control opening} {
 	if {![llength [info commands ::td::actions::Create]]} { return "error: Tournament Director unavailable" }
 	if {$system eq ""} { set system swiss }
@@ -867,18 +877,16 @@ proc ::application::assistant::DoTdCreateEvent {name system kind rounds players 
 	if {$time_control eq ""} { set time_control 15+10 }
 	set id [TdIdem create]
 	set path [::td::store::DefaultPath $name $id]
-	set args [dict create \
+	set tdArgs [dict create \
 		name $name path $path event "" system $system kind $kind \
 		rounds $rounds players $players time_control $time_control opening $opening \
 		start [expr {$kind eq "engine" ? 1 : 0}] \
 		expected_revision 0 idempotency $id commit 0]
-	if {[catch { ::action::run td.create $args } err]} {
-		return "error: tournament preview failed: $err"
-	}
-	dict set args commit 1
-	if {[catch { set res [::action::run td.create $args] } err]} {
-		return "error: tournament creation failed: $err"
-	}
+	lassign [TdRunAction td.create $tdArgs] ok prev
+	if {!$ok} { return $prev }
+	dict set tdArgs commit 1
+	lassign [TdRunAction td.create $tdArgs] ok res
+	if {!$ok} { return $res }
 	return "Created $system tournament '$name' ($kind, $rounds rounds) at $path.\n$res"
 }
 
@@ -887,11 +895,13 @@ proc ::application::assistant::DoTdRegisterPlayer {players rating path event} {
 	if {[catch { set rev [TdCurrentRev $path $event] } err]} { return "error: $err" }
 	if {$rating eq ""} { set rating 0 }
 	set id [TdIdem reg]
-	set args [dict create path $path event $event players $players rating $rating \
+	set tdArgs [dict create path $path event $event players $players rating $rating \
 		expected_revision $rev idempotency $id commit 0]
-	if {[catch { ::action::run td.register $args } err]} { return "error: $err" }
-	dict set args commit 1
-	if {[catch { set res [::action::run td.register $args] } err]} { return "error: $err" }
+	lassign [TdRunAction td.register $tdArgs] ok prev
+	if {!$ok} { return $prev }
+	dict set tdArgs commit 1
+	lassign [TdRunAction td.register $tdArgs] ok res
+	if {!$ok} { return $res }
 	return "Registered [llength $players] player(s): [join $players {, }].\n$res"
 }
 
@@ -900,22 +910,29 @@ proc ::application::assistant::DoTdPairRound {round path event} {
 	if {[catch { set rev [TdCurrentRev $path $event] } err]} { return "error: $err" }
 	if {$round eq ""} { set round 0 }
 	set id [TdIdem pair]
-	set args [dict create path $path event $event round $round expected_revision $rev idempotency $id commit 0]
-	if {[catch { ::action::run td.pair_round $args } err]} { return "error: $err" }
-	dict set args commit 1
-	if {[catch { set res [::action::run td.pair_round $args] } err]} { return "error: $err" }
+	set tdArgs [dict create path $path event $event round $round expected_revision $rev idempotency $id commit 0]
+	lassign [TdRunAction td.pair_round $tdArgs] ok prev
+	if {!$ok} { return $prev }
+	dict set tdArgs commit 1
+	lassign [TdRunAction td.pair_round $tdArgs] ok res
+	if {!$ok} { return $res }
 	return "Paired round [expr {$round > 0 ? $round : {next}}].\n$res"
 }
 
 proc ::application::assistant::DoTdEnterResult {round board result path event} {
 	if {![llength [info commands ::td::actions::Run]]} { return "error: Tournament Director unavailable" }
 	if {[catch { set rev [TdCurrentRev $path $event] } err]} { return "error: $err" }
+	# Tournament Director pairings use 0-based board indices internally while
+	# users and the assistant schema speak in 1-based board numbers.
+	set tdBoard [expr {$board - 1}]
 	set id [TdIdem res]
-	set args [dict create path $path event $event round $round board $board result $result \
+	set tdArgs [dict create path $path event $event round $round board $tdBoard result $result \
 		expected_revision $rev idempotency $id commit 0]
-	if {[catch { ::action::run td.enter_result $args } err]} { return "error: $err" }
-	dict set args commit 1
-	if {[catch { set res [::action::run td.enter_result $args] } err]} { return "error: $err" }
+	lassign [TdRunAction td.enter_result $tdArgs] ok prev
+	if {!$ok} { return $prev }
+	dict set tdArgs commit 1
+	lassign [TdRunAction td.enter_result $tdArgs] ok res
+	if {!$ok} { return $res }
 	return "Recorded Round $round Board $board result: $result.\n$res"
 }
 
@@ -933,10 +950,9 @@ proc ::application::assistant::DoTdExportTrf {filename format overwrite path eve
 	if {$format eq ""} { set format trf16 }
 	if {$overwrite eq ""} { set overwrite 0 }
 	set out [file normalize $filename]
-	set args [dict create path $path event $event filename $out format $format overwrite $overwrite]
-	if {[catch { set res [::action::run td.export $args] } err]} {
-		return "error: $err"
-	}
+	set tdArgs [dict create path $path event $event filename $out format $format overwrite $overwrite]
+	lassign [TdRunAction td.export $tdArgs] ok res
+	if {!$ok} { return $res }
 	return "Exported tournament ($format) to $out.\n$res"
 }
 
