@@ -94,7 +94,7 @@ private:
 	void decodeTimeControl(unsigned length);
 	void decodeTraining(MoveNode* node, unsigned length);
 	void decodeQuotation(MoveNode* node, unsigned length);
-	bool skipStringSet(mstl::string* text);
+	bool skipStringSet(util::ByteStream& strm, mstl::string* text);
 	void appendTextAnnotation(MoveNode* node, mstl::string const& text);
 
 	util::ByteStream&	m_aStrm;

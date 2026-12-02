@@ -136,6 +136,12 @@ readGameRecord(mstl::fstream& strm, uint32_t offset, GameRecord& rec)
    // the mainline terminator and the u64 record size trailer sits right after
    // the extra field (26 + dataSize + extraSize + 8).
    uint32_t const dataSize = readLE32(header + 0x08);
+   static uint32_t const MaxGameRecordSize = 64u * 1024u * 1024u;
+   int64_t const fileSize = strm.size();
+   if (dataSize > MaxGameRecordSize || fileSize < 0
+       || uint64_t(offset) + sizeof(header) + uint64_t(dataSize) > uint64_t(fileSize))
+      return false;
+
    rec.type = readLE16(header + 0x18);
    rec.size = dataSize;
    rec.data.assign(rec.size, '\0');

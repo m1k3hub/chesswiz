@@ -98,10 +98,12 @@ check(Byte* p, Byte const* eos)
 
 
 static Byte const*
-skipString(Byte const* p)
+skipString(Byte const* p, Byte const* eos)
 {
-	while (*p)
+	while (p < eos && *p)
 		++p;
+	if (p >= eos)
+		throwCorruptData();
 	return p + 1;
 }
 
@@ -1222,12 +1224,18 @@ Decoder::doDecoding(GameData& gameData)
 Byte const*
 Decoder::skipTags(Byte const* p, Byte const* eos)
 {
-	for (tag::ID id = tag::ID(*p++); id; id = tag::ID(*p++))
+	while (true)
 	{
-		p = ::skipString(::check(p, eos));
+		tag::ID id = tag::ID(*::check(p, eos));
+		++p;
+
+		if (!id)
+			break;
+
+		p = ::skipString(p, eos);
 
 		if (id == tag::ExtraTag)
-			p = ::skipString(::check(p, eos));
+			p = ::skipString(p, eos);
 	}
 
 	return p;
@@ -1237,8 +1245,11 @@ Decoder::skipTags(Byte const* p, Byte const* eos)
 Byte const*
 Decoder::skipEngines(Byte const* p, Byte const* eos)
 {
-	for (unsigned i = 0, count = *p++; i < count; ++i)
-		p = ::skipString(::check(p, eos));
+	unsigned count = *::check(p, eos);
+	++p;
+
+	for (unsigned i = 0; i < count; ++i)
+		p = ::skipString(p, eos);
 
 	return p;
 }
@@ -1557,10 +1568,27 @@ Decoder::stripTags(TagMap const& tags)
 
 	bool stripped = false;
 
-	Byte* data = m_strm.base() + m_strm.uint24();
+	Byte const* eos = m_strm.end();
+	unsigned offset = m_strm.uint24();
+
+	if (offset > m_strm.size())
+		throwCorruptData();
+
+	Byte* data = m_strm.base() + offset;
 
 	if (flags & flags::TextSection)
-		data += ByteStream::uint24(data) + 3;
+	{
+		if (data + 3 > eos)
+			throwCorruptData();
+
+		unsigned textLen = ByteStream::uint24(data);
+		data += 3;
+
+		if (textLen > unsigned(eos - data))
+			throwCorruptData();
+
+		data += textLen;
+	}
 
 	Byte const*	q = data;
 	Byte const*	p = data;
@@ -1568,12 +1596,19 @@ Decoder::stripTags(TagMap const& tags)
 
 	mstl::string name;
 
-	for (tag::ID id = tag::ID(*q++); id; id = tag::ID(*q++))
+	while (true)
 	{
+		tag::ID id = tag::ID(*::check(q, eos));
+		++q;
+
+		if (!id)
+			break;
+
 		if (id == tag::ExtraTag)
 		{
+			Byte const* next = ::skipString(q, eos);
 			char* s = const_cast<char*>(reinterpret_cast<char const*>(q));
-			name.hook(s, ::strlen(s));
+			name.hook(s, next - q - 1);
 		}
 		else
 		{
@@ -1588,19 +1623,19 @@ Decoder::stripTags(TagMap const& tags)
 			stripped = true;
 			::memmove(r, p, n);
 			r += n;
-			q = ::skipString(q);
+			q = ::skipString(q, eos);
 
 			if (id == tag::ExtraTag)
-				q = ::skipString(q);
+				q = ::skipString(q, eos);
 
 			p = q;
 		}
 		else
 		{
-			q = ::skipString(q);
+			q = ::skipString(q, eos);
 
 			if (id == tag::ExtraTag)
-				q = ::skipString(q);
+				q = ::skipString(q, eos);
 		}
 	}
 

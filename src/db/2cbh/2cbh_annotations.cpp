@@ -243,13 +243,19 @@ namespace cb2
 namespace
 {
 
+static unsigned const MaxSubtreeDepth = 256;
+
 uint32_t
 parseSubtree(uint16_t const* region,
 				 uint32_t regionSize,
 				 uint32_t& idx,
 				 mstl::vector<CbgNode>& pool,
-				 uint32_t& nodeIdxOut)
+				 uint32_t& nodeIdxOut,
+				 unsigned depth = 0)
 {
+	if (depth >= MaxSubtreeDepth)
+		return false;
+
 	// own tokens until this node's terminator
 	mstl::vector<uint16_t> own;
 	mstl::vector<uint32_t> markers;
@@ -281,7 +287,7 @@ parseSubtree(uint16_t const* region,
 	for (uint32_t k = 0; k < uint32_t(markers.size()); ++k)
 	{
 		uint32_t kid = 0;
-		if (!parseSubtree(region, regionSize, idx, pool, kid))
+		if (!parseSubtree(region, regionSize, idx, pool, kid, depth + 1))
 			return false;
 		kidsStor.push_back(kid);
 	}

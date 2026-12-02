@@ -401,6 +401,16 @@ getRound(Namebase& base, unsigned index)
 }
 
 
+inline static unsigned
+lookupIndex(mstl::vector<unsigned> const& lookup, unsigned id)
+{
+	if (id >= lookup.size())
+		IO_RAISE(Index, Corrupted, "corrupted namebase id %u", id);
+
+	return lookup[id];
+}
+
+
 inline static NamebaseEntry*
 getAnnotator(Namebase& base, unsigned index)
 {
@@ -1408,7 +1418,7 @@ Codec::decodeIndex(ByteStream& strm, GameInfo& item)
 #ifdef USE_BITFIELDS
 
 # define GET(type, field) \
-	::get##type(namebase(Namebase::type), m_lookup[Namebase::type][bits->field])
+	::get##type(namebase(Namebase::type), ::lookupIndex(m_lookup[Namebase::type], bits->field))
 
 	NamebasePlayer* whitePlayer = GET(Player, whitePlayer);
 	NamebasePlayer* blackPlayer = GET(Player, blackPlayer);
@@ -1476,7 +1486,7 @@ Codec::decodeIndex(ByteStream& strm, GameInfo& item)
 #else
 
 # define GET(type, accessor) \
-	::get##type(namebase(Namebase::type), m_lookup[Namebase::type][accessor(bits)])
+	::get##type(namebase(Namebase::type), ::lookupIndex(m_lookup[Namebase::type], accessor(bits)))
 
 	NamebasePlayer* whitePlayer = GET(Player, GET_WHITE_PLAYER);
 	NamebasePlayer* blackPlayer = GET(Player, GET_BLACK_PLAYER);
@@ -1883,8 +1893,13 @@ Codec::readNamebase(ByteStream& bstrm, Namebase& base, unsigned count, util::Pro
 
 	unsigned	index		= bstrm.uint24();
 	unsigned	length	= bstrm.get();
-	char*		prev		= base.alloc(length);
 	Lookup&	lookup	= m_lookup[base.type()];
+
+	if (index >= lookup.size())
+		IO_RAISE(Namebase, Corrupted, "namebase file is broken");
+
+	char*		prev		= base.alloc(length);
+	unsigned	prevLen	= length;
 
 	bstrm.get(prev, length);
 	name.hook(prev, length);
@@ -1903,14 +1918,16 @@ Codec::readNamebase(ByteStream& bstrm, Namebase& base, unsigned count, util::Pro
 		unsigned prefix	= bstrm.get();
 		unsigned length	= bstrm.get();
 
-		if (index >= lookup.size() || prefix >= length)
+		if (index >= lookup.size() || prefix >= length || prefix > prevLen)
 			IO_RAISE(Namebase, Corrupted, "namebase file is broken");
 
 		char* curr = base.alloc(length);
-		::memcpy(curr, prev, prefix);
+		if (prefix)
+			::memcpy(curr, prev, prefix);
 		bstrm.get(curr + prefix, length - prefix);
 		name.hook(curr, length);
 		prev = curr;
+		prevLen = length;
 		base.append(name, index);
 		lookup[index] = i;
 	}
@@ -1929,8 +1946,13 @@ Codec::readSitebase(ByteStream& bstrm, Namebase& base, unsigned count, util::Pro
 
 	unsigned	index		= bstrm.uint24();
 	unsigned	length	= bstrm.get();
-	char*		prev		= base.alloc(length);
 	Lookup&	lookup	= m_lookup[Namebase::Site];
+
+	if (index >= lookup.size())
+		IO_RAISE(Namebase, Corrupted, "namebase file is broken");
+
+	char*		prev		= base.alloc(length);
+	unsigned	prevLen	= length;
 
 	bstrm.get(prev, length);
 	name.hook(prev, length);
@@ -1950,16 +1972,18 @@ Codec::readSitebase(ByteStream& bstrm, Namebase& base, unsigned count, util::Pro
 		unsigned prefix	= bstrm.get();
 		unsigned length	= bstrm.get();
 
-		if (index >= lookup.size() || prefix > length)
+		if (index >= lookup.size() || prefix > length || prefix > prevLen)
 			IO_RAISE(Namebase, Corrupted, "namebase file is broken");
 
 		if (prefix < length)
 		{
 			char* curr = base.alloc(length);
-			::memcpy(curr, prev, prefix);
+			if (prefix)
+				::memcpy(curr, prev, prefix);
 			bstrm.get(curr + prefix, length - prefix);
 			name.hook(curr, length);
 			prev = curr;
+			prevLen = length;
 		}
 
 		base.appendSite(name, index, country::Code(bstrm.uint16()));
@@ -1983,14 +2007,18 @@ Codec::readEventbase(ByteStream& bstrm, Namebase& base, unsigned count, util::Pr
 	unsigned	length	= bstrm.get();
 	Lookup&	lookup	= m_lookup[Namebase::Event];
 
+	if (id >= lookup.size())
+		IO_RAISE(Namebase, Corrupted, "namebase file is broken");
+
 	prev = base.alloc(length);
+	unsigned prevLen = length;
 	bstrm.get(prev, length);
 	name.hook(prev, length);
 #if FIX_INCORRECT_ID
 printf("0 -> %u (%s)\n", id, name.c_str());
 #endif
 
-	NamebaseSite* site = ::getSite(namebase(Namebase::Site), m_lookup[Namebase::Site][bstrm.uint24()]);
+	NamebaseSite* site = ::getSite(namebase(Namebase::Site), ::lookupIndex(m_lookup[Namebase::Site], bstrm.uint24()));
 
 	site->incrRef();
 
@@ -2056,23 +2084,25 @@ printf("0 -> %u (%s)\n", id, name.c_str());
 		unsigned prefix	= bstrm.get();
 		unsigned length	= bstrm.get();
 
-		if (index >= lookup.size() || prefix > length)
+		if (index >= lookup.size() || prefix > length || prefix > prevLen)
 			IO_RAISE(Namebase, Corrupted, "namebase file is broken");
 
 		if (prefix < length)
 		{
 			char* curr = base.alloc(length);
 			M_ASSERT(prev || prefix == 0);
-			::memcpy(curr, prev, prefix);
+			if (prefix)
+				::memcpy(curr, prev, prefix);
 			bstrm.get(curr + prefix, length - prefix);
 			name.hook(curr, length);
 			prev = curr;
+			prevLen = length;
 		}
 #if FIX_INCORRECT_ID
 printf("%u -> %u (%s)\n", i, index, name.c_str());
 #endif
 
-		NamebaseSite* site = ::getSite(namebase(Namebase::Site), m_lookup[Namebase::Site][bstrm.uint24()]);
+		NamebaseSite* site = ::getSite(namebase(Namebase::Site), ::lookupIndex(m_lookup[Namebase::Site], bstrm.uint24()));
 
 		site->incrRef();
 
@@ -2130,8 +2160,13 @@ Codec::readPlayerbase(ByteStream& bstrm, Namebase& base, unsigned count, util::P
 
 	unsigned	index		= bstrm.uint24();
 	unsigned	length	= bstrm.get();
-	char*		prev		= base.alloc(length);
 	Lookup&	lookup	= m_lookup[Namebase::Player];
+
+	if (index >= lookup.size())
+		IO_RAISE(Namebase, Corrupted, "namebase file is broken");
+
+	char*		prev		= base.alloc(length);
+	unsigned	prevLen	= length;
 
 	bstrm.get(prev, length);
 	name.hook(prev, length);
@@ -2198,17 +2233,19 @@ Codec::readPlayerbase(ByteStream& bstrm, Namebase& base, unsigned count, util::P
 		unsigned prefix	= bstrm.get();
 		unsigned length	= bstrm.get();
 
-		if (index >= lookup.size() || prefix > length)
+		if (index >= lookup.size() || prefix > length || prefix > prevLen)
 			IO_RAISE(Namebase, Corrupted, "namebase file is broken");
 
 		if (prefix < length)
 		{
 			char* curr = base.alloc(length);
 			M_ASSERT(prev || prefix == 0);
-			::memcpy(curr, prev, prefix);
+			if (prefix)
+				::memcpy(curr, prev, prefix);
 			bstrm.get(curr + prefix, length - prefix);
 			name.hook(curr, length);
 			prev = curr;
+			prevLen = length;
 		}
 
 		if (Byte flags = bstrm.get())

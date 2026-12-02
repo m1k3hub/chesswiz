@@ -261,11 +261,19 @@ decodeHuffman(unsigned char const* data, uint64_t bitPos, uint64_t dataLen, unsi
 // Decompress LZ77-compressed data using ChessBase's scheme.
 // The data is a sequence of 16-bit code masks followed by coded/literal bytes.
 
+static size_t const MaxCBVBlockOutput = 16u * 1024u * 1024u;
+static uint64_t const MaxCBVArchiveOutput = 8ULL * 1024u * 1024u * 1024u;
+static uint64_t const CBVRatioGuardThreshold = 64ULL * 1024u * 1024u;
+static uint64_t const MaxCBVExpansionRatio = 200ULL;
+
 mstl::string
-decompressLZ77(unsigned char const* data, unsigned dataLen)
+decompressLZ77(unsigned char const* data, unsigned dataLen, size_t maxOutput = MaxCBVBlockOutput)
 {
 	mstl::string result;
-	result.reserve(dataLen * 2);
+	size_t reserveLen = size_t(dataLen) * 2;
+	if (reserveLen > maxOutput)
+		reserveLen = maxOutput;
+	result.reserve(reserveLen);
 
 	unsigned pos = 0;
 
@@ -298,8 +306,12 @@ decompressLZ77(unsigned char const* data, unsigned dataLen)
 					if (pos >= dataLen)
 						goto done;
 
+					unsigned runLen = low + 3;
+					if (runLen > maxOutput - result.size())
+						IO_RAISE(Archive, Corrupted, "CBV LZ77 block exceeds decompressed size limit");
+
 					char byte = data[pos++];
-					result.append(low + 3, byte);
+					result.append(runLen, byte);
 				}
 				else if (high == 1)
 				{
@@ -309,6 +321,9 @@ decompressLZ77(unsigned char const* data, unsigned dataLen)
 
 					unsigned size = low + (data[pos] << 4) + 0x13;
 					++pos;
+					if (size > maxOutput - result.size())
+						IO_RAISE(Archive, Corrupted, "CBV LZ77 block exceeds decompressed size limit");
+
 					char byte = data[pos++];
 
 					result.append(size, byte);
@@ -339,6 +354,9 @@ decompressLZ77(unsigned char const* data, unsigned dataLen)
 					if (offset > result.size())
 						goto done;
 
+					if (size > maxOutput - result.size())
+						IO_RAISE(Archive, Corrupted, "CBV LZ77 block exceeds decompressed size limit");
+
 					unsigned start = result.size() - offset;
 
 					// Copy byte-by-byte to handle overlapping references
@@ -349,6 +367,8 @@ decompressLZ77(unsigned char const* data, unsigned dataLen)
 			else
 			{
 				// Literal byte
+				if (result.size() >= maxOutput)
+					IO_RAISE(Archive, Corrupted, "CBV LZ77 block exceeds decompressed size limit");
 				result += char(data[pos++]);
 			}
 		}
@@ -363,7 +383,7 @@ done:
 // Returns the number of bytes consumed from the input.
 
 unsigned
-extractBlock(unsigned char const* blockData, unsigned remainingSize, mstl::ofstream& out)
+extractBlock(unsigned char const* blockData, unsigned remainingSize, mstl::ofstream& out, uint64_t* writtenOut = 0)
 {
 	if (remainingSize < 4)
 		IO_RAISE(Archive, Corrupted, "CBV block header is truncated");
@@ -421,6 +441,9 @@ extractBlock(unsigned char const* blockData, unsigned remainingSize, mstl::ofstr
 
 	if (!out.write(result.c_str(), result.size()))
 		IO_RAISE(Archive, Write_Failed, "cannot write extracted CBV member");
+
+	if (writtenOut)
+		*writtenOut += result.size();
 
 	return 4 + blockSize;
 }
@@ -507,6 +530,7 @@ extractCBV(mstl::string const& cbvPath, mstl::string const& outDir, Progress& pr
 	// which only matched one specific archive and caused every member of every
 	// other archive to be silently skipped (e.g. all TWIC .cbv archives).
 	uint64_t dataOffset = uint64_t(headerSize) + tableSize;
+	uint64_t totalExtracted = 0;
 
 	for (unsigned i = 0; i < numEntries; ++i)
 	{
@@ -583,7 +607,15 @@ extractCBV(mstl::string const& cbvPath, mstl::string const& outDir, Progress& pr
 			if (blockSize > 0 && !strm.read(reinterpret_cast<char*>(block.m_data + 4), blockSize))
 				IO_RAISE(Archive, Corrupted, "cannot read CBV data from '%s'", cbvPath.c_str());
 
-			pos += extractBlock(block.m_data, 4 + blockSize, out);
+			pos += extractBlock(block.m_data, 4 + blockSize, out, &totalExtracted);
+
+			if (totalExtracted > MaxCBVArchiveOutput
+				|| (totalExtracted > CBVRatioGuardThreshold
+					&& totalExtracted / MaxCBVExpansionRatio > fileSize))
+			{
+				IO_RAISE(Archive, Corrupted,
+				         "CBV archive exceeds safe decompression limit: '%s'", cbvPath.c_str());
+			}
 		}
 
 		out.close();
