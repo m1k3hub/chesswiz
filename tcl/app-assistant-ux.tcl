@@ -624,6 +624,16 @@ proc ::application::assistant::MatchLocalTier0 {request} {
 				return [dict create kind checkup]
 			}
 		}
+		{^(?:please\s+)?(?:migrate|import)\s+(?:my\s+)?(?:chessbase|pgn\s+folder|databases?)$} {
+			if {[llength [info commands ::migrate::open]]} {
+				return [dict create kind migrate action open]
+			}
+		}
+		{^(?:please\s+)?(?:update|refresh|sync)\s+(?:my\s+|the\s+)?(?:master\s+(?:database|db|games)|twic)$} {
+			if {[llength [info commands ::migrate::updateMasterFromAssistant]]} {
+				return [dict create kind migrate action master]
+			}
+		}
 	}
 	if {[regexp -nocase {^(?:please\s+)?study(?:\s+the)?\s+([A-Za-z][A-Za-z0-9'\'' -]{2,40})$} $req -> op]} {
 		set op [string trim $op ".!? "]
@@ -746,6 +756,17 @@ proc ::application::assistant::ExecuteLocalTier0 {request} {
 			SetBusy 0
 			::checkup::open .application
 			Append assistant "Opened My Chess Checkup — review your opening scorecard, priority losses, weekly study plan, and exportable Coach HTML report."
+			return 1
+		}
+		migrate {
+			SetBusy 0
+			if {[dict get $hit action] eq "master"} {
+				set msg [::migrate::updateMasterFromAssistant]
+				Append assistant $msg
+			} else {
+				::migrate::open .application
+				Append assistant "Opened the ChessBase & PGN Migration Wizard — choose your folder to discover and import databases."
+			}
 			return 1
 		}
 		engine {

@@ -42,6 +42,7 @@ proc ::capability::DefineAll {} {
 	Define gamereview  {expr {[llength [info commands ::gamereview::open]] > 0}}
 	Define simplemode  {expr {[llength [info commands ::simplemode::toggle]] > 0}}
 	Define checkup     {expr {[llength [info commands ::checkup::open]] > 0}}
+	Define migrate     {expr {[llength [info commands ::migrate::open]] > 0}}
 	Define playengine  {expr {[llength [info commands ::playengine::open]] > 0}}
 	Define online_actions {expr {[llength [info commands ::online::view::RegisterActions]] > 0}}
 	Define ics         {expr {[llength [info commands ::ics::open]] > 0}}
