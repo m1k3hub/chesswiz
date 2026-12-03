@@ -38,6 +38,7 @@ package require Tcl 8.5
 namespace eval ai {
 namespace eval provider {
 
+variable ActiveTokens {}
 variable Config
 array set Config {
 	name      stub
@@ -187,13 +188,13 @@ proc ::ai::provider::useKeepAlive {} {
 }
 
 
-variable ActiveTokens {}
-
 # Extract status, HTTP code and UTF-8 body from an http token and clean it up.
 proc ::ai::provider::finishToken {token} {
 	variable ActiveTokens
-	set idx [lsearch -exact $ActiveTokens $token]
-	if {$idx >= 0} { set ActiveTokens [lreplace $ActiveTokens $idx $idx] }
+	if {[info exists ActiveTokens]} {
+		set idx [lsearch -exact $ActiveTokens $token]
+		if {$idx >= 0} { set ActiveTokens [lreplace $ActiveTokens $idx $idx] }
+	}
 	set status [::http::status $token]
 	set code [::http::ncode $token]
 	set data [body $token]
