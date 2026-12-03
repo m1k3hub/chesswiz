@@ -253,6 +253,7 @@ set NationalLists "National / correspondence lists…"
 	set FactCheckAnnotations		"Fact-Check Annotations"
 	set Tablebase						"Tablebase"
 	set OpeningExplorer				"Opening Explorer"
+	set VisualGameReview			"Visual Game Review…"
 	set ChooseReviewEngine			"Choose Engine for Review…"
 	set AnalyzePosition				"Analyze This Position"
 	set Explain							"Explain"
@@ -481,6 +482,7 @@ proc ::menu::DefineTree {} {
 			[list cmd menu.analysis.engines MenuEngines] \
 			[list cmd menu.analysis.engine_dictionary EngineDictionary] \
 			[list cmd menu.analysis.compare_engines CompareEngines] \
+			[list cmd menu.analysis.game_review VisualGameReview "" {::menu::ModulePresent gamereview}] \
 			[list cmd menu.analysis.review_engine ChooseReviewEngine "" {::menu::ModulePresent chooseengine}] \
 			[list sep] \
 			[list cmd menu.analysis.analyze AnalyzePosition "F4" {::menu::ModulePresent ai}] \
@@ -3233,6 +3235,7 @@ proc ::menu::Do {id} {
 		menu.analysis.engines { return [::engine::openAdmininstration .application] }
 		menu.analysis.engine_dictionary { return [::engine::showEngineDictionary .application] }
 		menu.analysis.compare_engines { return [::application::analysis::openComparison .application] }
+		menu.analysis.game_review { return [::gamereview::run .application] }
 		menu.analysis.review_engine { return [::ai::engine::chooseDialog .application] }
 		menu.analysis.analyze { return [::application::analysis::AnalyzeCurrentPosition] }
 		menu.analysis.explain.position { return [::application::ai::analyze .application] }

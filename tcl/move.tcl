@@ -461,6 +461,12 @@ proc addMove {confirmWindowType san args} {
 		return [::guessmove::guessed $san]
 	}
 
+	# Visual Game Review "Retry My Mistakes" grades the retried move directly.
+	if {[llength [info commands ::gamereview::retryActive?]] && [::gamereview::retryActive?]} {
+		::gamereview::onRetryMove $san
+		return ""
+	}
+
 	if {[::scidb::game::position atEnd?]} {
 		::application::pgn::ensureScratchGame
 		set action "append"

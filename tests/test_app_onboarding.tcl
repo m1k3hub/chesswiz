@@ -313,19 +313,19 @@ tcltest::test onboarding-review-last-game {reviewLastGame loads latest loss on b
 		close $fh
 		set db [::application::onboarding::ensureDatabase .application [file join $sub "My games.sci"]]
 		::import::import . $db [list $pgn] "Rev test" utf-8
-		# Stub RunFollowup so we verify it is triggered without spinning Stockfish in unit test
-		rename ::application::assistant::RunFollowup ::scidb::test::onboarding::realFollowup
-		set ::scidb::test::onboarding::followupCall {}
-		proc ::application::assistant::RunFollowup {label tool cargs} {
-			set ::scidb::test::onboarding::followupCall [list $tool $cargs]
+		# Stub ::gamereview::run so we verify it is triggered without spinning Stockfish in unit test
+		rename ::gamereview::run ::scidb::test::onboarding::realReviewRun
+		set ::scidb::test::onboarding::reviewCall {}
+		proc ::gamereview::run {parent args} {
+			set ::scidb::test::onboarding::reviewCall [list $parent {*}$args]
 		}
 		set rc [catch {
 			set res [::application::onboarding::reviewLastGame $db "ReviewHero" 1]
 			update
 			set res
 		} res opts]
-		catch { rename ::application::assistant::RunFollowup {} }
-		catch { rename ::scidb::test::onboarding::realFollowup ::application::assistant::RunFollowup }
+		catch { rename ::gamereview::run {} }
+		catch { rename ::scidb::test::onboarding::realReviewRun ::gamereview::run }
 		catch { ::scidb::game::release [::scidb::game::current] }
 		catch { ::game::close .application [::scidb::game::current] }
 		catch { ::application::database::CloseBase .application $db }
@@ -334,9 +334,9 @@ tcltest::test onboarding-review-last-game {reviewLastGame loads latest loss on b
 			[dict get $res ok] \
 			[dict get $res number] \
 			[dict get $res side] \
-			$::scidb::test::onboarding::followupCall
+			$::scidb::test::onboarding::reviewCall
 	}
-} -result {1 1 black {explain_game_result {side black}}}
+} -result {1 1 black {.application -side black}}
 
 ::scidb::test::onboarding::cleanup
 tcltest::cleanupTests

@@ -825,8 +825,11 @@ proc ::application::onboarding::reviewLastGame {{base ""} {username ""} {preferL
 			set side black
 		}
 	}
+	set reviewSide [expr {$side in {white black} ? $side : "both"}]
 	set label "Review my last game ([FormatGameLabel $game])"
-	if {[llength [info commands ::application::assistant::RunFollowup]]} {
+	if {[llength [info commands ::gamereview::run]]} {
+		after idle [list ::gamereview::run .application -side $reviewSide]
+	} elseif {[llength [info commands ::application::assistant::RunFollowup]]} {
 		after idle [list ::application::assistant::RunFollowup $label explain_game_result [dict create side $side]]
 	}
 	return [dict create ok 1 game $game number $oneBased side $side label [FormatGameLabel $game]]

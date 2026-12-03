@@ -596,6 +596,16 @@ proc ::application::assistant::MatchLocalTier0 {request} {
 				return [dict create kind onboarding action review_last preferLoss $preferLoss]
 			}
 		}
+		{^(?:please\s+)?(?:open\s+|start\s+|run\s+|show\s+)?(?:visual\s+game\s+review|game\s+review|review\s+this\s+game|eval(?:uation)?\s+graph)$} {
+			if {[llength [info commands ::gamereview::run]]} {
+				return [dict create kind gamereview action run retry 0]
+			}
+		}
+		{^(?:please\s+)?retry\s+(?:my\s+)?mistakes$} {
+			if {[llength [info commands ::gamereview::run]]} {
+				return [dict create kind gamereview action run retry 1]
+			}
+		}
 	}
 	if {[regexp -nocase {^(?:please\s+)?study(?:\s+the)?\s+([A-Za-z][A-Za-z0-9'\'' -]{2,40})$} $req -> op]} {
 		set op [string trim $op ".!? "]
@@ -681,7 +691,7 @@ proc ::application::assistant::ExecuteLocalTier0 {request} {
 					set pl [expr {[dict exists $hit preferLoss] ? [dict get $hit preferLoss] : 0}]
 					set res [::application::onboarding::reviewLastGame "" "" $pl]
 					if {[dict get $res ok]} {
-						Append assistant "Opening [dict get $res label] for Stockfish review\u2026"
+						Append assistant "Opening [dict get $res label] in Visual Game Review\u2026"
 					} else {
 						Append info [dict get $res error]
 						if {[llength [info commands ::application::onboarding::open]]} {
@@ -689,6 +699,17 @@ proc ::application::assistant::ExecuteLocalTier0 {request} {
 						}
 					}
 				}
+			}
+			return 1
+		}
+		gamereview {
+			SetBusy 0
+			set retry [expr {[dict exists $hit retry] ? [dict get $hit retry] : 0}]
+			::gamereview::run .application -retry $retry
+			if {$retry} {
+				Append assistant "Opened Visual Game Review in Retry My Mistakes mode."
+			} else {
+				Append assistant "Opened Visual Game Review for the current game."
 			}
 			return 1
 		}
