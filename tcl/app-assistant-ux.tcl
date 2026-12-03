@@ -619,6 +619,11 @@ proc ::application::assistant::MatchLocalTier0 {request} {
 				return [dict create kind gamereview action run retry 1]
 			}
 		}
+		{^(?:please\s+)?(?:open\s+|run\s+|show\s+)?(?:my\s+)?(?:weekly\s+)?(?:chess\s+)?(?:checkup|study\s+dashboard)$} {
+			if {[llength [info commands ::checkup::open]]} {
+				return [dict create kind checkup]
+			}
+		}
 	}
 	if {[regexp -nocase {^(?:please\s+)?study(?:\s+the)?\s+([A-Za-z][A-Za-z0-9'\'' -]{2,40})$} $req -> op]} {
 		set op [string trim $op ".!? "]
@@ -735,6 +740,12 @@ proc ::application::assistant::ExecuteLocalTier0 {request} {
 			} else {
 				Append assistant "Restored Classic Mode with all workspace panes."
 			}
+			return 1
+		}
+		checkup {
+			SetBusy 0
+			::checkup::open .application
+			Append assistant "Opened My Chess Checkup — review your opening scorecard, priority losses, weekly study plan, and exportable Coach HTML report."
 			return 1
 		}
 		engine {

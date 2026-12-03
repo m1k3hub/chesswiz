@@ -168,6 +168,7 @@ SOURCES = \
 	app-onboarding.tcl \
 	app-gamereview.tcl \
 	app-simple-mode.tcl \
+	app-checkup.tcl \
 	app-explorer.tcl \
 	app-db-icons.tcl \
 	app-db-annotators.tcl \

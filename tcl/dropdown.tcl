@@ -254,6 +254,7 @@ set NationalLists "National / correspondence lists…"
 	set Tablebase						"Tablebase"
 	set OpeningExplorer				"Opening Explorer"
 	set VisualGameReview			"Visual Game Review…"
+	set MyChessCheckup				"My Chess Checkup…"
 	set SimpleMode					"Simple Mode"
 	set ChooseReviewEngine			"Choose Engine for Review…"
 	set AnalyzePosition				"Analyze This Position"
@@ -504,6 +505,8 @@ proc ::menu::DefineTree {} {
 			[list cmd menu.analysis.explorer OpeningExplorer "" {::menu::ModulePresent explorer}] \
 		]] \
 		[list cascade Training "" [list \
+			[list cmd menu.training.checkup MyChessCheckup "" {::menu::ModulePresent checkup}] \
+			[list sep] \
 			[list cmd menu.training.tactics TacticsTrainer] \
 			[list cmd menu.training.endgame EndgameTrainer "" {::menu::ModulePresent endtrainer}] \
 			[list cmd menu.training.guess GuessTheMove "Control-g" {::menu::ModulePresent guessmove}] \
@@ -3290,6 +3293,7 @@ proc ::menu::Do {id} {
 		menu.training.studyplan { return [::ai::studyplan::run .application] }
 		menu.training.brief { return [::ai::brief::ask .application] }
 		menu.training.training_set { return [::ai::cql::training .application] }
+		menu.training.checkup { return [::checkup::open .application] }
 		menu.training.check_results { return [::ai::cql::qualityReport .application] }
 
 		menu.tools.book { return [::book::openEditor .application] }
