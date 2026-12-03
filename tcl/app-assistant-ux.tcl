@@ -580,6 +580,22 @@ proc ::application::assistant::MatchLocalTier0 {request} {
 		{^(?:please\s+)?drill(?:\s+my)?\s+repertoire$} {
 			return [dict create kind tool name run_workflow cargs [dict create workflow drill_repertoire]]
 		}
+		{^(?:please\s+)?(?:open\s+)?(?:quick\s+setup|setup\s+wizard|onboarding|connect\s+(?:my\s+)?(?:account|lichess|chess\.com))$} {
+			if {[llength [info commands ::application::onboarding::open]]} {
+				return [dict create kind onboarding action open]
+			}
+		}
+		{^(?:please\s+)?(?:sync|update|refresh)\s+my\s+games$} {
+			if {[llength [info commands ::application::onboarding::syncFromAssistant]]} {
+				return [dict create kind onboarding action sync]
+			}
+		}
+		{^(?:please\s+)?review\s+my\s+(?:last|latest)\s+(?:game|loss)$} {
+			if {[llength [info commands ::application::onboarding::reviewLastGame]]} {
+				set preferLoss [expr {[string match "*loss" $low] ? 1 : 0}]
+				return [dict create kind onboarding action review_last preferLoss $preferLoss]
+			}
+		}
 	}
 	if {[regexp -nocase {^(?:please\s+)?study(?:\s+the)?\s+([A-Za-z][A-Za-z0-9'\'' -]{2,40})$} $req -> op]} {
 		set op [string trim $op ".!? "]
@@ -647,6 +663,33 @@ proc ::application::assistant::ExecuteLocalTier0 {request} {
 		clear {
 			SetBusy 0
 			clear
+			return 1
+		}
+		onboarding {
+			set act [dict get $hit action]
+			SetBusy 0
+			switch -- $act {
+				open {
+					::application::onboarding::open .application
+					Append assistant "Opened Quick Setup & Sync so you can connect Lichess/Chess.com or a starter master database."
+				}
+				sync {
+					set msg [::application::onboarding::syncFromAssistant]
+					Append assistant $msg
+				}
+				review_last {
+					set pl [expr {[dict exists $hit preferLoss] ? [dict get $hit preferLoss] : 0}]
+					set res [::application::onboarding::reviewLastGame "" "" $pl]
+					if {[dict get $res ok]} {
+						Append assistant "Opening [dict get $res label] for Stockfish review\u2026"
+					} else {
+						Append info [dict get $res error]
+						if {[llength [info commands ::application::onboarding::open]]} {
+							AppendChips [list [list "Connect Lichess / Chess.com\u2026" [list ::application::onboarding::open .application]]]
+						}
+					}
+				}
+			}
 			return 1
 		}
 		engine {

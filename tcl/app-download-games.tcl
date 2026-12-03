@@ -180,6 +180,7 @@ proc ::application::download::open {parent base} {
 	set Priv(dialog) $dlg
 	set Priv(base) $base
 	set Priv(doneCmd) {}
+	set Priv(statusCmd) {}
 	set Priv(source) twic
 	set Priv(issues) 1
 	set Priv(lichess) ""
@@ -728,6 +729,9 @@ proc ::application::download::Status {text} {
 	if {[DialogExists]} {
 		$Priv(status) configure -text $text
 	}
+	if {[info exists Priv(statusCmd)] && [llength $Priv(statusCmd)]} {
+		catch { {*}$Priv(statusCmd) $text }
+	}
 }
 
 
@@ -784,6 +788,7 @@ proc ::application::download::Done {result} {
 
 	set cmd [expr {[info exists Priv(doneCmd)] ? $Priv(doneCmd) : {}}]
 	set Priv(doneCmd) {}
+	set Priv(statusCmd) {}
 	if {[llength $cmd]} { catch { {*}$cmd $result } }
 	return
 }
@@ -1058,6 +1063,7 @@ proc ::application::download::run {base spec doneCmd} {
 	set Priv(base)    $base
 	set Priv(dialog)  {}
 	set Priv(doneCmd) $doneCmd
+	set Priv(statusCmd) [expr {[dict exists $spec -statusCmd] ? [dict get $spec -statusCmd] : {}}]
 	Start
 	return
 }

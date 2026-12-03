@@ -161,6 +161,15 @@ proc ::application::assistant::Greet {} {
 	if {[llength [info commands ::application::assistant::panel::AfterGreeting]]} {
 		catch { ::application::assistant::panel::AfterGreeting }
 	}
+	if {[info exists ::application::onboarding::Options(username)]
+	 && [string trim $::application::onboarding::Options(username)] eq ""
+	 && [llength [info commands ::application::assistant::AppendChips]]} {
+		catch {
+			AppendChips [list \
+				[list "Connect Lichess / Chess.com\u2026" [list ::application::onboarding::open .application]] \
+				[list "Review my last game" [list ::application::assistant::QuickAsk "Review my last game"]]]
+		}
+	}
 	if {$Priv(debug)} { Append info $mc::DebugGreeting }
 }
 

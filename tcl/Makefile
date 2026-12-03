@@ -165,6 +165,7 @@ SOURCES = \
 	app-database-discover.tcl \
 	app-lichess-study.tcl \
 	app-download-games.tcl \
+	app-onboarding.tcl \
 	app-explorer.tcl \
 	app-db-icons.tcl \
 	app-db-annotators.tcl \

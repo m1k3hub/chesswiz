@@ -2892,6 +2892,9 @@ proc Startup2 {} {
 	# startup settle and process user input before doing that optional work.
 	# Both the option and the pane are checked again by Startup at execution.
 	after 500 [list after idle [list ::application::assistant::panel::DeferredStartup $tab]]
+	if {[llength [info commands ::application::onboarding::maybeOpen]]} {
+		after 750 [list after idle [list ::application::onboarding::maybeOpen .application]]
+	}
 	# Expose every surface operator now; synthesize descriptive knowledge
 	# when it is first requested, outside the startup interaction path.
 	catch { ::knowledge::Ensure 0 }

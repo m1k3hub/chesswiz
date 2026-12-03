@@ -236,6 +236,7 @@ set NationalLists "National / correspondence lists…"
 	set CorrespondenceGames			"Correspondence Games…"
 	set ICCFSettings					"ICCF Settings…"
 	set DownloadGames					"Download Games…"
+	set QuickSetup						"Quick Setup & Sync…"
 	set ChooseModel					"Choose Model…"
 	set VoiceAssistant					"Voice Assistant"
 	set InstallLegacyFonts			"Install Legacy Fonts…"
@@ -535,6 +536,7 @@ proc ::menu::DefineTree {} {
 			[list cmd menu.tools.engine_console EngineConsole] \
 			[list cmd menu.tools.import_games ImportGames] \
 			[list cmd menu.tools.download DownloadGames "" {::menu::ModulePresent download}] \
+			[list cmd menu.tools.onboarding QuickSetup "" {::menu::ModulePresent onboarding}] \
 			[list sep] \
 			[list cmd menu.tools.assistant Assistant "" {::menu::ModulePresent assistant}] \
 			[list cmd menu.tools.choose_model ChooseModel "" {::menu::ModulePresent models}] \
@@ -3293,6 +3295,7 @@ proc ::menu::Do {id} {
 		menu.tools.engine_console { return [::engine::openEngineLog .application] }
 		menu.tools.import_games { return [::menu::dbImport .application [CurrentBase] pgn] }
 		menu.tools.download { return [::application::download::openActive .application] }
+		menu.tools.onboarding { return [::application::onboarding::open .application] }
 		menu.tools.assistant { return [::application::assistant::show] }
 		menu.tools.choose_model { return [::application::ai::models::show .application] }
 		menu.tools.voice { return [::application::voice::toggle] }
