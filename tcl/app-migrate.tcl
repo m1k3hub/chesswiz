@@ -428,7 +428,7 @@ proc ::migrate::open {parent args} {
 	$tv heading size -text "Size"
 	$tv column use  -width 42  -anchor center -stretch 0
 	$tv column name -width 260 -anchor w -stretch 1
-	$tv column kind -width 125 -anchor w -stretch 0
+	$tv column kind -width 145 -anchor w -stretch 0
 	$tv column size -width 80  -anchor e -stretch 0
 	ttk::scrollbar $tw.sb -orient vertical -command [list $tv yview]
 	$tv configure -yscrollcommand [list $tw.sb set]
