@@ -789,8 +789,10 @@ proc ::application::assistant::DoConfigureUi {dark_mode theme flip_board font_de
 		if {[catch { ::theme::setTheme $theme } err]} { return "error: invalid theme '$theme': $err" }
 		lappend applied "theme=$theme"
 	} elseif {$dark_mode ne "" && [llength [info commands ::theme::setTheme]]} {
-		set target [expr {[string is true -strict $dark_mode] ? "dark" : "clam"}]
+		set lightTarget [expr {"modern" in [ttk::style theme names] ? "modern" : "clam"}]
+		set target [expr {[string is true -strict $dark_mode] ? "dark" : $lightTarget}]
 		catch { ::theme::setTheme $target }
+		catch { set ::menu::Theme $target }
 		lappend applied [expr {[string is true -strict $dark_mode] ? "dark mode" : "light mode"}]
 	}
 	if {$flip_board ne ""} {

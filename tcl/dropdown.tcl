@@ -254,6 +254,7 @@ set NationalLists "National / correspondence lists…"
 	set Tablebase						"Tablebase"
 	set OpeningExplorer				"Opening Explorer"
 	set VisualGameReview			"Visual Game Review…"
+	set SimpleMode					"Simple Mode"
 	set ChooseReviewEngine			"Choose Engine for Review…"
 	set AnalyzePosition				"Analyze This Position"
 	set Explain							"Explain"
@@ -589,6 +590,7 @@ proc ::menu::DefineTree {} {
 			[list cmd menu.view.font_inc IncreaseFontSize "Control-Shift-plus"] \
 			[list cmd menu.view.font_dec DecreaseFontSize "Control-Shift-minus"] \
 			[list sep] \
+			[list toggle menu.view.simple_mode SimpleMode "" {::simplemode::menuLabel} {::menu::ModulePresent simplemode}] \
 			[list cmd app-fullscreen Fullscreen "F11"] \
 			[list cmd app-log MenuShowLog "Control-l"] \
 			[list cmd menu.view.tip MenuTipOfTheDay] \
@@ -3325,6 +3327,7 @@ proc ::menu::Do {id} {
 		}
 		menu.view.font_inc { after idle { ::font::changeFontSize +1 }; return }
 		menu.view.font_dec { after idle { ::font::changeFontSize -1 }; return }
+		menu.view.simple_mode { return [::simplemode::toggle] }
 		app-fullscreen { return [::menu::viewFullscreen toggle] }
 		app-log { return [::log::show -force] }
 		menu.view.tip { return [::tips::open .application] }

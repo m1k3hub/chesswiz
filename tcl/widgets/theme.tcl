@@ -316,7 +316,7 @@ proc configureBackground {w} {
 proc notebookBorderwidth {} {
 	switch [currentTheme] {
 		alt { return 1 }
-		clam - clearlooks - scidblue - dark { return 2 }
+		clam - clearlooks - scidblue - dark - modern { return 2 }
 	}
 	set result [ttk::style lookup TNotebook -borderwidth]
 	if {[string is integer -strict $result]} { return $result }
@@ -385,7 +385,7 @@ proc SetupCurrentTheme {} {
 
 	# adjust padding of arrows in spinbox (the default padding is quite ugly)
 	switch "_[currentTheme]" {
-		_alt - _clam - _default - _dark { ttk::style configure TSpinbox -padding {2 0 2 0} }
+		_alt - _clam - _default - _dark - _modern { ttk::style configure TSpinbox -padding {2 0 2 0} }
 		_clearlooks - _scidblue { ttk::style configure TSpinbox -padding {2 0 2 0} }
 	}
 

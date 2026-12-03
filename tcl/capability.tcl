@@ -40,6 +40,7 @@ proc ::capability::DefineAll {} {
 	Define download    {expr {[llength [info commands ::application::download::openActive]] > 0}}
 	Define onboarding  {expr {[llength [info commands ::application::onboarding::open]] > 0}}
 	Define gamereview  {expr {[llength [info commands ::gamereview::open]] > 0}}
+	Define simplemode  {expr {[llength [info commands ::simplemode::toggle]] > 0}}
 	Define playengine  {expr {[llength [info commands ::playengine::open]] > 0}}
 	Define online_actions {expr {[llength [info commands ::online::view::RegisterActions]] > 0}}
 	Define ics         {expr {[llength [info commands ::ics::open]] > 0}}

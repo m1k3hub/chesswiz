@@ -556,6 +556,19 @@ proc ::application::assistant::MatchLocalTier0 {request} {
 		{^(?:please\s+)?(?:switch\s+to\s+|enable\s+|turn\s+on\s+)?light\s+(?:mode|theme)$} {
 			return [dict create kind tool name configure_ui cargs [dict create dark_mode 0]]
 		}
+		{^(?:please\s+)?(?:switch\s+to\s+|enable\s+|use\s+)?modern\s+(?:mode|theme|light)$} {
+			return [dict create kind tool name configure_ui cargs [dict create theme modern]]
+		}
+		{^(?:please\s+)?(?:switch\s+to\s+|enable\s+|enter\s+)?(?:simple|focus)\s+mode$} {
+			if {[llength [info commands ::simplemode::setEnabled]]} {
+				return [dict create kind simplemode enabled 1]
+			}
+		}
+		{^(?:please\s+)?(?:switch\s+to\s+|exit\s+simple\s+mode|classic\s+mode|full\s+mode)$} {
+			if {[llength [info commands ::simplemode::setEnabled]]} {
+				return [dict create kind simplemode enabled 0]
+			}
+		}
 		{^(?:please\s+)?(?:show|open|enable|start)\s+(?:the\s+)?3d\s+board$} {
 			return [dict create kind tool name board3d_control cargs [dict create action show]]
 		}
@@ -710,6 +723,17 @@ proc ::application::assistant::ExecuteLocalTier0 {request} {
 				Append assistant "Opened Visual Game Review in Retry My Mistakes mode."
 			} else {
 				Append assistant "Opened Visual Game Review for the current game."
+			}
+			return 1
+		}
+		simplemode {
+			SetBusy 0
+			set on [dict get $hit enabled]
+			::simplemode::setEnabled $on
+			if {$on} {
+				Append assistant "Switched to Simple Mode (Board + Assistant + quick actions). Say 'classic mode' anytime to restore all panes."
+			} else {
+				Append assistant "Restored Classic Mode with all workspace panes."
 			}
 			return 1
 		}
