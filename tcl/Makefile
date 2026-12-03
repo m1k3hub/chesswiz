@@ -170,6 +170,7 @@ SOURCES = \
 	app-simple-mode.tcl \
 	app-checkup.tcl \
 	app-migrate.tcl \
+	app-share.tcl \
 	app-explorer.tcl \
 	app-db-icons.tcl \
 	app-db-annotators.tcl \

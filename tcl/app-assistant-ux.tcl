@@ -634,6 +634,16 @@ proc ::application::assistant::MatchLocalTier0 {request} {
 				return [dict create kind migrate action master]
 			}
 		}
+		{^(?:please\s+)?(?:share|export)\s+(?:this\s+game|game\s+card|interactive\s+game\s+card)$} {
+			if {[llength [info commands ::share::exportCurrentGame]]} {
+				return [dict create kind share action card]
+			}
+		}
+		{^(?:please\s+)?check\s+for\s+updates?$} {
+			if {[llength [info commands ::share::checkUpdates]]} {
+				return [dict create kind share action updates]
+			}
+		}
 	}
 	if {[regexp -nocase {^(?:please\s+)?study(?:\s+the)?\s+([A-Za-z][A-Za-z0-9'\'' -]{2,40})$} $req -> op]} {
 		set op [string trim $op ".!? "]
@@ -766,6 +776,19 @@ proc ::application::assistant::ExecuteLocalTier0 {request} {
 			} else {
 				::migrate::open .application
 				Append assistant "Opened the ChessBase & PGN Migration Wizard — choose your folder to discover and import databases."
+			}
+			return 1
+		}
+		share {
+			SetBusy 0
+			if {[dict get $hit action] eq "updates"} {
+				::share::checkUpdates .application
+				Append assistant "Checking GitHub for the latest Chesswiz release\u2026"
+			} else {
+				set out [::share::exportCurrentGame .application $::gamereview::Priv(results) $::gamereview::Priv(summary)]
+				if {$out ne ""} {
+					Append assistant "Exported interactive HTML Game Card to [file tail $out]."
+				}
 			}
 			return 1
 		}

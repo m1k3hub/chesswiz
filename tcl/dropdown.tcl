@@ -239,6 +239,9 @@ set NationalLists "National / correspondence lists…"
 	set QuickSetup						"Quick Setup & Sync…"
 	set MigrateFolder					"Migrate ChessBase / PGN Folder…"
 	set UpdateMasterDb					"Update Master Database (TWIC)…"
+	set ExportGameCard					"Export Interactive Game Card (HTML)…"
+	set CheckUpdates					"Check for Updates…"
+	set CopyDiagnostics					"Copy Diagnostic Info"
 	set ChooseModel					"Choose Model…"
 	set VoiceAssistant					"Voice Assistant"
 	set InstallLegacyFonts			"Install Legacy Fonts…"
@@ -345,6 +348,7 @@ proc ::menu::DefineTree {} {
 				[list cmd menu.file.import.db ImportDb "" {::menu::DbOpen} {::menu::DbWritable}] \
 			]] \
 			[list cmd menu.file.migrate MigrateFolder "" {::menu::ModulePresent migrate}] \
+			[list cmd menu.file.share_card ExportGameCard "" {::menu::ModulePresent share}] \
 			[list cascade Export "" [list \
 				[list cmd menu.file.export.pgn ExportPgn "" {::menu::DbOpen}] \
 				[list cmd menu.file.export.html ExportHtml "" {::menu::DbOpen}] \
@@ -607,6 +611,8 @@ proc ::menu::DefineTree {} {
 			[list sep] \
 			[list cmd menu.help.bug ContactBugReport {} {expr {$::menu::BugTracker ne ""}}] \
 			[list cmd menu.help.feature ContactFeatureRequest {} {expr {$::menu::FeatureRequestTracker ne ""}}] \
+			[list cmd menu.help.copy_diagnostics CopyDiagnostics "" {::menu::ModulePresent share}] \
+			[list cmd menu.help.check_updates CheckUpdates "" {::menu::ModulePresent share}] \
 			[list cmd menu.help.support SupportChesswiz] \
 			[list sep] \
 			[list cmd menu.help.about MenuAboutChesswiz] \
@@ -3311,6 +3317,9 @@ proc ::menu::Do {id} {
 		menu.tools.onboarding { return [::application::onboarding::open .application] }
 		menu.tools.update_master { return [::migrate::updateMasterDb .application] }
 		menu.file.migrate { return [::migrate::open .application] }
+		menu.file.share_card { return [::share::exportCurrentGame .application] }
+		menu.help.check_updates { return [::share::checkUpdates .application] }
+		menu.help.copy_diagnostics { return [::share::copyDiagnostics .application] }
 		menu.tools.assistant { return [::application::assistant::show] }
 		menu.tools.choose_model { return [::application::ai::models::show .application] }
 		menu.tools.voice { return [::application::voice::toggle] }

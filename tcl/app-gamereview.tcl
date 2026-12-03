@@ -810,7 +810,9 @@ proc ::gamereview::open {parent args} {
 
 	# --- Footer ---
 	set foot [ttk::frame $root.foot]
+	ttk::button $foot.share -text "Share Game Card (HTML)\u2026" -command [namespace code OnShareCard]
 	ttk::button $foot.close -text $mc::CloseBtn -command [namespace code close]
+	pack $foot.share -side left
 	pack $foot.close -side right
 	pack $foot -fill x -pady {8 0}
 
@@ -1480,6 +1482,17 @@ proc ::gamereview::OnAnnotateGame {} {
 		}
 	}
 	SetUiStatus "Annotated $written key moment(s) directly in the game notation." 100
+}
+
+
+proc ::gamereview::OnShareCard {} {
+	variable Priv
+	if {[llength [info commands ::share::exportCurrentGame]]} {
+		set path [::share::exportCurrentGame $Priv(dialog) $Priv(results) $Priv(summary)]
+		if {$path ne ""} {
+			SetUiStatus "Exported interactive HTML Game Card to [file tail $path]." 100
+		}
+	}
 }
 
 
