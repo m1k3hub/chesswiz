@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0 beta 5 (2026-12-04)
+
+### 1-Click Shareable Links & Checkup Summary Cards
+- **1-Click Hosted Game Card Links (`Publish Share Link…` in Visual Game Review)**: optionally publishes the current game's moves, headers, and Stockfish evaluations to a short shareable link on `https://chesswizapp.com/c/<id>` (180-day TTL, explicit confirmation dialog so nothing ever leaves your computer without asking, copies link straight to clipboard with OpenGraph previews for Discord/Reddit/WhatsApp).
+- **Shareable Weekly Checkup Summary Card (`Share Card (SVG)…` in `My Chess Checkup`)**: exports a crisp `1200×630` dark-emerald & gold visual scorecard (Overall / White / Black score, recent form, opening scorecard, and next study focus) ready to share with coaches or study groups.
+
 ## 1.0 beta 4 (2026-12-03)
 
 ### 60-Second Onboarding, Visual Game Review & Modern UX
