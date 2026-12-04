@@ -50,6 +50,7 @@ namespace eval mc {
 variable CurrentVersion "1.0.0-beta.4"
 variable ReleasesUrl    "https://api.github.com/repos/m1k3hub/chesswiz/releases?per_page=5"
 variable DownloadUrl    "https://chesswizapp.com/download.html"
+variable PublishApiUrl  "https://chesswizapp.com/api/cards"
 
 array set Priv {
 	updateDlg {}
@@ -428,6 +429,239 @@ proc ::share::exportCurrentGame {parent {reviewResults {}} {reviewSummary {}}} {
 		-filetypes {{{HTML Game Card} {.html .htm}} {{All Files} {*}}}]
 	if {$path eq ""} { return "" }
 	return [exportGameCard $path $header $plies $reviewResults $reviewSummary]
+}
+
+
+# ----------------------------------------------------------------------
+# Hosted 1-Click Shareable Game Cards (POST https://chesswizapp.com/api/cards).
+# Privacy-first: ONLY uploads this single game's moves/evals on explicit click.
+# ----------------------------------------------------------------------
+
+proc ::share::buildCardPayload {header plies {reviewResults {}} {reviewSummary {}}} {
+	array set revByPly {}
+	foreach r $reviewResults {
+		if {[dict exists $r ply]} { set revByPly([dict get $r ply]) $r }
+	}
+	set white  [expr {[dict exists $header white]  ? [dict get $header white]  : "White"}]
+	set black  [expr {[dict exists $header black]  ? [dict get $header black]  : "Black"}]
+	set result [expr {[dict exists $header result] ? [dict get $header result] : "*"}]
+	set event  [expr {[dict exists $header event]  ? [dict get $header event]  : ""}]
+	set date   [expr {[dict exists $header date]   ? [dict get $header date]   : ""}]
+	set eco    [expr {[dict exists $header eco]    ? [dict get $header eco]    : ""}]
+
+	set moveObjs {}
+	set plyIdx 0
+	foreach p $plies {
+		lassign $p key san fenBefore
+		set fenAfter $fenBefore
+		if {$fenBefore ne "" && $san ne "" && [llength [info commands ::gamereview::sanFactsInFen]]} {
+			if {![catch { ::gamereview::sanFactsInFen $san $fenBefore } res]} {
+				set fenAfter [lindex $res 1]
+			}
+		}
+		set cls ""
+		set ev ""
+		set cp 0
+		set best ""
+		set verdict ""
+		if {[info exists revByPly($plyIdx)]} {
+			set r $revByPly($plyIdx)
+			if {[dict exists $r classification]} { set cls [dict get $r classification] }
+			if {[dict exists $r evalAfterStr]}   { set ev [dict get $r evalAfterStr] }
+			if {[dict exists $r whiteCpAfter]}   { set cp [dict get $r whiteCpAfter] }
+			if {[dict exists $r bestSan]}        { set best [dict get $r bestSan] }
+			if {[dict exists $r verdict]}        { set verdict [dict get $r verdict] }
+		}
+		lappend moveObjs [format {{"san":%s,"fen":%s,"cls":%s,"ev":%s,"cp":%d,"best":%s,"verdict":%s}} \
+			[JsonEscape $san] [JsonEscape $fenAfter] [JsonEscape $cls] \
+			[JsonEscape $ev] [expr {int($cp)}] [JsonEscape $best] [JsonEscape $verdict]]
+		incr plyIdx
+	}
+
+	set sumJson "null"
+	if {[dict exists $reviewSummary whiteAccuracy] && [dict exists $reviewSummary blackAccuracy]} {
+		set wa [format "%.1f" [dict get $reviewSummary whiteAccuracy]]
+		set ba [format "%.1f" [dict get $reviewSummary blackAccuracy]]
+		set sumJson [format {{"whiteAccuracy":%s,"blackAccuracy":%s}} $wa $ba]
+	}
+	set hasEval [expr {[array size revByPly] > 0 ? "true" : "false"}]
+
+	return [format {{"header":{"white":%s,"black":%s,"result":%s,"event":%s,"date":%s,"eco":%s},"summary":%s,"hasEval":%s,"moves":[%s]}} \
+		[JsonEscape $white] [JsonEscape $black] [JsonEscape $result] \
+		[JsonEscape $event] [JsonEscape $date] [JsonEscape $eco] \
+		$sumJson $hasEval [join $moveObjs ","]]
+}
+
+
+proc ::share::parsePublishReply {body} {
+	set ok 0
+	set id ""
+	set url ""
+	set err ""
+	if {[regexp {"ok"\s*:\s*true} $body]} { set ok 1 }
+	regexp {"id"\s*:\s*"([^"]+)"} $body -> id
+	regexp {"url"\s*:\s*"([^"]+)"} $body -> url
+	regexp {"error"\s*:\s*"([^"]+)"} $body -> err
+	return [dict create ok $ok id $id url $url error $err]
+}
+
+
+proc ::share::PostJson {url jsonBody done} {
+	if {[catch { package require http 2.7 } err]} {
+		after 0 [list {*}$done [dict create ok 0 error $err code 0 data ""]]
+		return
+	}
+	if {[regexp {^https://([^/:]+)} $url _ host]} {
+		if {![llength [info commands ::application::download::Tls]] || ![::application::download::Tls $host]} {
+			after 0 [list {*}$done [dict create ok 0 error "HTTPS/TLS unavailable" code 0 data ""]]
+			return
+		}
+	}
+	set payload [encoding convertto utf-8 $jsonBody]
+	set headers [list User-Agent "Chesswiz/$::share::CurrentVersion" Accept "application/json"]
+	if {[catch {
+		::http::geturl $url \
+			-method POST \
+			-type "application/json; charset=utf-8" \
+			-headers $headers \
+			-query $payload \
+			-timeout 20000 \
+			-command [list ::share::OnPostDone $done]
+	} err]} {
+		after 0 [list {*}$done [dict create ok 0 error $err code 0 data ""]]
+	}
+}
+
+
+proc ::share::OnPostDone {done token} {
+	set status [::http::status $token]
+	set code   [::http::ncode $token]
+	set data   [::http::data $token]
+	set err    [::http::error $token]
+	::http::cleanup $token
+	if {$status eq "ok" && $code >= 200 && $code < 300} {
+		set res [dict create ok 1 code $code data $data error ""]
+	} else {
+		if {$err eq ""} { set err "HTTP $code ($status)" }
+		set res [dict create ok 0 code $code data $data error $err]
+	}
+	catch { {*}$done $res }
+}
+
+
+proc ::share::publishGameCard {parent header plies {reviewResults {}} {reviewSummary {}} args} {
+	variable PublishApiUrl
+	variable Priv
+
+	array set opts [list -postCmd "" -confirm 1 -doneCmd ""]
+	array set opts $args
+
+	if {![llength $plies]} {
+		return [dict create ok 0 error "No moves to publish."]
+	}
+	if {$opts(-confirm) && ![::dialog::nonInteractive]} {
+		set ans [tk_messageBox -parent $parent -type yesno -icon question \
+			-title "Publish Shareable Game Card" \
+			-message "Publish this game to chesswizapp.com/c/\u2026?" \
+			-detail "Only this single game's moves, headers, and evaluation data are uploaded (kept for 180 days). No other games or private files ever leave your computer."]
+		if {$ans ne "yes"} {
+			return [dict create ok 0 cancelled 1]
+		}
+	}
+
+	set json [buildCardPayload $header $plies $reviewResults $reviewSummary]
+	set cb [list ::share::OnPublishReply $parent $opts(-doneCmd)]
+	if {$opts(-postCmd) ne ""} {
+		after 0 [list {*}$opts(-postCmd) $PublishApiUrl $json $cb]
+	} else {
+		PostJson $PublishApiUrl $json $cb
+	}
+	return [dict create ok 1 pending 1]
+}
+
+
+proc ::share::OnPublishReply {parent doneCmd result} {
+	variable Priv
+	set parsed [dict create ok 0 url "" id "" error ""]
+	if {[dict exists $result data] && [dict get $result data] ne ""} {
+		set parsed [parsePublishReply [dict get $result data]]
+	}
+	if {[dict get $result ok] && [dict get $parsed ok] && [dict get $parsed url] ne ""} {
+		set url [dict get $parsed url]
+		set Priv(lastPublishedUrl) $url
+		catch {
+			clipboard clear
+			clipboard append -- $url
+		}
+		if {$doneCmd ne ""} { catch { {*}$doneCmd $parsed } }
+		if {![::dialog::nonInteractive] && [winfo exists $parent]} {
+			ShowPublishedLinkDialog $parent $url
+		}
+	} else {
+		set err [dict get $parsed error]
+		if {$err eq "" && [dict exists $result error]} { set err [dict get $result error] }
+		if {$err eq ""} { set err "Could not publish Game Card." }
+		dict set parsed ok 0
+		dict set parsed error $err
+		if {$doneCmd ne ""} { catch { {*}$doneCmd $parsed } }
+		if {![::dialog::nonInteractive] && [winfo exists $parent]} {
+			catch { ::dialog::error -parent $parent -message "Could not publish Game Card: $err" }
+		}
+	}
+}
+
+
+proc ::share::ShowPublishedLinkDialog {parent url} {
+	set dlg [winfo toplevel $parent].__published_card__
+	if {[winfo exists $dlg]} { destroy $dlg }
+	toplevel $dlg -class Scidb
+	wm title $dlg "Game Card Published"
+	wm transient $dlg [winfo toplevel $parent]
+	wm protocol $dlg WM_DELETE_WINDOW [list destroy $dlg]
+	bind $dlg <Escape> [list destroy $dlg]
+
+	set root [ttk::frame $dlg.root -padding {16 14}]
+	pack $root -fill both -expand yes
+	ttk::label $root.title -text "Shareable link copied to clipboard!" -font {TkDefaultFont 11 bold}
+	ttk::label $root.sub -text "Paste this link into Discord, Reddit, WhatsApp, or email — anyone can replay the game and eval graph in their browser." -wraplength 440 -justify left
+	set ent [ttk::entry $root.url -width 48]
+	$ent insert 0 $url
+	$ent configure -state readonly
+	pack $root.title -anchor w
+	pack $root.sub -anchor w -pady {4 8}
+	pack $ent -fill x -pady {0 12}
+
+	set foot [ttk::frame $root.foot]
+	ttk::button $foot.open -text "Open in Browser" -command [list ::share::OpenUrl $url]
+	ttk::button $foot.copy -text "Copy Again" -command [list apply {{u} {clipboard clear; clipboard append -- $u}} $url]
+	ttk::button $foot.cls  -text "Close" -command [list destroy $dlg]
+	pack $foot.open $foot.copy -side left -padx {0 6}
+	pack $foot.cls -side right
+	pack $foot -fill x
+
+	update idletasks
+	if {[llength [info commands ::util::place]]} {
+		::util::place $dlg -parent $parent -position center
+	}
+}
+
+
+proc ::share::OpenUrl {url} {
+	if {[llength [info commands ::web::open]]} {
+		catch { ::web::open .application $url }
+	}
+}
+
+
+proc ::share::publishCurrentGame {parent {reviewResults {}} {reviewSummary {}} args} {
+	variable mc
+	if {[catch { set plies [::scidb::game::query mainline] }] || ![llength $plies]} {
+		if {[llength [info commands ::dialog::info]] && ![::dialog::nonInteractive]} {
+			::dialog::info -parent $parent -message $mc::NoMoves
+		}
+		return [dict create ok 0 error $mc::NoMoves]
+	}
+	return [publishGameCard $parent [CurrentGameHeader] $plies $reviewResults $reviewSummary {*}$args]
 }
 
 

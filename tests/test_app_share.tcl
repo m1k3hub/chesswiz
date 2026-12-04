@@ -94,4 +94,38 @@ tcltest::test share-menu-and-tier0 {share actions, capability, and Assistant Tie
 		[dict get $m2 kind]:[dict get $m2 action]
 } -result {1 1 1 1 share:card share:updates}
 
+tcltest::test share-build-and-publish-card {buildCardPayload and publishGameCard serialize JSON and handle stubbed Cloudflare reply} -body {
+	set startFen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+	lassign [::gamereview::sanFactsInFen e4 $startFen] _ f1
+	set plies [list [list k1 e4 $startFen] [list k2 c6 $f1]]
+	set header [dict create white "Alice" black "Bob" result "1-0" event "Blitz" date "2026.12.04" eco "B10"]
+	set rev [list [dict create ply 0 classification Best evalAfterStr "+0.3" whiteCpAfter 30 verdict "1. e4" bestSan e4]]
+	set sum [dict create whiteAccuracy 95.0 blackAccuracy 88.2]
+	set json [::share::buildCardPayload $header $plies $rev $sum]
+
+	set ::scidb::test::share::pubGot {}
+	proc ::scidb::test::share::stubPost {url body cb} {
+		set ::scidb::test::share::postedUrl $url
+		set ::scidb::test::share::postedBody $body
+		{*}$cb [dict create ok 1 code 201 data {{"ok":true,"id":"AbCdEf1234","url":"https://chesswizapp.com/c/AbCdEf1234"}} error ""]
+	}
+	proc ::scidb::test::share::onPubDone {res} {
+		set ::scidb::test::share::pubGot $res
+	}
+	set savedNI [::dialog::nonInteractive]
+	::dialog::nonInteractive 1
+	::share::publishGameCard .application $header $plies $rev $sum \
+		-confirm 0 -postCmd ::scidb::test::share::stubPost -doneCmd ::scidb::test::share::onPubDone
+	update
+	after 30
+	update
+	::dialog::nonInteractive $savedNI
+	list \
+		[string match {*"white":"Alice"*} $json] \
+		[string match {*"whiteAccuracy":95.0*} $json] \
+		[expr {$::scidb::test::share::postedUrl eq "https://chesswizapp.com/api/cards"}] \
+		[dict get $::scidb::test::share::pubGot ok] \
+		[dict get $::scidb::test::share::pubGot url]
+} -result {1 1 1 1 https://chesswizapp.com/c/AbCdEf1234}
+
 tcltest::cleanupTests

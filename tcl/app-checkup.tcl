@@ -602,11 +602,12 @@ proc ::checkup::open {parent args} {
 	ttk::button $act.rev -text $mc::ReviewLossBtn -command [namespace code OnReviewSelectedLoss]
 	ttk::button $act.rep -text $mc::DrillRepBtn -command [namespace code OnDrillRepertoire]
 	ttk::button $act.end -text $mc::EndgameBtn -command [namespace code OnTrainEndgames]
+	ttk::button $act.svg -text "Share Card (SVG)\u2026" -command [namespace code OnExportSvg]
 	ttk::button $act.exp -text $mc::ExportBtn -command [namespace code OnExportHtml]
 	ttk::button $act.cls -text $mc::CloseBtn -command [namespace code close]
 	pack $act.rev $act.rep $act.end -side left -padx {0 6}
 	pack $act.cls -side right
-	pack $act.exp -side right -padx {0 8}
+	pack $act.exp $act.svg -side right -padx {0 6}
 	pack $act -fill x
 
 	ttk::label $root.status -text "" -anchor w
@@ -736,6 +737,154 @@ proc ::checkup::OnTrainEndgames {} {
 	if {[llength [info commands ::endtrainer::open]]} {
 		::endtrainer::open .application
 	}
+}
+
+
+proc ::checkup::renderShareCardSvg {report} {
+	set player [expr {[dict exists $report player] && [dict get $report player] ne "" ? [dict get $report player] : "My Chess Checkup"}]
+	set total  [expr {[dict exists $report totalGames] ? [dict get $report totalGames] : 0}]
+	set wins   [expr {[dict exists $report wins] ? [dict get $report wins] : 0}]
+	set draws  [expr {[dict exists $report draws] ? [dict get $report draws] : 0}]
+	set losses [expr {[dict exists $report losses] ? [dict get $report losses] : 0}]
+	set score  [format "%.1f%%" [expr {[dict exists $report scorePct] ? [dict get $report scorePct] : 0.0}]]
+	set wPct   [format "%.1f%%" [expr {[dict exists $report whiteScorePct] ? [dict get $report whiteScorePct] : 0.0}]]
+	set bPct   [format "%.1f%%" [expr {[dict exists $report blackScorePct] ? [dict get $report blackScorePct] : 0.0}]]
+	set wCnt   [expr {[dict exists $report whiteGames] ? [dict get $report whiteGames] : 0}]
+	set bCnt   [expr {[dict exists $report blackGames] ? [dict get $report blackGames] : 0}]
+	set form   [expr {[dict exists $report recentForm] ? [dict get $report recentForm] : {}}]
+	set ops    [expr {[dict exists $report openings] ? [dict get $report openings] : {}}]
+	set plan   [expr {[dict exists $report studyPlan] ? [dict get $report studyPlan] : {}}]
+	set focus  [expr {[llength $plan] ? [lindex $plan 0] : "Keep playing and reviewing your games in Chesswiz."}]
+	# Word-wrap focus cleanly across 2 lines (max ~54 chars/line) so it never clips
+	set focusLine1 ""
+	set focusLine2 ""
+	foreach word [split $focus " "] {
+		if {$focusLine2 eq "" && [string length "$focusLine1 $word"] <= 54} {
+			set focusLine1 [expr {$focusLine1 eq "" ? $word : "$focusLine1 $word"}]
+		} elseif {[string length "$focusLine2 $word"] <= 52} {
+			set focusLine2 [expr {$focusLine2 eq "" ? $word : "$focusLine2 $word"}]
+		} else {
+			if {![string match "*..." $focusLine2]} { append focusLine2 "..." }
+			break
+		}
+	}
+
+	# Recent form pills (last 10)
+	set formSvg ""
+	set fx 72
+	foreach r [lrange $form 0 9] {
+		set fill "#64748b"
+		if {$r eq "W"} { set fill "#22c55e" } elseif {$r eq "L"} { set fill "#ef4444" }
+		append formSvg [format {<rect x="%d" y="346" width="32" height="28" rx="7" fill="%s"/><text x="%d" y="365" text-anchor="middle" font-size="14" font-weight="700" fill="#0f172a">%s</text>} \
+			$fx $fill [expr {$fx + 16}] [HtmlEscape $r]]
+		incr fx 40
+	}
+
+	# Top 3 openings scorecard
+	set opSvg ""
+	set oy 424
+	set shown 0
+	foreach o [lrange $ops 0 2] {
+		set eco   [HtmlEscape [dict get $o eco]]
+		set side  [HtmlEscape [string totitle [dict get $o side]]]
+		set opPct [dict get $o score]
+		set barW  [expr {int(round($opPct * 2.2))}]
+		append opSvg [format {<text x="72" y="%d" font-size="16" font-weight="700" fill="#f8fafc">%s (%s)</text><rect x="240" y="%d" width="220" height="14" rx="7" fill="#1e293b"/><rect x="240" y="%d" width="%d" height="14" rx="7" fill="#38bdf8"/><text x="476" y="%d" font-size="15" font-weight="700" fill="#cbd5e1">%.1f%%</text>} \
+			$oy $eco $side [expr {$oy - 12}] [expr {$oy - 12}] $barW $oy $opPct]
+		incr oy 34
+		incr shown
+	}
+	if {$shown == 0} {
+		set opSvg {<text x="72" y="424" font-size="16" fill="#94a3b8">Sync your Chess.com or Lichess games to unlock opening insights.</text>}
+	}
+
+	set today [clock format [clock seconds] -format "%Y-%m-%d"]
+	return [format {<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%%" stop-color="#0b1512"/>
+      <stop offset="55%%" stop-color="#11261f"/>
+      <stop offset="100%%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%%" stop-color="#2f7d5c"/>
+      <stop offset="100%%" stop-color="#e0b765"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" rx="24" fill="url(#bg)"/>
+  <rect x="24" y="24" width="1152" height="582" rx="18" fill="none" stroke="#284237" stroke-width="2"/>
+  <rect x="72" y="64" width="212" height="30" rx="15" fill="#1f5b43"/>
+  <text x="178" y="84" text-anchor="middle" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="13" font-weight="700" letter-spacing="1.2" fill="#e6f5ee">MY CHESS CHECKUP</text>
+  <text x="1128" y="84" text-anchor="end" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="15" fill="#94a3b8">%s</text>
+  <text x="72" y="144" font-family="Georgia,serif" font-size="40" font-weight="700" fill="#f8fafc">%s</text>
+  <rect x="72" y="160" width="160" height="4" rx="2" fill="url(#accent)"/>
+
+  <rect x="72" y="188" width="320" height="122" rx="14" fill="#13221d" stroke="#284237"/>
+  <text x="96" y="220" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="15" fill="#94a3b8">OVERALL SCORE</text>
+  <text x="96" y="268" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="44" font-weight="800" fill="#7cc4a1">%s</text>
+  <text x="96" y="294" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="15" fill="#cbd5e1">%dW · %dD · %dL (%d games)</text>
+
+  <rect x="416" y="188" width="220" height="122" rx="14" fill="#13221d" stroke="#284237"/>
+  <text x="440" y="220" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="15" fill="#94a3b8">AS WHITE</text>
+  <text x="440" y="268" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="40" font-weight="800" fill="#f8fafc">%s</text>
+  <text x="440" y="294" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="15" fill="#cbd5e1">%d game(s)</text>
+
+  <rect x="660" y="188" width="220" height="122" rx="14" fill="#13221d" stroke="#284237"/>
+  <text x="684" y="220" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="15" fill="#94a3b8">AS BLACK</text>
+  <text x="684" y="268" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="40" font-weight="800" fill="#e0b765">%s</text>
+  <text x="684" y="294" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="15" fill="#cbd5e1">%d game(s)</text>
+
+  <rect x="904" y="188" width="224" height="122" rx="14" fill="#13221d" stroke="#284237"/>
+  <text x="928" y="220" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="15" fill="#94a3b8">ENGINE</text>
+  <text x="928" y="262" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="24" font-weight="800" fill="#38bdf8">Stockfish</text>
+  <text x="928" y="290" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="14" fill="#cbd5e1">100%% Local &amp; Free</text>
+
+  <text x="72" y="336" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="14" font-weight="700" letter-spacing="0.8" fill="#94a3b8">RECENT FORM</text>
+  %s
+
+  <text x="72" y="400" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="14" font-weight="700" letter-spacing="0.8" fill="#94a3b8">OPENING SCORECARD</text>
+  %s
+
+  <rect x="572" y="384" width="556" height="124" rx="14" fill="#13221d" stroke="#284237"/>
+  <text x="596" y="416" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="14" font-weight="700" letter-spacing="0.8" fill="#e0b765">NEXT STUDY FOCUS</text>
+  <text x="596" y="450" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="16" fill="#f8fafc">%s</text>
+  <text x="596" y="478" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="16" fill="#cbd5e1">%s</text>
+
+  <line x1="72" y1="538" x2="1128" y2="538" stroke="#284237"/>
+  <text x="72" y="574" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="17" font-weight="700" fill="#7cc4a1">Chesswiz</text>
+  <text x="164" y="574" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="16" fill="#94a3b8">Free offline Game Review, ChessBase .cbh reader &amp; weekly checkups</text>
+  <text x="1128" y="574" text-anchor="end" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="17" font-weight="700" fill="#38bdf8">chesswizapp.com</text>
+</svg>} \
+		[HtmlEscape $today] [HtmlEscape $player] \
+		$score $wins $draws $losses $total \
+		$wPct $wCnt $bPct $bCnt \
+		$formSvg $opSvg [HtmlEscape $focusLine1] [HtmlEscape $focusLine2]]
+}
+
+
+proc ::checkup::exportShareCard {report filepath} {
+	set svg [renderShareCardSvg $report]
+	file mkdir [file dirname [file normalize $filepath]]
+	set fh [::open $filepath w]
+	fconfigure $fh -encoding utf-8
+	puts $fh $svg
+	::close $fh
+	return $filepath
+}
+
+
+proc ::checkup::OnExportSvg {} {
+	variable Priv
+	set defName "chesswiz-checkup-card.svg"
+	set path [tk_getSaveFile -parent $Priv(dialog) -title "Save Shareable Checkup Card (SVG)" \
+		-initialfile $defName -defaultextension .svg \
+		-filetypes {{{SVG Image} {.svg}} {{All Files} {*}}}]
+	if {$path eq ""} { return }
+	if {[catch { exportShareCard $Priv(report) $path } err]} {
+		catch { ::dialog::error -parent $Priv(dialog) -message $err }
+		return
+	}
+	$Priv(statusLbl) configure -text "Saved shareable summary card to [file tail $path]"
 }
 
 

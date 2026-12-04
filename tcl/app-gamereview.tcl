@@ -810,9 +810,10 @@ proc ::gamereview::open {parent args} {
 
 	# --- Footer ---
 	set foot [ttk::frame $root.foot]
-	ttk::button $foot.share -text "Share Game Card (HTML)\u2026" -command [namespace code OnShareCard]
-	ttk::button $foot.close -text $mc::CloseBtn -command [namespace code close]
-	pack $foot.share -side left
+	ttk::button $foot.share   -text "Share Game Card (HTML)\u2026" -command [namespace code OnShareCard]
+	ttk::button $foot.publish -text "Publish Share Link\u2026"     -command [namespace code OnPublishCard]
+	ttk::button $foot.close   -text $mc::CloseBtn -command [namespace code close]
+	pack $foot.share $foot.publish -side left -padx {0 6}
 	pack $foot.close -side right
 	pack $foot -fill x -pady {8 0}
 
@@ -1492,6 +1493,26 @@ proc ::gamereview::OnShareCard {} {
 		if {$path ne ""} {
 			SetUiStatus "Exported interactive HTML Game Card to [file tail $path]." 100
 		}
+	}
+}
+
+
+proc ::gamereview::OnPublishCard {} {
+	variable Priv
+	if {[llength [info commands ::share::publishCurrentGame]]} {
+		SetUiStatus "Publishing shareable Game Card\u2026" 100
+		::share::publishCurrentGame $Priv(dialog) $Priv(results) $Priv(summary) \
+			-doneCmd [namespace code OnPublishCardDone]
+	}
+}
+
+
+proc ::gamereview::OnPublishCardDone {reply} {
+	if {[dict exists $reply ok] && [dict get $reply ok] && [dict exists $reply url]} {
+		SetUiStatus "Published & copied link: [dict get $reply url]" 100
+	} else {
+		set err [expr {[dict exists $reply error] ? [dict get $reply error] : "cancelled"}]
+		SetUiStatus "Publish skipped: $err" 100
 	}
 }
 

@@ -73,4 +73,26 @@ tcltest::test checkup-ui-and-tier0 {Checkup UI opens, populates tables, and wire
 		$exists $closed
 } -result {1 1 checkup checkup checkup 1 1}
 
+tcltest::test checkup-share-card-svg {renderShareCardSvg and exportShareCard produce a crisp 1200x630 shareable SVG card} -body {
+	file mkdir $::scidb::test::checkup::Dir
+	set games [list \
+		[dict create index 0 base "my.sci" white "Hero<1>" black "Opp&2" result "1-0" date "2026.12.03" eco "B90"] \
+		[dict create index 1 base "my.sci" white "Opp3"    black "Hero<1>" result "0-1" date "2026.12.04" eco "C50"] \
+	]
+	set rep [::checkup::analyzeGames $games "Hero<1>"]
+	set out [file join $::scidb::test::checkup::Dir card.svg]
+	::checkup::exportShareCard $rep $out
+	set fh [open $out r]
+	fconfigure $fh -encoding utf-8
+	set svg [read $fh]
+	close $fh
+	file delete -force $::scidb::test::checkup::Dir
+	list \
+		[string match "*<svg *width=\"1200\" height=\"630\"*" $svg] \
+		[string match "*Hero&lt;1&gt;*" $svg] \
+		[string match "*100.0%*" $svg] \
+		[string match "*MY CHESS CHECKUP*" $svg] \
+		[string match "*chesswizapp.com*" $svg]
+} -result {1 1 1 1 1}
+
 tcltest::cleanupTests
