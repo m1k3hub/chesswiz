@@ -47,7 +47,7 @@ namespace eval mc {
 	set NoMoves			"Load or play a game with at least one move before exporting a Game Card."
 }
 
-variable CurrentVersion "1.0.0-beta.3"
+variable CurrentVersion "1.0.0-beta.4"
 variable ReleasesUrl    "https://api.github.com/repos/m1k3hub/chesswiz/releases?per_page=5"
 variable DownloadUrl    "https://chesswizapp.com/download.html"
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0 beta 4 (2026-12-03)
+
+### 60-Second Onboarding, Visual Game Review & Modern UX
+- **60-Second Guided Onboarding & 1-Click Sync (`Tools ▸ Quick Setup & Sync…`)**: first-run 3-step wizard connects Chess.com and/or Lichess usernames, imports recent games with live progress, and launches straight into Visual Game Review on your last game.
+- **Visual Game Review & Interactive "Retry My Mistakes" (`Analysis ▸ Visual Game Review…`)**: full-game local Stockfish review with evaluation advantage graph, move classification table (Best / Good / Inaccuracy / Mistake / Blunder), White/Black accuracy percentages, non-destructive red/green board arrows, and an interactive Retry mode that steps you through every blunder/mistake on the live board with hints until you find the strong continuation.
+- **Modern Flat Light Theme & Simple Workspace Mode (`View ▸ Simple Mode`)**: new `modern` flat Ttk theme (crisp emerald accent, subtle borders, modern typography) and a streamlined Simple/Classic workspace toggle that keeps the board, notation, and quick-action strip front and center without clutter.
+- **Weekly "My Chess Checkup" & Coach HTML Report (`Training ▸ My Chess Checkup…`)**: personal study dashboard computing recent record, opening performance table, recurring mistake themes, instant drill launchers, and 1-click self-contained HTML Coach Report export.
+- **ChessBase / PGN Folder Migration Wizard & TWIC Auto-Sync (`File ▸ Migrate ChessBase / PGN Folder…`, `Tools ▸ Update Master Database (TWIC)…`)**: recursively scans folders for `.cbh`/`.cbv`/`.pgn`/`.si4`/`.sci` databases, imports into Chesswiz format with live progress, and auto-downloads the latest *The Week in Chess* issues into a Master Database.
+- **Interactive HTML Game Cards, Update Checker & Sanitized Diagnostics (`File ▸ Share Interactive Game Card…`, `Help ▸ Check for Updates…`, `Help ▸ Copy Diagnostic Info`)**: exports any reviewed game as a standalone, zero-dependency interactive HTML card with playable board, eval graph, accuracy badges, and verdicts; checks GitHub Releases for newer versions; copies secret-scrubbed diagnostics for bug reports.
+
 ## 1.0 beta 3 (2026-12-02)
 
 ### Foolproof Assistant & End-to-End Automation
