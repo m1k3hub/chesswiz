@@ -28,6 +28,8 @@ tcltest::test c14-missing-pane-details {every direct pane operation refuses inco
 
 tcltest::test c14-fact-type {related read-only results never replace the bounded decline for a missing fact} -setup {
  set saved [array get ::application::assistant::Priv]
+ set savedStrict $::application::assistant::StrictBounds
+ set ::application::assistant::StrictBounds 1
  rename ::ai::systemone::chooseManySync ::c14::choose
  proc ::ai::systemone::chooseManySync {feature state questions args} {
   set ::c14::state $state
@@ -56,6 +58,7 @@ tcltest::test c14-fact-type {related read-only results never replace the bounded
  rename ::c14::choose ::ai::systemone::chooseManySync
  array unset ::application::assistant::Priv
  array set ::application::assistant::Priv $saved
+ set ::application::assistant::StrictBounds $savedStrict
 } -result {1 1 1 1 1 1}
 
 tcltest::test c14-import-partial {an import error after append reports its exact effect and retry does not append again} -setup {

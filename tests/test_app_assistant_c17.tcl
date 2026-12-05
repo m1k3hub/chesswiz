@@ -38,6 +38,8 @@ tcltest::test c17-inspection-defaults {omitted inspection operations and getter 
 
 tcltest::test c17-readonly-final {real direct and generic read-only calls end in a data-free decline for uncovered facts} -setup {
  set savedPriv [array get ::application::assistant::Priv]
+ set savedStrict $::application::assistant::StrictBounds
+ set ::application::assistant::StrictBounds 1
  set savedAI [array get ::application::ai::Config]
  set savedProvider [array get ::ai::provider::Config]
  set savedRoute $::application::assistant::RouteMode
@@ -80,6 +82,7 @@ tcltest::test c17-readonly-final {real direct and generic read-only calls end in
  array unset ::ai::provider::Config
  array set ::ai::provider::Config $savedProvider
  set ::application::assistant::RouteMode $savedRoute
+ set ::application::assistant::StrictBounds $savedStrict
 } -result {1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1}
 
 tcltest::test c17-fullscreen {exit is discoverable and explicit off is idempotent through the registry} -body {

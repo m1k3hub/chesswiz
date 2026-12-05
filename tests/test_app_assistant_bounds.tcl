@@ -6,6 +6,10 @@
 package require Tcl 8.5
 package require tcltest 2.5
 
+# These tests specifically exercise opt-in StrictBounds mode (SCIDB_AI_STRICT_BOUNDS=1).
+set ::_bounds_saved_strict $::application::assistant::StrictBounds
+set ::application::assistant::StrictBounds 1
+
 # 1. Grounding and possessive handling in UngroundedFacts
 tcltest::test bounds-grounding-possessives {UngroundedFacts allows FactStop possessives and tool entity possessives} -body {
 	set r1 [::application::assistant::UngroundedFacts "It is White's turn." "turn: White" "whose turn is it"]
@@ -239,4 +243,5 @@ tcltest::test bounds-concrete-alternatives {unsupported commands name concrete r
  list $bad $empty
 } -result {{} {}}
 
+set ::application::assistant::StrictBounds $::_bounds_saved_strict
 tcltest::cleanupTests

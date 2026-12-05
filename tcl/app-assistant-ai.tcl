@@ -12,21 +12,114 @@ namespace eval ::application::assistant {}
 # Download games from the internet (see ::application::download). The
 # download runs in the background; the reply is resolved when it is done.
 # ----------------------------------------------------------------------
-proc ::application::assistant::DoDownloadGames {source issues lichess url {site Chess.com} {player ""} {months 1}} {
+proc ::application::assistant::DoSearchTournaments {query} {
+	if {[llength [info commands ::application::download::searchBroadcasts]] == 0} {
+		return "error: tournament search is not available"
+	}
+	set token [Later]
+	if {[catch {
+		::application::download::searchBroadcasts $query \
+			[namespace code [list SearchTournamentsDone $token]]
+	} err]} {
+		after 0 [list Resolve $token "error: $err"]
+	}
+	return $token
+}
+
+
+proc ::application::assistant::SearchTournamentsDone {token res} {
+	if {![dict get $res ok]} {
+		catch { Resolve $token "error: [dict get $res error]" }
+		return
+	}
+	set items [dict get $res results]
+	set q [dict get $res query]
+	set fb [expr {[dict exists $res fallback] && [dict get $res fallback]}]
+	if {![llength $items]} {
+		catch { Resolve $token "No Lichess Broadcast tournaments found matching \"$q\". You can still download recent master games via TWIC (download_games source=twic) or any direct PGN URL." }
+		return
+	}
+	set lines {}
+	if {$fb} {
+		lappend lines "No exact broadcast matched \"[dict get $res origQuery]\" yet; closest Lichess Broadcasts for \"$q\":"
+	} else {
+		lappend lines "Lichess Broadcast tournaments matching \"$q\":"
+	}
+	foreach it $items {
+		set line "- [dict get $it name] (id: [dict get $it id])"
+		if {[dict get $it players] ne ""} { append line " — [dict get $it players]" }
+		append line " | [dict get $it url]"
+		lappend lines $line
+	}
+	lappend lines "Use download_games(source=\"broadcast\", broadcast=\"<id>\") to import any of these tournaments."
+	catch { Resolve $token [join $lines "\n"] }
+}
+
+
+proc ::application::assistant::DoDownloadGames {source issues lichess url {site Chess.com} {player ""} {months 1} {broadcast ""} {query ""}} {
 	if {[llength [info commands ::application::download::run]] == 0} {
 		return "error: the download module is not available"
 	}
 	set base [::scidb::db::get name]
 	set token [Later]
+	if {$source eq "tournament"} {
+		if {[catch {
+			::application::download::searchBroadcasts $query \
+				[namespace code [list TournamentDownloadFound $token $base]]
+		} err]} {
+			after 0 [list Resolve $token "error: $err"]
+		}
+		return $token
+	}
 	if {[catch {
 		::application::download::run $base \
 			[list -source $source -issues $issues -lichess $lichess -url $url \
-				-site $site -player $player -months $months] \
+				-site $site -player $player -months $months -broadcast $broadcast] \
 			[namespace code [list DownloadGamesDone $token $base]]
 	} err]} {
 		after 0 [list Resolve $token "error: $err"]
 	}
 	return $token
+}
+
+
+proc ::application::assistant::TournamentDownloadFound {token base res} {
+	if {![dict get $res ok]} {
+		catch { Resolve $token "error: [dict get $res error]" }
+		return
+	}
+	set items [dict get $res results]
+	set fb [expr {[dict exists $res fallback] && [dict get $res fallback]}]
+	if {![llength $items]} {
+		catch { Resolve $token "No Lichess Broadcast tournament found matching \"[dict get $res query]\". Try download_games(source=\"twic\") for recent master events, or pass a direct PGN URL." }
+		return
+	}
+	if {$fb} {
+		# Year didn't match exactly — report closest broadcasts so the model/user can pick!
+		SearchTournamentsDone $token $res
+		return
+	}
+	set top [lindex $items 0]
+	set id [dict get $top id]
+	set name [dict get $top name]
+	if {[catch {
+		::application::download::run $base \
+			[list -source broadcast -broadcast $id] \
+			[namespace code [list TournamentBroadcastDone $token $base $name $id]]
+	} err]} {
+		catch { Resolve $token "error: $err" }
+	}
+}
+
+
+proc ::application::assistant::TournamentBroadcastDone {token base name id result} {
+	if {[dict get $result ok]} {
+		set imported [expr {[dict exists $result imported] ? [dict get $result imported] : [dict get $result files]}]
+		set reply "downloaded and imported \"$name\" (Lichess broadcast $id, $imported game(s)) into [::util::databaseName $base]"
+	} else {
+		set reply "error downloading \"$name\": [dict get $result error]"
+	}
+	catch { Resolve $token $reply }
 }
 
 

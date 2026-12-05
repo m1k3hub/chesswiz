@@ -862,9 +862,12 @@ proc ::application::assistant::OnRouted {gen request result} {
 	if {[expr {[info exists Priv(routeWait)] ? $Priv(routeWait) : 0}] != $gen} { return }
 	CancelRouteTimer
 	set Priv(routeWait) 0
-	# Refusal is a turn-wide dispatch decision, not an action-routing guess.
+	# Hard pre-router refusal only applies in opt-in StrictBounds mode;
+	# in default full-power mode, let the language model help or explain cleanly.
 	lassign [RouteRefusal $result] refusal confidence
-	if {$refusal ne "in_bounds" && $confidence >= [RouteRefusalThreshold]} {
+	if {[info exists ::application::assistant::StrictBounds]
+	 && $::application::assistant::StrictBounds
+	 && $refusal ne "in_bounds" && $confidence >= [RouteRefusalThreshold]} {
 		set Priv(turnRefusal) $refusal
 		RecordRouteActual "refusal($refusal) routed"
 		DeclineTurn 1

@@ -113,6 +113,9 @@ proc ::application::assistant::RunTool {name cargs {approval {}}} {
 	 && [info exists Priv(lastRequest)]
 	 && [string length [string trim $Priv(lastRequest)]]
 	 && ![regexp -nocase {\m(?:twic|week\s+in\s+chess|lichess|chess\.com|https?://|\.pgn|\.zip)\M} $Priv(lastRequest)]
+	 && (![dict exists $cargs source] || [dict get $cargs source] ni {tournament broadcast})
+	 && (![dict exists $cargs query] || [dict get $cargs query] eq "")
+	 && (![dict exists $cargs broadcast] || [dict get $cargs broadcast] eq "")
 	 && (![dict exists $cargs player] || [dict get $cargs player] eq "")
 	 && (![dict exists $cargs url] || [dict get $cargs url] eq "")
 	 && (![dict exists $cargs lichess] || [dict get $cargs lichess] eq "")} {
@@ -724,10 +727,15 @@ proc ::application::assistant::CheckArgs {name cargs} {
 			if {[dict exists $cargs player]} { set player [string trim [dict get $cargs player]] }
 			return [dict create range [EcoRange [Arg $cargs eco]] player $player]
 		}
+		search_tournaments {
+			set query [string trim [Arg $cargs query]]
+			if {$query eq ""} { error "query must not be empty" }
+			return [dict create query $query]
+		}
 		download_games {
 			set source [OptArg $cargs source twic]
-			if {$source ni {twic lichess player url}} {
-				error "source must be 'twic', 'lichess', 'player' or 'url'"
+			if {$source ni {tournament broadcast twic lichess player url}} {
+				error "source must be 'tournament', 'broadcast', 'twic', 'lichess', 'player' or 'url'"
 			}
 			set issues [OptArg $cargs issues 1]
 			if {![string is integer -strict $issues] || $issues < 1 || $issues > 12} {
@@ -735,6 +743,14 @@ proc ::application::assistant::CheckArgs {name cargs} {
 			}
 			set lichess [OptArg $cargs lichess ""]
 			set url [OptArg $cargs url ""]
+			set broadcast [string trim [OptArg $cargs broadcast ""]]
+			set query [string trim [OptArg $cargs query ""]]
+			if {$source eq "tournament" && $query eq ""} {
+				error "source 'tournament' needs the 'query' argument with a tournament name"
+			}
+			if {$source eq "broadcast" && $broadcast eq ""} {
+				error "source 'broadcast' needs the 'broadcast' argument with a tournament/round id or URL"
+			}
 			if {$source eq "lichess" && $lichess eq ""} {
 				error "source 'lichess' needs the 'lichess' argument with links or game ids"
 			}
@@ -757,7 +773,7 @@ proc ::application::assistant::CheckArgs {name cargs} {
 				error "months must be an integer between 1 and 24"
 			}
 			return [dict create source $source issues $issues lichess $lichess url $url \
-				site $site player $player months $months]
+				site $site player $player months $months broadcast $broadcast query $query]
 		}
 		classifier_status {
 			return {}

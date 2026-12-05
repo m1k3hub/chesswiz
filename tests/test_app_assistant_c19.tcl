@@ -5,6 +5,8 @@ namespace eval ::c19 {}
 
 tcltest::test c19-engine-fact-type {engine facts cannot substitute for requested metadata, with coverage on or off} -setup {
  set saved [array get ::application::assistant::Priv]
+ set savedStrict $::application::assistant::StrictBounds
+ set ::application::assistant::StrictBounds 1
  rename ::ai::systemone::chooseManySync ::c19::choose
  proc ::ai::systemone::chooseManySync {args} {
   if {$::c19::coverage eq "off"} {error unavailable}
@@ -29,6 +31,7 @@ tcltest::test c19-engine-fact-type {engine facts cannot substitute for requested
  rename ::c19::choose ::ai::systemone::chooseManySync
  array unset ::application::assistant::Priv
  array set ::application::assistant::Priv $saved
+ set ::application::assistant::StrictBounds $savedStrict
 } -result {18 1}
 
 tcltest::test c19-engine-position {explicit starting and FEN requests require the queried position, not just the right fact type} -setup {

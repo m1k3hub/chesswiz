@@ -727,7 +727,10 @@ tcltest::test route-clarify-negated-unresolved {negated or uncertain clarificati
 	}
 } -result {{{} 1} {{} 1} {{} 1} {{} 1} {{} 1}}
 
-tcltest::test route-jev-refusal-gate {System One refusal choice declines before calling the language model when above threshold, and falls through below threshold} -body {
+tcltest::test route-jev-refusal-gate {System One refusal choice declines before calling the language model when above threshold, and falls through below threshold} -setup {
+	set savedStrict $::application::assistant::StrictBounds
+	set ::application::assistant::StrictBounds 1
+} -body {
 	::scidb::test::route::isolated {
 		set ::application::assistant::RouteMode active
 
@@ -758,11 +761,16 @@ tcltest::test route-jev-refusal-gate {System One refusal choice declines before 
 
 		list $r1 $r2
 	}
+} -cleanup {
+	set ::application::assistant::StrictBounds $savedStrict
 } -result {{0 1} 1}
 
 # The policy choice is independently authoritative, even when route selection
 # is malformed, and the turn latch protects every assistant dispatch path.
-tcltest::test route-refusal-independent-dispatch {all refusal families at threshold run no tools; next in-bounds turn still routes} -body {
+tcltest::test route-refusal-independent-dispatch {all refusal families at threshold run no tools; next in-bounds turn still routes} -setup {
+ set savedStrict $::application::assistant::StrictBounds
+ set ::application::assistant::StrictBounds 1
+} -body {
  ::scidb::test::route::isolated {
   set out {}
   foreach mode {active shadow} {
@@ -791,6 +799,8 @@ tcltest::test route-refusal-independent-dispatch {all refusal families at thresh
   lappend out [expr {![::application::assistant::TurnRefused] && $::scidb::test::route::Switched eq {board}}]
   lsort -unique $out
  }
+} -cleanup {
+ set ::application::assistant::StrictBounds $savedStrict
 } -result 1
 
 tcltest::test route-font-size-deterministic {a whole-window font-size command routes to the real action when the classifier abstains} -body {

@@ -833,7 +833,7 @@ proc ::application::assistant::DoImportLichessStudy {study} {
 	set pf [::application::assistant::preflight::ensureDatabase 1]
 	if {![dict get $pf ok]} { return "error: [dict get $pf error]" }
 	set url "https://lichess.org/api/study/${id}.pgn"
-	return [DoDownloadGames url "" "" "" "" "" $url]
+	return [DoDownloadGames url 1 "" $url]
 }
 
 

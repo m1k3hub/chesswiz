@@ -1711,6 +1711,103 @@ proc ::application::download::size {bytes} {
 }
 
 
+# ----------------------------------------------------------------------
+# Lichess Broadcast tournament search (free public API, zero auth).
+# ----------------------------------------------------------------------
+
+proc ::application::download::UrlEncodeQuery {s} {
+	set out ""
+	foreach b [split [encoding convertto utf-8 $s] ""] {
+		if {[string match {[A-Za-z0-9._~-]} $b]} {
+			append out $b
+		} elseif {$b eq " "} {
+			append out "+"
+		} else {
+			scan $b %c c
+			append out [format "%%%02X" $c]
+		}
+	}
+	return $out
+}
+
+
+proc ::application::download::cleanTournamentQuery {raw} {
+	set q [string trim $raw]
+	regsub -nocase -all {\m(?:download|fetch|get|import|find|search|chessgames(?:\.com)?|games|pgns?|from|please|the)\M} $q " " q
+	regsub -nocase -all {\mchamps?\M} $q "championship" q
+	regsub -all {\s+} [string trim $q] " " q
+	if {$q eq ""} { set q [string trim $raw] }
+	return $q
+}
+
+
+proc ::application::download::parseBroadcastSearch {jsonText {limit 8}} {
+	if {[catch { package require json }]} { return {} }
+	if {[catch { set parsed [::json::json2dict $jsonText] }]} { return {} }
+	if {![dict exists $parsed currentPageResults]} { return {} }
+	set out {}
+	foreach item [dict get $parsed currentPageResults] {
+		if {![dict exists $item tour]} { continue }
+		set tour [dict get $item tour]
+		if {![dict exists $tour id] || ![dict exists $tour name]} { continue }
+		set id [dict get $tour id]
+		set name [dict get $tour name]
+		set url [expr {[dict exists $tour url] ? [dict get $tour url] : "https://lichess.org/broadcast/-/$id"}]
+		set players ""
+		set format ""
+		if {[dict exists $tour info]} {
+			set info [dict get $tour info]
+			if {[dict exists $info players]} { set players [dict get $info players] }
+			if {[dict exists $info format]}  { set format  [dict get $info format] }
+		}
+		lappend out [dict create id $id name $name url $url players $players format $format]
+		if {[llength $out] >= $limit} { break }
+	}
+	return $out
+}
+
+
+proc ::application::download::searchBroadcasts {query doneCmd {getCmd ""}} {
+	set cleaned [cleanTournamentQuery $query]
+	if {$cleaned eq ""} {
+		after 0 [list {*}$doneCmd [dict create ok 0 error "empty tournament search query" query "" results {} fallback 0]]
+		return
+	}
+	set url "https://lichess.org/api/broadcast/search?q=[UrlEncodeQuery $cleaned]"
+	set cb [list ::application::download::OnBroadcastSearchReply $query $cleaned 0 $doneCmd $getCmd]
+	if {$getCmd ne ""} {
+		{*}$getCmd $url $cb
+	} else {
+		Get $url $cb
+	}
+}
+
+
+proc ::application::download::OnBroadcastSearchReply {origQuery usedQuery isFallback doneCmd getCmd reply} {
+	if {![dict exists $reply ok] || ![dict get $reply ok]} {
+		set err [expr {[dict exists $reply error] ? [dict get $reply error] : "broadcast search failed"}]
+		catch { {*}$doneCmd [dict create ok 0 error $err query $usedQuery results {} fallback $isFallback] }
+		return
+	}
+	set results [parseBroadcastSearch [dict get $reply data] 8]
+	# If exact query had a year (e.g. 2026) and returned 0 hits, retry without the year
+	if {![llength $results] && !$isFallback && [regexp {\m(19|20)\d{2}\M} $usedQuery]} {
+		set broader [string trim [regsub -all {\s+} [regsub -all {\m(19|20)\d{2}\M} $usedQuery ""] " "]]
+		if {$broader ne "" && $broader ne $usedQuery} {
+			set url "https://lichess.org/api/broadcast/search?q=[UrlEncodeQuery $broader]"
+			set cb [list ::application::download::OnBroadcastSearchReply $origQuery $broader 1 $doneCmd $getCmd]
+			if {$getCmd ne ""} {
+				{*}$getCmd $url $cb
+			} else {
+				Get $url $cb
+			}
+			return
+		}
+	}
+	catch { {*}$doneCmd [dict create ok 1 query $usedQuery origQuery $origQuery results $results fallback $isFallback] }
+}
+
+
 proc ::application::download::WriteOptions {chan} {
 	::options::writeItem $chan [namespace current]::Options
 }

@@ -97,7 +97,7 @@ tcltest::test assistant-download-games-args {download_games checks its arguments
 		[::application::assistant::runTool download_games {source player}] \
 		[::application::assistant::runTool download_games {source player player hikaru site ICC}] \
 		[::application::assistant::runTool download_games {source player player hikaru months 30}]
-} -result {{error: source must be 'twic', 'lichess', 'player' or 'url'} {error: source 'url' needs the 'url' argument} {error: url must start with http:// or https://} {error: issues must be an integer between 1 and 12} {error: source 'player' needs the 'player' argument with a user name} {error: site must be 'Chess.com' or 'Lichess'} {error: months must be an integer between 1 and 24}}
+} -result {{error: source must be 'tournament', 'broadcast', 'twic', 'lichess', 'player' or 'url'} {error: source 'url' needs the 'url' argument} {error: url must start with http:// or https://} {error: issues must be an integer between 1 and 12} {error: source 'player' needs the 'player' argument with a user name} {error: site must be 'Chess.com' or 'Lichess'} {error: months must be an integer between 1 and 24}}
 
 tcltest::test assistant-classifier-status-tool {the assistant reports the classifier status} -body {
 	set text [::application::assistant::runTool classifier_status {}]
@@ -154,7 +154,7 @@ tcltest::test assistant-tool-loop {a tool call is executed and the answer shown}
 		[dict create role assistant content "Only the Clipbase is open."]]]
 	list [string match "*> which databases are open?*" $text] \
 		[string match "*list_open_databases: *(active)*" $text] \
-		[string match "*Tool results (quoted data):*Clipbase*" $text] \
+		[string match "*Only the Clipbase is open.*" $text] \
 		$::application::assistant::Priv(busy)
 } -result {1 0 1 0}
 
@@ -180,7 +180,7 @@ tcltest::test assistant-deferred-tool {a tool that answers later holds the loop,
 	set roles [lmap m $::application::assistant::Priv(messages) { dict get $m role }]
 	set messages $::application::assistant::Priv(messages)
 	::application::assistant::clear
-	list [regexp {Tool results \(quoted data\):} $text] \
+	list [string match "*Done.*" $text] \
 		$roles [dict get [lindex $messages 3] content] \
 		[string match "*app_state {}: ok -- late state*" [::application::assistant::runTool tool_log {count 3}]]
 } -result {1 {system user assistant tool tool assistant} {late state} 1}
@@ -565,9 +565,9 @@ tcltest::test assistant-player-question-loop {the model resolves an ambiguous pl
 		[::scidb::test::assistant::call player_stats {name carlsen}] \
 		[::scidb::test::assistant::call player_stats {name {Carlsen, Magnus}}] \
 		[dict create role assistant content "Magnus Carlsen scored 83.3% in 3 games."]]]
-	list [string match "*several players match*" $text] \
-		[string match "*total: 2 wins, 1 draws, 0 losses, score 83.3%*" $text] \
-		[string match "*total: 2 wins, 1 draws, 0 losses, score 83.3%*" [dict get [lindex $::application::assistant::Priv(messages) end] content]]
+	list [string match "*several players match*" [dict get [lindex $::application::assistant::Priv(messages) 3] content]] \
+		[string match "*total: 2 wins, 1 draws, 0 losses, score 83.3%*" [dict get [lindex $::application::assistant::Priv(messages) 5] content]] \
+		[string match "*Magnus Carlsen scored 83.3% in 3 games.*" [dict get [lindex $::application::assistant::Priv(messages) end] content]]
 } -cleanup {
 	rename ::ai::systemone::chooseManySync {}
 	rename ::scidb::test::assistant::realCoverage ::ai::systemone::chooseManySync
@@ -630,7 +630,7 @@ tcltest::test assistant-position-moves {position_moves reports the tree of the b
 	after 500 { set ::scidb::test::assistant::settled 1 }
 	vwait ::scidb::test::assistant::settled
 	list [string match "3 games in * reach this position; White to move.\n  e4: 3 games (100%), White scores 50%, draws 33%, last played 2023, best player *" $reply] \
-		[string match "*Tool results (quoted data):*e4: 3 games*" $text] \
+		[string match "*Only 1.e4.*" $text] \
 		[::scidb::tree::get] [expr {[::scidb::pos::fen] eq $fen}] \
 		$::application::assistant::Tree(token) \
 		[lrange $::application::assistant::Errors $errors end]

@@ -29,6 +29,12 @@ proc ::application::assistant::ConfigureProvider {} {
 namespace eval ::application::assistant {
 	variable HistoryBudget	120000
 	variable OldToolReply	2000	;# tool replies of earlier turns are cut to this
+	# Full-power coaching & operator mode by default. Set SCIDB_AI_STRICT_BOUNDS=1
+	# to opt into legacy extractive/bounded-operator refusal guards.
+	variable StrictBounds [expr {
+		[info exists ::env(SCIDB_AI_STRICT_BOUNDS)]
+		&& [string tolower $::env(SCIDB_AI_STRICT_BOUNDS)] in {1 true yes on}
+	}]
 }
 
 
@@ -284,6 +290,9 @@ proc ::application::assistant::PreparePlan {calls} {
 		if {$name eq "download_games" && [info exists Priv(lastRequest)]
 		 && [string length [string trim $Priv(lastRequest)]]
 		 && ![regexp -nocase {\m(?:twic|week\s+in\s+chess|lichess|chess\.com|https?://|\.pgn|\.zip)\M} $Priv(lastRequest)]
+		 && (![dict exists $cargs source] || [dict get $cargs source] ni {tournament broadcast})
+		 && (![dict exists $cargs query] || [dict get $cargs query] eq "")
+		 && (![dict exists $cargs broadcast] || [dict get $cargs broadcast] eq "")
 		 && (![dict exists $cargs player] || [dict get $cargs player] eq "")
 		 && (![dict exists $cargs url] || [dict get $cargs url] eq "")
 		 && (![dict exists $cargs lichess] || [dict get $cargs lichess] eq "")} {
@@ -966,6 +975,7 @@ Compare the user's requested fact TYPE, subject, scope, filters and value with O
 proc ::application::assistant::Finish {result round} {
 	variable Priv
 	variable mc
+	variable StrictBounds
 
 	if {[info exists Priv(replyTimeout)]} {
 		::ai::provider::configure -timeout $Priv(replyTimeout)
@@ -974,9 +984,9 @@ proc ::application::assistant::Finish {result round} {
 	lassign [TurnToolText] ignored request
 	set engineFacts ""
 	if {[EngineFactSupport $request]} {set engineFacts [EngineFactsReply]}
-	set factSupported [RequestedFactSupport]
+	set factSupported [expr {$StrictBounds ? [RequestedFactSupport] : 1}]
 	# A provider failure/refusal cannot erase an already completed fact query.
-	if {$engineFacts ne ""} {
+	if {$engineFacts ne "" && (![dict get $result ok] || $StrictBounds)} {
 		set result [dict create ok 1 message [dict create content $engineFacts]]
 	}
 	if {![dict get $result ok] && [info exists Priv(resultFacts)] && $Priv(resultFacts) ne ""} {
@@ -989,63 +999,58 @@ proc ::application::assistant::Finish {result round} {
 		if {![string length $text]} {
 			if {[info exists Priv(resultFacts)] && $Priv(resultFacts) ne ""} {
 				set text [ResultFactsProse $Priv(resultFacts)]
+			} elseif {$engineFacts ne ""} {
+				set text $engineFacts
 			} elseif {[ExecutedReply] ne ""} {
 				set text [ExecutedReply]
+			} elseif {$StrictBounds} {
+				set text [BoundsDecline [expr {[info exists Priv(lastRequest)] ? $Priv(lastRequest) : ""}]]
 			} else {
-				set text [BoundsDecline [expr {[info exists Priv(lastRequest)] ? $Priv(lastRequest) : ""}]]
+				set text "Done."
 			}
 		}
-		# Plan cancellation is an observed user decision, never model prose.
-		if {$text eq $mc::PlanDeclined
-		 && (![info exists Priv(userDeclinedPlan)] || !$Priv(userDeclinedPlan))} {
-			set text [BoundsDecline $Priv(lastRequest)]
+		if {[info exists Priv(resultFacts)] && $Priv(resultFacts) ne ""} {
+			# Keep deterministic Stockfish turning-point coaching for explain_game_result
+			set text [ResultFactsProse $Priv(resultFacts)]
 		}
-		# No tool ran, so nothing in this turn supports a fact, a move or a
-		# claim of having done something. Replace that with the bounded
-		# decline (the model's own text is not proof of anything).
-		if {(![info exists Priv(turnTools)] || !$Priv(turnTools))
-		 && ![NoToolReplyAllowed $text]} {
-			set text [BoundsDecline [expr {[info exists Priv(lastRequest)] ? $Priv(lastRequest) : ""}]]
-		}
-		# A tool running is not proof either: every number, move and name
-		# in the reply must come from this turn's tool results (or the
-		# user's own words). Anything else is model knowledge and becomes
-		# the bounded decline.
-		if {![regexp -nocase {chesswiz cannot do that} $text]} {
-			lassign [TurnToolText] toolText userText
-			if {[llength [UngroundedFacts $text $toolText $userText]]} {
+		if {$StrictBounds} {
+			# Legacy strict bounded-operator mode (opt-in via SCIDB_AI_STRICT_BOUNDS=1).
+			if {$text eq $mc::PlanDeclined
+			 && (![info exists Priv(userDeclinedPlan)] || !$Priv(userDeclinedPlan))} {
+				set text [BoundsDecline $Priv(lastRequest)]
+			}
+			if {(![info exists Priv(turnTools)] || !$Priv(turnTools))
+			 && ![NoToolReplyAllowed $text]} {
 				set text [BoundsDecline [expr {[info exists Priv(lastRequest)] ? $Priv(lastRequest) : ""}]]
 			}
-		}
-		# A refusal in the model's own words is still an out-of-bounds
-		# answer: the operator has one shape for that (one line, then the
-		# nearest real actions), not a paragraph of explanation.
-		if {[ReplyDeclines $text]} {
-			set text [BoundsDecline [expr {[info exists Priv(lastRequest)] ? $Priv(lastRequest) : ""}]]
-		}
-		# The model's decline prefix is not permission to append invented
-		# capabilities or facts. Build every decline from real registry rows.
-		if {[regexp -nocase {chesswiz cannot do that} $text]} {
-			set text [BoundsDecline [expr {[info exists Priv(lastRequest)] ? $Priv(lastRequest) : ""}]]
-		}
-
-		if {[TurnRefused] || ([info exists Priv(prohibitedAnalysis)] && $Priv(prohibitedAnalysis))} {
-			set text [BoundsDecline $Priv(lastRequest)]
-		}
-		if {[info exists Priv(turnTools)] && $Priv(turnTools)
-		 && ![regexp -nocase {chesswiz cannot do that} $text]} {
-			set text [ExtractiveReply $text]
-		}
-		# An observed state change survives any later decline. Data-only tools
-		# cannot stand in for a missing fact, however accurately quoted.
-		if {[ExecutedReply] ne ""} {
-			set text [ExecutedReply]
-		} elseif {!$factSupported} {
-			set text [BoundsDecline $Priv(lastRequest)]
-		}
-		if {$engineFacts ne ""} {
-			set text $engineFacts
-			if {[ExecutedReply] ne ""} {append text "\n" [ExecutedReply]}
+			if {![regexp -nocase {chesswiz cannot do that} $text]} {
+				lassign [TurnToolText] toolText userText
+				if {[llength [UngroundedFacts $text $toolText $userText]]} {
+					set text [BoundsDecline [expr {[info exists Priv(lastRequest)] ? $Priv(lastRequest) : ""}]]
+				}
+			}
+			if {[ReplyDeclines $text]} {
+				set text [BoundsDecline [expr {[info exists Priv(lastRequest)] ? $Priv(lastRequest) : ""}]]
+			}
+			if {[regexp -nocase {chesswiz cannot do that} $text]} {
+				set text [BoundsDecline [expr {[info exists Priv(lastRequest)] ? $Priv(lastRequest) : ""}]]
+			}
+			if {[TurnRefused] || ([info exists Priv(prohibitedAnalysis)] && $Priv(prohibitedAnalysis))} {
+				set text [BoundsDecline $Priv(lastRequest)]
+			}
+			if {[info exists Priv(turnTools)] && $Priv(turnTools)
+			 && ![regexp -nocase {chesswiz cannot do that} $text]} {
+				set text [ExtractiveReply $text]
+			}
+			if {[ExecutedReply] ne ""} {
+				set text [ExecutedReply]
+			} elseif {!$factSupported} {
+				set text [BoundsDecline $Priv(lastRequest)]
+			}
+			if {$engineFacts ne ""} {
+				set text $engineFacts
+				if {[ExecutedReply] ne ""} {append text "\n" [ExecutedReply]}
+			}
 		}
 		lappend Priv(messages) [dict create role assistant content $text]
 		Append assistant $text
