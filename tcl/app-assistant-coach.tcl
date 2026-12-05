@@ -36,12 +36,15 @@ namespace eval coach {
 		lastWhatIf		{}
 		lastCardUrl		""
 		lastCardFile	""
+		lastTournament	{}
+		lastModels		{}
 		evalCmd			""
 		postCmd			""
+		downloadCmd		""
 	}
 }
 
-# Register the 3 new full-power coaching tools in Actions BEFORE
+# Register the 5 full-power coaching tools in Actions BEFORE
 # app-assistant-jobs.tcl runs the single ::action::register generator loop.
 dict set Actions what_if {
 	0 0 "test what-if move(s) %s on the board"
@@ -62,6 +65,20 @@ dict set Actions publish_coach_card {
 	"Create and publish (or export to HTML) a Coach-Annotated Interactive Game Card combining Stockfish accuracy, eval graph, and badges with your human coaching headline, overall game summary, and key-moment move notes. Use when the user asks to annotate/review a game as a coach and publish a Share Link or HTML Game Card. Pass 'headline', 'summary', optional 'persona' (e.g. 'Witty IM Coach'), and 'notes' (list of {move, side, note} objects for key moments). Automatically runs Stockfish review if not already reviewed, writes the notes into the game's PGN comments when annotate_board is true (default), publishes to chesswizapp.com/c/<id> (mode='link', default) or exports an offline HTML file (mode='html'), and copies the live URL to the clipboard."
 	{{"type":"object","properties":{"headline":{"type":"string","description":"punchy title for the Game Card (max 120 chars)"},"summary":{"type":"string","description":"2-4 sentence Coach's Takeaway summarizing the story of the game (max 600 chars)"},"persona":{"type":"string","description":"coach badge label, e.g. 'Chesswiz AI Coach' or 'Witty IM Coach'"},"notes":{"type":"array","description":"key-moment move comments","items":{"type":"object","properties":{"move":{"type":"integer","description":"1-based full move number"},"side":{"type":"string","enum":["white","black"],"description":"white or black move"},"ply":{"type":"integer","description":"optional 0-based ply index instead of move+side"},"note":{"type":"string","description":"coach commentary for this move (max 400 chars)"}},"required":["note"]}},"annotate_board":{"type":"boolean","description":"also write coach notes into the board game's PGN comments (default true)"},"run_review":{"type":"boolean","description":"run Stockfish review if none is cached so accuracy & eval graph are included (default true)"},"mode":{"type":"string","enum":["link","html"],"description":"'link' publishes to chesswizapp.com/c/<id> (default); 'html' exports a local offline HTML file"},"filename":{"type":"string","description":"optional output file path when mode='html'"}}}}
 	::application::assistant::DoPublishCoachCard
+}
+
+dict set Actions tournament_companion {
+	0 0 "run Live Tournament Companion (%s)"
+	"Live Tournament Companion: inspect an active tournament database (or search & import a named Lichess Broadcast first via 'query' or 'broadcast', asking the user before downloading). Computes tournament scoreboard & decisive rate, leading scorers, top opening trends, biggest rating upsets, sharpest miniatures, and runs a 1-pass CQL6 attacking-fireworks scan (double bishop sacrifices, Greek gifts, smothered/back-rank/Anastasia/Boden mates, underpromotions, opposite-side castling) to rank the wildest games. When open_top is true (default), loads the #1 wildest game right on the board at the exact firework ply so you can narrate the tournament story and walk through the drama."
+	{{"type":"object","properties":{"query":{"type":"string","description":"optional tournament name to search & import from Lichess Broadcasts first, e.g. 'Tata Steel 2026' or 'FIDE World Championship'"},"broadcast":{"type":"string","description":"optional Lichess Broadcast 8-char ID or URL to import first"},"event":{"type":"string","description":"optional Event name filter within the active database"},"focus":{"type":"string","enum":["all","wildest","openings","upsets","miniatures"],"description":"section emphasis, default all"},"open_top":{"type":"boolean","description":"automatically open the #1 wildest spotlight game on the board at its firework ply (default true)"}}}}
+	::application::assistant::DoTournamentCompanion
+}
+
+dict set Actions model_game_finder {
+	0 0 "find style twin and grandmaster model games"
+	"Style Twin & Model Game Finder: profiles a player's pawn structures and endgame types in the active database (identifying their Style Twin archetype, signature strength, and weakest structure) and/or targets a requested 'structure' (e.g. 'isolated_queen_pawn' / 'IQP', 'carlsbad', 'maroczy_bind', 'opposite_castling', 'opposite_bishops', 'rook_endgame', 'pawn_endgame', 'queenless', 'hanging_pawns', 'stonewall', 'hedgehog', 'minority_attack', 'knight_outpost', 'lucena', 'philidor_position'). Finds the top 3 high-Elo master model games matching that structure via CQL6 and, when open_model is true (default), loads the #1 model game on the board right at the exact middlegame/endgame ply where the structure arises so you can teach the strategic plans."
+	{{"type":"object","properties":{"player":{"type":"string","description":"optional player name to profile (defaults to remembered user if set)"},"structure":{"type":"string","description":"target structure/endgame pattern id or natural name (e.g. 'IQP', 'carlsbad', 'rook_endgame', 'opposite_castling', 'maroczy_bind')"},"side":{"type":"string","enum":["any","white","black"],"description":"preferred winning side to study from, default any"},"min_elo":{"type":"integer","description":"preferred minimum average Elo for master models (default 2400; automatically relaxes if database has fewer high-Elo matches)"},"open_model":{"type":"boolean","description":"open the #1 model game on the board at the key structure ply (default true)"}}}}
+	::application::assistant::DoModelGameFinder
 }
 
 } ;# namespace assistant
@@ -1041,6 +1058,748 @@ proc ::application::assistant::coach::OnCardPublished {token accNote noteCount w
 		set err [expr {[dict exists $reply error] && [dict get $reply error] ne "" ? [dict get $reply error] : "unknown error"}]
 		::application::assistant::Resolve $token "error: could not publish Coach Game Card: $err"
 	}
+}
+
+
+# ----------------------------------------------------------------------
+# Feature 3: Live Tournament Companion (Import -> Story -> Wildest Game)
+# ----------------------------------------------------------------------
+
+proc ::application::assistant::CheckArgs_tournament_companion {cargs} {
+	set query     [string trim [OptArg $cargs query ""]]
+	set broadcast [string trim [OptArg $cargs broadcast ""]]
+	set event     [string trim [OptArg $cargs event ""]]
+	set focus     [string tolower [OptArg $cargs focus all]]
+	if {$focus ni {all wildest openings upsets miniatures}} {
+		error "focus must be all, wildest, openings, upsets or miniatures"
+	}
+	set openTop 1
+	if {[dict exists $cargs open_top]} {
+		set openTop [expr {[string is true -strict [dict get $cargs open_top]] ? 1 : 0}]
+	}
+	return [dict create query $query broadcast $broadcast event $event focus $focus open_top $openTop]
+}
+
+
+proc ::application::assistant::CheckArgs_model_game_finder {cargs} {
+	set player    [string trim [OptArg $cargs player ""]]
+	set structure [string trim [OptArg $cargs structure ""]]
+	set side      [string tolower [OptArg $cargs side any]]
+	if {$side ni {any white black}} {
+		error "side must be any, white or black"
+	}
+	set minElo [OptArg $cargs min_elo 2400]
+	if {![string is integer -strict $minElo] || $minElo < 0 || $minElo > 3500} {
+		error "min_elo must be an integer from 0 to 3500"
+	}
+	set openModel 1
+	if {[dict exists $cargs open_model]} {
+		set openModel [expr {[string is true -strict [dict get $cargs open_model]] ? 1 : 0}]
+	}
+	return [dict create player $player structure $structure side $side min_elo $minElo open_model $openModel]
+}
+
+
+# Open game $number (0-based) from $base/$variant and jump directly to 1-based $ply.
+proc ::application::assistant::coach::OpenDbGameAtPly {base variant number {ply 0}} {
+	if {[catch { ::game::new .application -base $base -variant $variant -number $number } err]} {
+		return [dict create ok 0 error $err]
+	}
+	catch { ::scidb::game::go start }
+	set plies {}
+	catch { set plies [::scidb::game::query mainline] }
+	set jumpedPly 0
+	if {$ply > 0 && [llength $plies] > 0} {
+		set target [expr {min($ply, [llength $plies])}]
+		set key [lindex [lindex $plies [expr {$target - 1}]] 0]
+		if {$key ne ""} {
+			catch { ::scidb::game::go key $key }
+			set jumpedPly $target
+		}
+	}
+	catch { ::application::switchTab board }
+	set fen ""
+	catch { set fen [::scidb::pos::fen] }
+	return [dict create ok 1 ply $jumpedPly totalPlies [llength $plies] fen $fen]
+}
+
+
+proc ::application::assistant::coach::ReadGameTags {base variant number} {
+	set d [dict create White "?" Black "?" Result "*" ECO "" Event "" Date "" WhiteElo 0 BlackElo 0 PlyCount 0]
+	if {![catch { ::scidb::db::get tags $number $base $variant } pairs]} {
+		foreach pair $pairs {
+			lassign $pair k v
+			switch -- $k {
+				White - Black - Result - ECO - Event - Date {
+					if {$v ne ""} { dict set d $k $v }
+				}
+				WhiteElo - BlackElo - PlyCount {
+					if {[string is integer -strict $v]} { dict set d $k $v }
+				}
+			}
+		}
+	}
+	return $d
+}
+
+
+proc ::application::assistant::coach::CollectDbGames {base variant {eventFilter ""} {maxGames 500}} {
+	set total [::scidb::db::count games $base $variant]
+	if {$total <= 0} { return {} }
+	set lowEv [string tolower [string trim $eventFilter]]
+	set numbers {}
+	# Scan newest games first so large DBs focus on the most recent event games
+	for {set i [expr {$total - 1}]} {$i >= 0 && [llength $numbers] < $maxGames} {incr i -1} {
+		if {$lowEv ne ""} {
+			set tags [ReadGameTags $base $variant $i]
+			if {[string first $lowEv [string tolower [dict get $tags Event]]] < 0} { continue }
+		}
+		lappend numbers $i
+	}
+	return [lreverse $numbers]
+}
+
+
+proc ::application::assistant::coach::FormatPlyMoveNum {ply} {
+	if {$ply <= 0} { return "start" }
+	set p0 [expr {$ply - 1}]
+	set mv [expr {($p0 / 2) + 1}]
+	return [expr {$p0 % 2 == 0 ? "move ${mv}." : "move ${mv}..."}]
+}
+
+
+proc ::application::assistant::coach::analyzeTournament {base variant {eventFilter ""} {focus all} {openTop 1} {importNote ""}} {
+	variable Priv
+
+	set numbers [CollectDbGames $base $variant $eventFilter 500]
+	if {![llength $numbers]} {
+		if {$eventFilter ne ""} {
+			return "No games found matching event '$eventFilter' in [::util::databaseName $base no]."
+		}
+		return "The active database [::util::databaseName $base no] has no games yet. Pass query='Tata Steel' (or another tournament name) to import from Lichess Broadcasts."
+	}
+
+	set total [llength $numbers]
+	set wWins 0; set draws 0; set bWins 0
+	array set playerPts {}
+	array set playerGms {}
+	array set ecoCount {}
+	array set ecoWhitePts {}
+	set upsets {}
+	set miniatures {}
+	array set gameMeta {}
+
+	foreach num $numbers {
+		set t [ReadGameTags $base $variant $num]
+		set gameMeta($num) $t
+		set w [dict get $t White]
+		set b [dict get $t Black]
+		set res [dict get $t Result]
+		set eco [dict get $t ECO]
+		set wElo [dict get $t WhiteElo]
+		set bElo [dict get $t BlackElo]
+		set plyCnt [dict get $t PlyCount]
+
+		set wp ""; set bp ""
+		switch -- $res {
+			1-0     { incr wWins; set wp 1.0; set bp 0.0 }
+			0-1     { incr bWins; set wp 0.0; set bp 1.0 }
+			1/2-1/2 { incr draws; set wp 0.5; set bp 0.5 }
+		}
+		if {$wp ne ""} {
+			if {$w ne "?"} {
+				if {![info exists playerPts($w)]} { set playerPts($w) 0.0; set playerGms($w) 0 }
+				set playerPts($w) [expr {$playerPts($w) + $wp}]
+				incr playerGms($w)
+			}
+			if {$b ne "?"} {
+				if {![info exists playerPts($b)]} { set playerPts($b) 0.0; set playerGms($b) 0 }
+				set playerPts($b) [expr {$playerPts($b) + $bp}]
+				incr playerGms($b)
+			}
+			if {$eco ne ""} {
+				if {![info exists ecoCount($eco)]} { set ecoCount($eco) 0; set ecoWhitePts($eco) 0.0 }
+				incr ecoCount($eco)
+				set ecoWhitePts($eco) [expr {$ecoWhitePts($eco) + $wp}]
+			}
+		}
+
+		# Upsets: decisive win by lower-rated player (both rated >= 1000)
+		if {$res eq "1-0" && $wElo >= 1000 && $bElo >= 1000 && $bElo - $wElo >= 40} {
+			lappend upsets [list [expr {$bElo - $wElo}] $num "$w ($wElo) beat $b ($bElo)"]
+		} elseif {$res eq "0-1" && $wElo >= 1000 && $bElo >= 1000 && $wElo - $bElo >= 40} {
+			lappend upsets [list [expr {$wElo - $bElo}] $num "$b ($bElo) beat $w ($wElo)"]
+		}
+
+		# Sharp miniatures: decisive game under 60 plies (30 full moves)
+		if {$res in {1-0 0-1} && $plyCnt >= 10 && $plyCnt <= 60} {
+			lappend miniatures [list $plyCnt $num "$w - $b ($res, [expr {($plyCnt + 1) / 2}] moves, $eco)"]
+		}
+	}
+
+	# 1-pass CQL6 attacking-fireworks scan!
+	set fireworkWeights {
+		double_bishop_sacrifice 100
+		smothered_mate           95
+		greek_gift               90
+		underpromotion           85
+		boden_mate               80
+		anastasia_mate           80
+		arabian_mate             80
+		back_rank_mate           75
+		double_check             60
+		opposite_castling        45
+		checkmate                40
+	}
+	set fireworkIds {}
+	set validIds [expr {[llength [info commands ::ai::search::patternIds]] ? [::ai::search::patternIds] : {}}]
+	foreach {pid wt} $fireworkWeights {
+		if {$pid in $validIds} { lappend fireworkIds $pid }
+	}
+
+	array set thrillScore {}
+	array set thrillMotifs {}
+	array set thrillPly {}
+	if {[llength $fireworkIds] && [llength [info commands ::ai::cql::Engine6]] && [::ai::cql::Engine6 $variant]} {
+		if {![catch { ::ai::cql::Matches6 $base $variant $numbers $fireworkIds } found]} {
+			dict for {pid pairs} $found {
+				set wt [dict get $fireworkWeights $pid]
+				foreach {gnum ply} $pairs {
+					if {![info exists thrillScore($gnum)]} {
+						set thrillScore($gnum) 0
+						set thrillMotifs($gnum) {}
+						set thrillPly($gnum) $ply
+					}
+					incr thrillScore($gnum) $wt
+					if {$pid ni $thrillMotifs($gnum)} { lappend thrillMotifs($gnum) $pid }
+					# Prefer the ply of the highest-weight firework
+					if {$wt >= 60} { set thrillPly($gnum) $ply }
+				}
+			}
+		}
+	}
+
+	# Rank games by combined Excitement Score
+	set ranked {}
+	foreach num $numbers {
+		set t $gameMeta($num)
+		set res [dict get $t Result]
+		set plyCnt [dict get $t PlyCount]
+		set wElo [dict get $t WhiteElo]
+		set bElo [dict get $t BlackElo]
+		set score [expr {[info exists thrillScore($num)] ? $thrillScore($num) : 0}]
+		set motifs [expr {[info exists thrillMotifs($num)] ? $thrillMotifs($num) : {}}]
+		set kply   [expr {[info exists thrillPly($num)] ? $thrillPly($num) : 0}]
+		if {$res in {1-0 0-1}} { incr score 20 }
+		if {$res in {1-0 0-1} && $plyCnt >= 10 && $plyCnt <= 56} { incr score 25 }
+		if {$wElo >= 2500 && $bElo >= 2500} { incr score 15 }
+		set avgElo [expr {($wElo > 0 && $bElo > 0) ? ($wElo + $bElo) / 2 : max($wElo, $bElo)}]
+		set label "[dict get $t White] - [dict get $t Black] ([dict get $t Result][expr {[dict get $t ECO] ne "" ? ", [dict get $t ECO]" : ""}])"
+		lappend ranked [list $score $avgElo $num $kply $motifs $label]
+	}
+	set ranked [lsort -integer -decreasing -index 0 [lsort -integer -decreasing -index 1 $ranked]]
+	set topWild [lrange $ranked 0 4]
+
+	# Save for 1-click PostTurnChips
+	set savedGames {}
+	foreach item $topWild {
+		lassign $item sc ae num kply motifs label
+		lappend savedGames [dict create number $num ply $kply motifs $motifs label $label score $sc]
+	}
+	set Priv(lastTournament) [dict create base $base variant $variant games $savedGames cursor 0]
+
+	# Auto-open #1 wildest game on the board at its firework ply!
+	set openedLine ""
+	if {$openTop && [llength $savedGames]} {
+		set g0 [lindex $savedGames 0]
+		set openRes [OpenDbGameAtPly $base $variant [dict get $g0 number] [dict get $g0 ply]]
+		if {[dict get $openRes ok]} {
+			set where [FormatPlyMoveNum [dict get $openRes ply]]
+			set openedLine "Spotlight loaded on board: #[expr {[dict get $g0 number] + 1}] [dict get $g0 label] at $where (FEN: [dict get $openRes fen])."
+		}
+	}
+
+	# Build structured dossier for the Full-Power Assistant
+	set dbTitle [expr {$eventFilter ne "" ? "$eventFilter in [::util::databaseName $base no]" : [::util::databaseName $base no]}]
+	set dec [expr {$wWins + $bWins}]
+	set decPct [format "%.0f%%" [expr {$total > 0 ? 100.0 * $dec / $total : 0.0}]]
+	set out {}
+	if {$importNote ne ""} { lappend out $importNote }
+	lappend out "Live Tournament Companion — $dbTitle ($total games):"
+	lappend out "Scoreboard: White wins $wWins, Draws $draws, Black wins $bWins (decisive rate $decPct)."
+
+	# Top leaders
+	set leaderRows {}
+	foreach p [array names playerPts] {
+		lappend leaderRows [list $playerPts($p) $playerGms($p) $p]
+	}
+	set leaderRows [lrange [lsort -real -decreasing -index 0 $leaderRows] 0 4]
+	if {[llength $leaderRows]} {
+		set lparts {}
+		foreach lr $leaderRows {
+			lassign $lr pts gms pname
+			lappend lparts [format "%s %.1f/%d" $pname $pts $gms]
+		}
+		lappend out "Leaders: [join $lparts { · }]"
+	}
+
+	# Opening trends
+	if {$focus in {all openings} && [array size ecoCount]} {
+		set ecoRows {}
+		foreach ec [array names ecoCount] {
+			set pct [format "%.0f%%" [expr {100.0 * $ecoWhitePts($ec) / $ecoCount($ec)}]]
+			lappend ecoRows [list $ecoCount($ec) $ec $pct]
+		}
+		set ecoRows [lrange [lsort -integer -decreasing -index 0 $ecoRows] 0 4]
+		set eparts {}
+		foreach er $ecoRows {
+			lassign $er cnt ec pct
+			lappend eparts "$ec ($cnt games, White $pct)"
+		}
+		lappend out "Top Openings: [join $eparts { · }]"
+	}
+
+	# Biggest upsets
+	if {$focus in {all upsets} && [llength $upsets]} {
+		set topUps [lrange [lsort -integer -decreasing -index 0 $upsets] 0 2]
+		lappend out "Biggest Upsets:"
+		foreach u $topUps {
+			lassign $u gap num desc
+			lappend out "  - #[expr {$num + 1}] $desc (+$gap Elo upset)"
+		}
+	}
+
+	# Sharpest miniatures
+	if {$focus in {all miniatures} && [llength $miniatures]} {
+		set topMin [lrange [lsort -integer -increasing -index 0 $miniatures] 0 2]
+		lappend out "Sharpest Miniatures:"
+		foreach m $topMin {
+			lassign $m pcnt num desc
+			lappend out "  - #[expr {$num + 1}] $desc"
+		}
+	}
+
+	# Wildest attacking games
+	if {$focus in {all wildest} && [llength $savedGames]} {
+		lappend out "Wildest / Spotlight Games:"
+		set rank 0
+		foreach sg $savedGames {
+			set mlist [dict get $sg motifs]
+			set mStr [expr {[llength $mlist] ? " — motifs: [join [lmap m $mlist {string map {_ " "} $m}] {, }] ([FormatPlyMoveNum [dict get $sg ply]])" : ""}]
+			lappend out "  [incr rank]. #[expr {[dict get $sg number] + 1}] [dict get $sg label]$mStr"
+		}
+	}
+
+	if {$openedLine ne ""} { lappend out $openedLine }
+	lappend out "Coach Tip: Tell the tournament story vividly (dominant openings, standout leaders/upsets, and why the #1 spotlight game on the board is a must-see) and offer to walk through its turning points or open the next wild game."
+	return [join $out "\n"]
+}
+
+
+proc ::application::assistant::coach::ClickTournamentChip {idx} {
+	variable Priv
+	if {![dict size $Priv(lastTournament)]} { return "No recent tournament scan." }
+	set games [dict get $Priv(lastTournament) games]
+	if {$idx < 0 || $idx >= [llength $games]} { return "No more spotlight games in this event." }
+	set g [lindex $games $idx]
+	set base [dict get $Priv(lastTournament) base]
+	set variant [dict get $Priv(lastTournament) variant]
+	set res [OpenDbGameAtPly $base $variant [dict get $g number] [dict get $g ply]]
+	if {[dict get $res ok]} {
+		set msg "Loaded spotlight #[expr {$idx + 1}]: game #[expr {[dict get $g number] + 1}] [dict get $g label] at [FormatPlyMoveNum [dict get $res ply]]."
+		catch { ::application::assistant::Append info $msg }
+		return $msg
+	}
+	return "error: [dict get $res error]"
+}
+
+
+proc ::application::assistant::DoTournamentCompanion {query broadcast event focus open_top} {
+	variable Priv
+	namespace upvar ::application::assistant::coach Priv CPriv
+
+	lassign [ActiveBase] base variant
+
+	# If query or broadcast is specified, confirm download first (same pattern as opponent_brief)
+	if {$query ne "" || $broadcast ne ""} {
+		set what [expr {$query ne "" ? "search Lichess Broadcasts for \"$query\" and import its games into [::util::databaseName $base no]" : "import Lichess Broadcast \"$broadcast\" into [::util::databaseName $base no]"}]
+		set ask [expr {[llength $Priv(reqconfirm)] ? $Priv(reqconfirm) : $Priv(confirm)}]
+		if {![{*}$ask $what]} {
+			return $::application::assistant::mc::Denied
+		}
+		set token [Later]
+		if {$CPriv(downloadCmd) ne ""} {
+			after 0 [list {*}$CPriv(downloadCmd) $query $broadcast $base [list ::application::assistant::coach::OnTournamentDownloaded $token $base $variant $event $focus $open_top]]
+			return $token
+		}
+		if {$query ne ""} {
+			::application::download::searchBroadcasts $query \
+				[list ::application::assistant::coach::OnTournamentSearchDone $token $base $variant $event $focus $open_top]
+		} else {
+			::application::download::run $base [list -source broadcast -broadcast $broadcast] \
+				[list ::application::assistant::coach::OnTournamentDownloaded $token $base $variant $event $focus $open_top $broadcast]
+		}
+		return $token
+	}
+
+	return [::application::assistant::coach::analyzeTournament $base $variant $event $focus $open_top]
+}
+
+
+proc ::application::assistant::coach::OnTournamentSearchDone {token base variant event focus openTop res} {
+	if {![dict get $res ok]} {
+		::application::assistant::Resolve $token "error: [dict get $res error]"
+		return
+	}
+	set items [dict get $res results]
+	set fb [expr {[dict exists $res fallback] && [dict get $res fallback]}]
+	if {![llength $items]} {
+		::application::assistant::Resolve $token "No Lichess Broadcast found matching \"[dict get $res query]\". Try a broader tournament name or inspect the active database."
+		return
+	}
+	if {$fb} {
+		set lines [list "No exact broadcast exists yet for that year; closest Lichess Broadcasts for \"[dict get $res query]\":"]
+		foreach item [lrange $items 0 4] {
+			lappend lines "  - [dict get $item name] (broadcast id: [dict get $item id])"
+		}
+		lappend lines "Pass broadcast='<id>' to import one of these and launch the Live Tournament Companion."
+		::application::assistant::Resolve $token [join $lines "\n"]
+		return
+	}
+	set top [lindex $items 0]
+	set id   [dict get $top id]
+	set name [dict get $top name]
+	::application::download::run $base [list -source broadcast -broadcast $id] \
+		[list ::application::assistant::coach::OnTournamentDownloaded $token $base $variant $event $focus $openTop $name]
+}
+
+
+proc ::application::assistant::coach::OnTournamentDownloaded {token base variant event focus openTop name result} {
+	if {![dict get $result ok]} {
+		::application::assistant::Resolve $token "error downloading tournament \"$name\": [dict get $result error]"
+		return
+	}
+	set imported [expr {[dict exists $result imported] ? [dict get $result imported] : [dict get $result files]}]
+	set note "Imported \"$name\" ($imported game(s)) into [::util::databaseName $base no]."
+	# Filter by event only if explicitly provided; otherwise analyze the refreshed database
+	set ev $event
+	if {$ev eq "" && $name ne ""} {
+		# Only narrow by event if the DB already had other events before this import
+		set matched [CollectDbGames $base $variant $name 500]
+		if {[llength $matched] > 0} { set ev $name }
+	}
+	set report [analyzeTournament $base $variant $ev $focus $openTop $note]
+	::application::assistant::Resolve $token $report
+}
+
+
+# ----------------------------------------------------------------------
+# Feature 4: Style Twin & Model Game Finder
+# ----------------------------------------------------------------------
+
+proc ::application::assistant::coach::resolveStructureId {raw} {
+	set s [string tolower [string trim $raw]]
+	if {$s eq ""} { return "" }
+	set norm [regsub -all {[^a-z0-9]+} $s "_"]
+	set norm [string trim $norm "_"]
+
+	set validIds [expr {[llength [info commands ::ai::search::patternIds]] ? [::ai::search::patternIds] : {}}]
+	if {$norm in $validIds} { return $norm }
+
+	set aliases {
+		iqp isolated_queen_pawn
+		isolated_pawn isolated_queen_pawn
+		isolated_queen_s_pawn isolated_queen_pawn
+		isolani isolated_queen_pawn
+		carlsbad_structure carlsbad
+		maroczy maroczy_bind
+		opposite_side_castling opposite_castling
+		opposite_wing_castling opposite_castling
+		opposite_colored_bishops opposite_bishops
+		opposite_coloured_bishops opposite_bishops
+		rook_ending rook_endgame
+		rook_endings rook_endgame
+		pawn_ending pawn_endgame
+		pawn_endings pawn_endgame
+		queenless_middlegame queenless
+		hanging_pawn hanging_pawns
+		stonewall_structure stonewall
+		hedgehog_structure hedgehog
+		outpost knight_outpost
+		knight_on_outpost knight_outpost
+		passed_pawn protected_passed_pawn
+		seventh_rank rook_seventh
+		rook_on_7th rook_seventh
+		rook_on_seventh rook_seventh
+		philidor philidor_position
+		vancura vancura_position
+		boleslavsky boleslavsky_hole
+		botvinnik botvinnik_formation
+		fianchetto weakened_fianchetto
+		minority minority_attack
+		backward backward_pawn
+		closed closed_center
+	}
+	if {[dict exists $aliases $norm]} {
+		set mapped [dict get $aliases $norm]
+		if {$mapped in $validIds} { return $mapped }
+	}
+	# Substring fallback over valid structure IDs
+	foreach vid $validIds {
+		if {[string first $norm $vid] >= 0 || [string first $vid $norm] >= 0} {
+			return $vid
+		}
+	}
+	return ""
+}
+
+
+proc ::application::assistant::coach::ComputeStyleTwin {profile} {
+	set structs [dict get $profile structures]
+	set total [dict get $profile games]
+	if {$total <= 0} {
+		return [dict create archetype "Balanced All-Rounder" twins "Magnus Carlsen / Viswanathan Anand" reason "too few games in the active database to profile yet" weakest "" signature ""]
+	}
+
+	set weakest ""
+	set weakScore 101
+	set weakGames 0
+	set signature ""
+	set sigGames 0
+	set sigScore -1
+
+	set counts [dict create]
+	dict for {id s} $structs {
+		set n [dict get $s games]
+		set sc [dict get $s scored]
+		set pts [dict get $s points]
+		dict set counts $id $n
+		if {$n >= 1} {
+			set pct [expr {$sc > 0 ? round(100.0 * $pts / $sc) : 50}]
+			if {$n > $sigGames || ($n == $sigGames && $pct > $sigScore)} {
+				set signature $id
+				set sigGames $n
+				set sigScore $pct
+			}
+			if {$sc >= 2 && $pct < $weakScore} {
+				set weakScore $pct
+				set weakest $id
+				set weakGames $sc
+			}
+		}
+	}
+
+	set oppCastle [expr {[dict exists $counts opposite_castling] ? [dict get $counts opposite_castling] : 0}]
+	set iqp       [expr {[dict exists $counts isolated_queen_pawn] ? [dict get $counts isolated_queen_pawn] : 0}]
+	set rookEnd   [expr {[dict exists $counts rook_endgame] ? [dict get $counts rook_endgame] : 0}]
+	set pawnEnd   [expr {[dict exists $counts pawn_endgame] ? [dict get $counts pawn_endgame] : 0}]
+	set queenless [expr {[dict exists $counts queenless] ? [dict get $counts queenless] : 0}]
+	set carlsbad  [expr {[dict exists $counts carlsbad] ? [dict get $counts carlsbad] : 0}]
+	set maroczy   [expr {[dict exists $counts maroczy_bind] ? [dict get $counts maroczy_bind] : 0}]
+
+	if {$oppCastle >= max(2, $rookEnd)} {
+		set arch "Opposite-Wing Attacker"
+		set twins "Mikhail Tal / Shakhriyar Mamedyarov"
+		set reason "frequent opposite-side castling battles ($oppCastle of $total games)"
+	} elseif {$iqp >= 2 && $iqp >= $queenless} {
+		set arch "Dynamic IQP Pressurer"
+		set twins "Garry Kasparov / Boris Spassky"
+		set reason "active piece-play positions around an Isolated Queen's Pawn ($iqp of $total games)"
+	} elseif {[expr {$rookEnd + $pawnEnd}] >= max(3, $oppCastle * 2)} {
+		set arch "Endgame Technician"
+		set twins "Magnus Carlsen / Anatoly Karpov"
+		set reason "heavy conversion work in rook & pawn endgames ([expr {$rookEnd + $pawnEnd}] of $total games)"
+	} elseif {$queenless >= 2} {
+		set arch "Queenless Positional Grinder"
+		set twins "Ulf Andersson / Tigran Petrosian"
+		set reason "frequent technical queenless middlegames ($queenless of $total games)"
+	} elseif {[expr {$carlsbad + $maroczy}] >= 2} {
+		set arch "Classical Structural Strategist"
+		set twins "Vladimir Kramnik / Botvinnik"
+		set reason "structured positional battles (Carlsbad/Maroczy setups in [expr {$carlsbad + $maroczy}] of $total games)"
+	} else {
+		set arch "Universal Practical Player"
+		set twins "Viswanathan Anand / Fabiano Caruana"
+		set reason "varied structures across $total profiled games"
+	}
+
+	return [dict create \
+		archetype $arch twins $twins reason $reason \
+		weakest $weakest weakScore $weakScore weakGames $weakGames \
+		signature $signature sigGames $sigGames sigScore $sigScore]
+}
+
+
+proc ::application::assistant::coach::FindModelGames {base variant patternId {side any} {minElo 2400} {excludePlayer ""}} {
+	set total [::scidb::db::count games $base $variant]
+	if {$total <= 0} { return [dict create models {} thresholdUsed $minElo] }
+
+	# Build progressive Elo fallback thresholds so smaller local DBs still return real model games
+	set thresholds [list $minElo]
+	foreach fb {2200 2000 0} {
+		if {$fb < $minElo} { lappend thresholds $fb }
+	}
+
+	set exclLow [string tolower [string trim $excludePlayer]]
+	set maxScan 2500
+
+	foreach thr $thresholds {
+		set candNums {}
+		array unset meta
+		for {set i [expr {$total - 1}]} {$i >= 0 && [llength $candNums] < $maxScan} {incr i -1} {
+			set t [ReadGameTags $base $variant $i]
+			set res [dict get $t Result]
+			if {$side eq "white" && $res ne "1-0"} { continue }
+			if {$side eq "black" && $res ne "0-1"} { continue }
+			if {$side eq "any" && $res ni {1-0 0-1}} { continue }
+			set wElo [dict get $t WhiteElo]
+			set bElo [dict get $t BlackElo]
+			if {$thr > 0} {
+				set avg [expr {($wElo > 0 && $bElo > 0) ? ($wElo + $bElo) / 2 : max($wElo, $bElo)}]
+				if {$avg < $thr} { continue }
+			}
+			if {$exclLow ne ""} {
+				if {[string first $exclLow [string tolower [dict get $t White]]] >= 0
+				 || [string first $exclLow [string tolower [dict get $t Black]]] >= 0} {
+					continue
+				}
+			}
+			set meta($i) $t
+			lappend candNums $i
+		}
+		if {![llength $candNums]} { continue }
+
+		# Run 1-pass CQL6 pattern search for $patternId over the candidate pool
+		set pairs {}
+		if {[llength [info commands ::ai::cql::Engine6]] && [::ai::cql::Engine6 $variant]} {
+			if {![catch { ::ai::cql::Matches6 $base $variant $candNums [list $patternId] } found]} {
+				if {[dict exists $found $patternId]} {
+					set pairs [dict get $found $patternId]
+				}
+			}
+		}
+		if {![llength $pairs]} { continue }
+
+		# Score model games: prefer high average Elo + clean instructive length (24-75 moves)
+		set scored {}
+		foreach {gnum ply} $pairs {
+			if {![info exists meta($gnum)]} continue
+			set t $meta($gnum)
+			set wElo [dict get $t WhiteElo]
+			set bElo [dict get $t BlackElo]
+			set avgElo [expr {($wElo > 0 && $bElo > 0) ? ($wElo + $bElo) / 2 : max($wElo, $bElo)}]
+			set plyCnt [dict get $t PlyCount]
+			set lenBonus [expr {($plyCnt >= 44 && $plyCnt <= 140) ? 120 : ($plyCnt >= 24 ? 60 : 0)}]
+			set rankScore [expr {$avgElo + $lenBonus}]
+			set eloStr [expr {($wElo > 0 && $bElo > 0) ? " ($wElo vs $bElo)" : ""}]
+			set label "[dict get $t White] - [dict get $t Black]$eloStr, [dict get $t Result] ([dict get $t Event] [string range [dict get $t Date] 0 3], [dict get $t ECO])"
+			lappend scored [list $rankScore $gnum $ply $label $avgElo]
+		}
+		if {[llength $scored]} {
+			set top [lrange [lsort -integer -decreasing -index 0 $scored] 0 2]
+			set models {}
+			foreach s $top {
+				lassign $s rsc gnum ply label avgElo
+				lappend models [dict create number $gnum ply $ply label $label avgElo $avgElo]
+			}
+			return [dict create models $models thresholdUsed $thr]
+		}
+	}
+
+	return [dict create models {} thresholdUsed 0]
+}
+
+
+proc ::application::assistant::coach::ClickNextModelChip {} {
+	variable Priv
+	if {![dict size $Priv(lastModels)]} { return "No recent model game search." }
+	set models [dict get $Priv(lastModels) models]
+	if {[llength $models] < 2} { return "Only one model game was found in this database." }
+	set cur [dict get $Priv(lastModels) cursor]
+	set nxt [expr {($cur + 1) % [llength $models]}]
+	dict set Priv(lastModels) cursor $nxt
+	set m [lindex $models $nxt]
+	set res [OpenDbGameAtPly [dict get $Priv(lastModels) base] [dict get $Priv(lastModels) variant] [dict get $m number] [dict get $m ply]]
+	if {[dict get $res ok]} {
+		set msg "Loaded Model Game #[expr {$nxt + 1}]: game #[expr {[dict get $m number] + 1}] [dict get $m label] at [FormatPlyMoveNum [dict get $res ply]]."
+		catch { ::application::assistant::Append info $msg }
+		return $msg
+	}
+	return "error: [dict get $res error]"
+}
+
+
+proc ::application::assistant::DoModelGameFinder {player structure side min_elo open_model} {
+	namespace upvar ::application::assistant::coach Priv CPriv
+	lassign [ActiveBase] base variant
+
+	# Default to remembered user if no player or structure was given
+	if {$player eq ""} {
+		catch { set player [string trim $::application::ai::Settings(me)] }
+	}
+
+	set targetId ""
+	if {$structure ne ""} {
+		set targetId [::application::assistant::coach::resolveStructureId $structure]
+		if {$targetId eq ""} {
+			return "error: unknown structure '$structure'. Try e.g. isolated_queen_pawn (IQP), carlsbad, maroczy_bind, opposite_castling, opposite_bishops, rook_endgame, pawn_endgame, queenless, hanging_pawns, stonewall, hedgehog, or knight_outpost."
+		}
+	}
+
+	set out {}
+	set twinInfo {}
+	set profileSummary ""
+	if {$player ne ""} {
+		if {![catch { ::ai::cql::profile $base $variant $player -games 200 } profile]
+		 && [dict get $profile games] > 0} {
+			set twinInfo [::application::assistant::coach::ComputeStyleTwin $profile]
+			set pName [dict get $profile player]
+			lappend out "Style Twin Profile for $pName ([dict get $profile games] games in [::util::databaseName $base no]):"
+			lappend out "  Archetype: [dict get $twinInfo archetype] — Style Twins: [dict get $twinInfo twins] ([dict get $twinInfo reason])."
+			if {[dict get $twinInfo signature] ne ""} {
+				lappend out "  Signature structure: [string map {_ { }} [dict get $twinInfo signature]] ([dict get $twinInfo sigGames] games, [dict get $twinInfo sigScore]% score)."
+			}
+			if {[dict get $twinInfo weakest] ne ""} {
+				lappend out "  Weakest structure: [string map {_ { }} [dict get $twinInfo weakest]] ([dict get $twinInfo weakGames] scored games, [dict get $twinInfo weakScore]% score)."
+			}
+			if {$targetId eq ""} {
+				set targetId [expr {[dict get $twinInfo weakest] ne "" ? [dict get $twinInfo weakest] : [dict get $twinInfo signature]}]
+			}
+		}
+	}
+
+	if {$targetId eq ""} {
+		set targetId isolated_queen_pawn
+	}
+	set prettyTarget [string map {_ " "} $targetId]
+
+	set found [::application::assistant::coach::FindModelGames $base $variant $targetId $side $min_elo $player]
+	set models [dict get $found models]
+	set thr    [dict get $found thresholdUsed]
+
+	if {![llength $models]} {
+		lappend out "No decisive model games matching '$prettyTarget' were found in [::util::databaseName $base no]. Try opening a larger master database (or download recent TWIC / tournament games)."
+		return [join $out "\n"]
+	}
+
+	set CPriv(lastModels) [dict create base $base variant $variant structure $targetId models $models cursor 0]
+
+	set thrNote [expr {$thr > 0 ? " (avg Elo >= $thr)" : " (relaxed Elo threshold for this database)"}]
+	lappend out "Model Games for '$prettyTarget'$thrNote:"
+	set rank 0
+	foreach m $models {
+		lappend out "  [incr rank]. #[expr {[dict get $m number] + 1}] [dict get $m label] — structure emerges at [::application::assistant::coach::FormatPlyMoveNum [dict get $m ply]]"
+	}
+
+	if {$open_model} {
+		set m0 [lindex $models 0]
+		set openRes [::application::assistant::coach::OpenDbGameAtPly $base $variant [dict get $m0 number] [dict get $m0 ply]]
+		if {[dict get $openRes ok]} {
+			lappend out "Loaded Model Game #1 on the board at [::application::assistant::coach::FormatPlyMoveNum [dict get $openRes ply]] (FEN: [dict get $openRes fen])."
+		}
+	}
+	lappend out "Coach Tip: Teach the key middlegame/endgame plans for '$prettyTarget' directly from the tabiya now on the board, contrast it with the player's profile if shown, and invite them to ask 'what if' questions or click 'Next Model Game'."
+	return [join $out "\n"]
 }
 
 # vi:set ts=3 sw=3:

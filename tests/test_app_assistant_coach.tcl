@@ -45,13 +45,15 @@ proc ::_coachStubEval {fen depth multipv} {
 # 1. Registry & Schema checks
 # ----------------------------------------------------------------------
 
-tcltest::test coach-tools-registered {what_if, coach_drill, and publish_coach_card are registered in ::action::Registry} -body {
+tcltest::test coach-tools-registered {all 5 full-power coach tools are registered in ::action::Registry} -body {
 	list \
 		[dict exists $::action::Registry what_if] \
 		[dict exists $::action::Registry coach_drill] \
 		[dict exists $::action::Registry publish_coach_card] \
-		[dict get [::action::get publish_coach_card] confirm]
-} -result {1 1 1 1}
+		[dict get [::action::get publish_coach_card] confirm] \
+		[dict exists $::action::Registry tournament_companion] \
+		[dict exists $::action::Registry model_game_finder]
+} -result {1 1 1 1 1 1}
 
 
 # ----------------------------------------------------------------------
@@ -229,6 +231,129 @@ tcltest::test coach-publish-card-html-and-v2-payload {publish_coach_card writes 
 	file delete -force $tmpHtml
 	set ::application::assistant::coach::Priv(evalCmd) $savedEval
 	set ::application::assistant::coach::Priv(postCmd) $savedPost
+} -result {1 1 1 1 1 1 1}
+
+
+# ----------------------------------------------------------------------
+# 5. Live Tournament Companion (Scoreboard, Upsets, CQL6 Fireworks & Board Jump)
+# ----------------------------------------------------------------------
+
+proc ::_coachMakeTestPgn {path} {
+	# 4 real legal games:
+	#   #1: Opposite-side castling + checkmate firework + rating upset (Underdog 2480 beats TopSeed 2720, ECO B76)
+	#   #2: Quick checkmate miniature (Scholar-like mate, ECO C20)
+	#   #3: Classic Isolated Queen's Pawn (IQP) master win (Kasparov 2810 vs Opponent 2690, ECO D34)
+	#   #4: Club player IQP loss (ClubHero 1750 vs Rival 1800, ECO D34) + second IQP loss for Style Twin profile
+	set pgn {
+[Event "Tata Steel Test 2026"]
+[Site "Wijk aan Zee"]
+[Date "2026.01.20"]
+[White "Underdog, U"]
+[Black "TopSeed, T"]
+[WhiteElo "2480"]
+[BlackElo "2720"]
+[ECO "B76"]
+[Result "1-0"]
+
+1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 g6 6. Be3 Bg7 7. f3 O-O 8. Qd2 Nc6 9. O-O-O d5 10. exd5 Nxd5 11. Nxc6 bxc6 12. Bd4 e5 13. Bc5 Be6 14. Ne4 Re8 15. h4 Qc7 16. h5 f5 17. hxg6 fxe4 18. gxh7+ Kh8 19. fxe4 Nf4 20. g3 Ng6 21. Qg5 Qf7 22. Rd6 Bf6 23. Qh6 Qg7 24. Qh5 Bf7 25. Qf5 Be7 26. Rxc6 Rf8 27. Bxe7 Nxe7 28. Qd7 Nxc6 29. Qxc6 Qg5+ 30. Kb1 Rac8 31. Qa4 Qxg3 32. Bd3 Qf3 33. Rf1 Qh3 34. Qb5 Qe6 35. b3 Kxh7 36. Bc4 Qg6 37. Rh1+ Kg7 38. Qxe5+ Qf6 39. Rg1+ Bg6 40. Qh5 Rh8 41. Qg4 Rcd8 42. e5 Qc6 43. Bd3 Rh6 44. Qg5 Re8 45. Bxg6 Rxg6 46. Qxg6+ Qxg6 47. Rxg6+ Kxg6 48. Kb2 Rxe5 49. c4 Kf6 50. Kc3 Ke6 51. Kd4 Kd6 52. b4 Re2 53. a4 Ra2 54. a5 Ra4 55. Kc3 Kc6 56. Kb3 Ra1 57. Kb2 Re1 58. Kc3 Re3+ 59. Kd4 Rb3 60. b5+ Kc7 61. Kc5 Ra3 62. a6 Ra4 63. Kd5 Kb6 64. c5+ Kxb5 65. c6 Rxa6 66. c7 Rc6 67. c8=Q Rxc8 1-0
+
+[Event "Tata Steel Test 2026"]
+[Site "Wijk aan Zee"]
+[Date "2026.01.21"]
+[White "Sharp, S"]
+[Black "Careless, C"]
+[WhiteElo "2650"]
+[BlackElo "2640"]
+[ECO "C20"]
+[Result "1-0"]
+
+1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0
+
+[Event "SuperGM Classic"]
+[Site "Linares"]
+[Date "2025.05.10"]
+[White "Kasparov, Garry"]
+[Black "Karpov, Anatoly"]
+[WhiteElo "2810"]
+[BlackElo "2740"]
+[ECO "D34"]
+[Result "1-0"]
+
+1. d4 d5 2. c4 e6 3. Nc3 c5 4. cxd5 exd5 5. Nf3 Nc6 6. g3 Nf6 7. Bg2 Be7 8. O-O O-O 9. Bg5 cxd4 10. Nxd4 h6 11. Be3 Re8 12. Rc1 Bf8 13. Nxc6 bxc6 14. Bd4 Rb8 15. Na4 Ba6 16. Re1 Bb5 17. Nc5 Bxc5 18. Rxc5 Ne4 19. Rc2 Qa5 20. b3 Rbd8 21. Qa1 f6 22. Rec1 Rd7 23. e3 Rde7 24. Qb2 Qd8 25. a4 Ba6 26. Rxc6 Bb7 27. R6c2 Qd7 28. Qa3 Qf5 29. b4 Ng5 30. Rc7 Nf3+ 31. Bxf3 Qxf3 32. Rxe7 Rxe7 33. b5 Re4 34. Qd6 Kh7 35. Rc7 Rg4 36. Qe7 Qd1+ 37. Kg2 1-0
+
+[Event "Club League"]
+[Site "Online"]
+[Date "2026.02.01"]
+[White "ClubHero, M"]
+[Black "Rival, A"]
+[WhiteElo "1750"]
+[BlackElo "1800"]
+[ECO "D34"]
+[Result "0-1"]
+
+1. d4 d5 2. c4 e6 3. Nc3 c5 4. cxd5 exd5 5. Nf3 Nc6 6. g3 Nf6 7. Bg2 Be7 8. O-O O-O 9. dxc5 Bxc5 10. Bg5 d4 11. Ne4 Be7 12. Nxf6+ Bxf6 13. Bxf6 Qxf6 14. Qd2 Re8 15. Rfd1 Bg4 0-1
+
+[Event "Club League"]
+[Site "Online"]
+[Date "2026.02.02"]
+[White "ClubHero, M"]
+[Black "Rival, B"]
+[WhiteElo "1755"]
+[BlackElo "1810"]
+[ECO "D34"]
+[Result "0-1"]
+
+1. d4 d5 2. c4 e6 3. Nc3 c5 4. cxd5 exd5 5. Nf3 Nc6 6. g3 Nf6 7. Bg2 Be7 8. O-O O-O 9. dxc5 Bxc5 10. Na4 Be7 11. Be3 Re8 12. Rc1 Bg4 13. Nc5 Bxc5 14. Bxc5 Ne4 15. Be3 Qd7 0-1
+}
+	set fh [open $path w]
+	fconfigure $fh -encoding utf-8
+	puts $fh [string trim $pgn]
+	close $fh
+}
+
+tcltest::test coach-tournament-companion-live-scan {tournament_companion computes scoreboard, upsets, CQL6 fireworks, opens wildest game at firework ply, and supports #2 chip} -setup {
+	set ::_coachDbPgn [file join [tcltest::temporaryDirectory] "coach-tourney-test.pgn"]
+	::_coachMakeTestPgn $::_coachDbPgn
+	::application::assistant::DoOpenDatabase $::_coachDbPgn
+	update
+} -body {
+	set reply [::application::assistant::runTool tournament_companion [dict create event "Tata Steel Test 2026" open_top 1]]
+	set hasBoard  [string match "*Scoreboard: White wins 2*" $reply]
+	set hasUpset  [string match "*Underdog, U (2480) beat TopSeed, T (2720)*" $reply]
+	set hasWild   [expr {[string match "*opposite castling*" $reply] || [string match "*checkmate*" $reply]}]
+	set hasLoaded [string match "*Spotlight loaded on board:*" $reply]
+	set chip2     [::application::assistant::coach::ClickTournamentChip 1]
+	set chip2Ok   [string match "*Loaded spotlight #2:*" $chip2]
+
+	list $hasBoard $hasUpset $hasWild $hasLoaded $chip2Ok
+} -result {1 1 1 1 1}
+
+
+# ----------------------------------------------------------------------
+# 6. Style Twin & Model Game Finder
+# ----------------------------------------------------------------------
+
+tcltest::test coach-style-twin-and-model-game-finder {model_game_finder resolves aliases, profiles Style Twin & weakest IQP, finds master model game via CQL6, and loads it at the key ply} -body {
+	set aliasOk [expr {[::application::assistant::coach::resolveStructureId "IQP"] eq "isolated_queen_pawn"
+		&& [::application::assistant::coach::resolveStructureId "Rook Endings"] eq "rook_endgame"}]
+
+	# Profile ClubHero (who lost 2 IQP games) and automatically pick IQP model game by Kasparov (2810)!
+	set reply [::application::assistant::runTool model_game_finder [dict create player "ClubHero" side white min_elo 2400 open_model 1]]
+	set hasTwin   [string match "*Style Twin Profile for ClubHero, M*" $reply]
+	set hasArch   [string match "*Dynamic IQP Pressurer*" $reply]
+	set hasWeak   [string match "*Weakest structure: isolated queen pawn*" $reply]
+	set hasModel  [string match "*Kasparov, Garry - Karpov, Anatoly*" $reply]
+	set hasLoaded [string match "*Loaded Model Game #1 on the board at move*" $reply]
+
+	# Explicit structure alias lookup without player
+	set reply2 [::application::assistant::runTool model_game_finder [dict create structure "opposite wing castling" open_model 0]]
+	set hasOpp [string match "*Underdog, U - TopSeed, T*" $reply2]
+
+	list $aliasOk $hasTwin $hasArch $hasWeak $hasModel $hasLoaded $hasOpp
+} -cleanup {
+	catch { ::scidb::game::close [::scidb::game::current] }
+	catch { ::scidb::db::close $::_coachDbPgn }
+	file delete -force $::_coachDbPgn
 } -result {1 1 1 1 1 1 1}
 
 tcltest::cleanupTests

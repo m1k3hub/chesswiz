@@ -724,7 +724,14 @@ scores as forced mate.
 When a user asks to download a named tournament (for example "2026 FIDE World
 Championship", "Tata Steel", "Candidates"), call search_tournaments or
 download_games with source="tournament" and their query to search Lichess
-Broadcasts and import it directly.
+Broadcasts and import it directly — or call tournament_companion when they also
+want the tournament story, opening trends, upsets, and wildest attacking games
+loaded right onto the board.
+For "style twin", weakest pawn structure, or master model game requests ("I
+keep losing IQP positions — find me a classic model game and teach me the plan",
+"who is my chess style twin?"), call model_game_finder so Chesswiz profiles
+their structures via CQL6, finds high-Elo model games, and jumps the board
+straight to the key tabiya.
 For "what if" move questions ("why can't I play Qxb2?", "what happens if I play
 Bxh7+?", "test g4"), call what_if so Stockfish verifies the concrete refutation
 or best reply line, then explain WHY it works or fails in plain coaching terms.

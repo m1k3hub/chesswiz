@@ -484,6 +484,24 @@ proc ::application::assistant::PostTurnChips {} {
 				lappend chips [list "Copy Share Link" [list apply {{url} {catch {clipboard clear; clipboard append -- $url}; ::application::assistant::Append info "Copied $url to clipboard."}} $u]]
 			}
 		}
+		tournament_companion {
+			if {[info exists ::application::assistant::coach::Priv(lastTournament)]
+			 && [dict size $::application::assistant::coach::Priv(lastTournament)]
+			 && [llength [dict get $::application::assistant::coach::Priv(lastTournament) games]] >= 2} {
+				lappend chips [list "Open #2 Wildest Game" [list ::application::assistant::coach::ClickTournamentChip 1]]
+			}
+			lappend chips [list "Explain Turning Points" [list ::application::assistant::QuickAsk "Where did this game turn? Walk me through the key moments."]]
+			lappend chips [list "Publish Coach Card" [list ::application::assistant::QuickAsk "Review this game like a witty IM coach, comment on the 3 key moments, and publish a Share Link."]]
+		}
+		model_game_finder {
+			if {[info exists ::application::assistant::coach::Priv(lastModels)]
+			 && [dict size $::application::assistant::coach::Priv(lastModels)]
+			 && [llength [dict get $::application::assistant::coach::Priv(lastModels) models]] >= 2} {
+				lappend chips [list "Next Model Game" [list ::application::assistant::coach::ClickNextModelChip]]
+			}
+			lappend chips [list "Check Position Moves" [list ::application::assistant::RunFollowup "moves played from this position" position_moves {}]]
+			lappend chips [list "Coach Me on This Game" [list ::application::assistant::coach::startFromReview]]
+		}
 		open_game {
 			lappend chips [list "Where did it go wrong?" [list ::application::assistant::QuickAsk "Where did it go wrong in this game?"]]
 			lappend chips [list "Explain position" [list ::application::assistant::QuickAsk "Explain this position"]]
