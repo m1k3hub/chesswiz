@@ -38,13 +38,20 @@ namespace eval coach {
 		lastCardFile	""
 		lastTournament	{}
 		lastModels		{}
+		lastRepertoire	{}
+		lastTrap		{}
+		sparringActive	0
+		sparringState	{}
+		sparringHintSq	-1
+		sparringHintTimer {}
 		evalCmd			""
 		postCmd			""
 		downloadCmd		""
+		tablebaseCmd	""
 	}
 }
 
-# Register the 5 full-power coaching tools in Actions BEFORE
+# Register the 7 full-power coaching tools in Actions BEFORE
 # app-assistant-jobs.tcl runs the single ::action::register generator loop.
 dict set Actions what_if {
 	0 0 "test what-if move(s) %s on the board"
@@ -79,6 +86,20 @@ dict set Actions model_game_finder {
 	"Style Twin & Model Game Finder: profiles a player's pawn structures and endgame types in the active database (identifying their Style Twin archetype, signature strength, and weakest structure) and/or targets a requested 'structure' (e.g. 'isolated_queen_pawn' / 'IQP', 'carlsbad', 'maroczy_bind', 'opposite_castling', 'opposite_bishops', 'rook_endgame', 'pawn_endgame', 'queenless', 'hanging_pawns', 'stonewall', 'hedgehog', 'minority_attack', 'knight_outpost', 'lucena', 'philidor_position'). Finds the top 3 high-Elo master model games matching that structure via CQL6 and, when open_model is true (default), loads the #1 model game on the board right at the exact middlegame/endgame ply where the structure arises so you can teach the strategic plans."
 	{{"type":"object","properties":{"player":{"type":"string","description":"optional player name to profile (defaults to remembered user if set)"},"structure":{"type":"string","description":"target structure/endgame pattern id or natural name (e.g. 'IQP', 'carlsbad', 'rook_endgame', 'opposite_castling', 'maroczy_bind')"},"side":{"type":"string","enum":["any","white","black"],"description":"preferred winning side to study from, default any"},"min_elo":{"type":"integer","description":"preferred minimum average Elo for master models (default 2400; automatically relaxes if database has fewer high-Elo matches)"},"open_model":{"type":"boolean","description":"open the #1 model game on the board at the key structure ply (default true)"}}}}
 	::application::assistant::DoModelGameFinder
+}
+
+dict set Actions repertoire_builder {
+	0 0 "build or diagnose opening repertoire (%s)"
+	"Natural-Language Opening Repertoire Builder & Trap Doctor. action='stage': validates a proposed opening line ('moves' in SAN, e.g. '1.e4 c5 2.Nf3 d6 3.Bb5+ Bd7 4.Bxd7+ Qxd7 5.O-O'), sets up the tabiya on the board (adding optional 'title' and 'note' comment), checks Stockfish evaluation and database win rates, and prepares it for 1-click saving. action='save_line': saves the staged/current line (or supplied 'moves') directly into an open writable repertoire database ('repertoire'), or creates a new OpeningsWhite/OpeningsBlack .sci repertoire database after user confirmation. action='trap_doctor': scans a player's games in the active database for recurring short opening losses (<= max_moves, default 20), groups them by ECO and exact opening move signature to pinpoint the traps catching them, and loads the #1 trap game on the board so you can prescribe the antidote."
+	{{"type":"object","properties":{"action":{"type":"string","enum":["stage","save_line","trap_doctor"],"description":"repertoire builder action"},"moves":{"type":"string","description":"for stage/save_line: SAN opening moves from move 1"},"color":{"type":"string","enum":["white","black"],"description":"repertoire side (white or black), default white"},"title":{"type":"string","description":"optional line title / Event tag, e.g. 'Moscow Anti-Sicilian'"},"note":{"type":"string","description":"optional coaching explanation written onto the tabiya move"},"repertoire":{"type":"string","description":"optional repertoire database name (created if none open when saving)"},"player":{"type":"string","description":"for trap_doctor: player name (defaults to remembered user)"},"max_moves":{"type":"integer","description":"for trap_doctor: max full moves for a quick opening loss (8-35, default 20)"},"open_trap":{"type":"boolean","description":"for trap_doctor: open the worst trap game on the board (default true)"}},"required":["action"]}}
+	::application::assistant::DoRepertoireBuilder
+}
+
+dict set Actions endgame_sparring {
+	0 0 "run interactive endgame sparring (%s)"
+	"Endgame Sparring Partner (7-Man Syzygy Tablebase + Stockfish + Coach). Lets the user practice converting winning endgames or holding drawn endgames directly on the chessboard against optimal resistance, pausing immediately to coach if they throw away the win or draw. action='start': sets up a classic curated position ('lucena', 'philidor', 'vancura', 'opposition', 'queen_vs_pawn', 'rook_vs_bishop', 'knight_bishop_mate'), the 'current' board position, a real endgame pulled 'from_db' (user's own lost endgames via CQL6), or a custom 'fen'. action='move': checks & plays the user's SAN 'move' (users can also drag moves directly on the chessboard!), then plays the opponent's optimal resistance reply. action='hint': highlights the right piece's square without spoiling the move. action='reveal': draws green arrow for the optimal move. action='reset' restarts the starting tabiya; action='status' or 'stop' reports or ends sparring."
+	{{"type":"object","properties":{"action":{"type":"string","enum":["start","move","hint","reveal","reset","status","stop"],"description":"sparring command"},"position":{"type":"string","enum":["lucena","philidor","vancura","opposition","queen_vs_pawn","rook_vs_bishop","knight_bishop_mate","current","from_db"],"description":"for start: classic endgame preset, current board, or from_db"},"fen":{"type":"string","description":"for start: optional custom FEN (overrides position preset)"},"player":{"type":"string","description":"for from_db: player name whose lost endgame to pull"},"move":{"type":"string","description":"for move: user's candidate SAN move"}},"required":["action"]}}
+	::application::assistant::DoEndgameSparring
 }
 
 } ;# namespace assistant
@@ -1800,6 +1821,868 @@ proc ::application::assistant::DoModelGameFinder {player structure side min_elo 
 	}
 	lappend out "Coach Tip: Teach the key middlegame/endgame plans for '$prettyTarget' directly from the tabiya now on the board, contrast it with the player's profile if shown, and invite them to ask 'what if' questions or click 'Next Model Game'."
 	return [join $out "\n"]
+}
+
+
+# ----------------------------------------------------------------------
+# Feature 5: Natural-Language Opening Repertoire Builder & Trap Doctor
+# ----------------------------------------------------------------------
+
+proc ::application::assistant::CheckArgs_repertoire_builder {cargs} {
+	set action [string tolower [string trim [Arg $cargs action]]]
+	if {$action ni {stage save_line trap_doctor}} {
+		error "action must be stage, save_line or trap_doctor"
+	}
+	set moves      [string trim [OptArg $cargs moves ""]]
+	set color      [string tolower [OptArg $cargs color white]]
+	if {$color ni {white black}} { error "color must be 'white' or 'black'" }
+	set title      [string trim [OptArg $cargs title ""]]
+	set note       [string trim [OptArg $cargs note ""]]
+	set repertoire [string trim [OptArg $cargs repertoire ""]]
+	set player     [string trim [OptArg $cargs player ""]]
+	set maxMoves   [OptArg $cargs max_moves 20]
+	if {![string is integer -strict $maxMoves] || $maxMoves < 8 || $maxMoves > 35} {
+		error "max_moves must be an integer from 8 to 35"
+	}
+	set openTrap 1
+	if {[dict exists $cargs open_trap]} {
+		set openTrap [expr {[string is true -strict [dict get $cargs open_trap]] ? 1 : 0}]
+	}
+	if {$action eq "stage" && $moves eq ""} {
+		error "action 'stage' requires 'moves' in SAN"
+	}
+	return [dict create \
+		action $action moves $moves color $color title $title note $note \
+		repertoire $repertoire player $player max_moves $maxMoves open_trap $openTrap]
+}
+
+
+proc ::application::assistant::CheckArgs_endgame_sparring {cargs} {
+	set action [string tolower [string trim [Arg $cargs action]]]
+	if {$action ni {start move hint reveal reset status stop}} {
+		error "action must be start, move, hint, reveal, reset, status or stop"
+	}
+	set position [string tolower [OptArg $cargs position lucena]]
+	if {$position ni {lucena philidor vancura opposition queen_vs_pawn rook_vs_bishop knight_bishop_mate current from_db}} {
+		error "position must be lucena, philidor, vancura, opposition, queen_vs_pawn, rook_vs_bishop, knight_bishop_mate, current or from_db"
+	}
+	set fen    [string trim [OptArg $cargs fen ""]]
+	set player [string trim [OptArg $cargs player ""]]
+	set move   [string trim [OptArg $cargs move ""]]
+	if {$action eq "move" && $move eq ""} {
+		error "action 'move' requires a 'move' argument in SAN"
+	}
+	return [dict create action $action position $position fen $fen player $player move $move]
+}
+
+
+proc ::application::assistant::coach::StageRepertoireLine {moves color title note} {
+	variable Priv
+	set tokens [CleanMoveTokens $moves]
+	if {![llength $tokens]} {
+		return "error: no valid SAN moves found in '$moves'"
+	}
+
+	# Validate every move sequentially from the start position before touching the board
+	set curFen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+	set cleanSan {}
+	foreach tok $tokens {
+		if {[catch { ::scidb::ai::moveFacts $tok $curFen } facts]
+		 || ![regexp {"san":"([^"]+)"} $facts -> san]
+		 || ![regexp {"fenAfter":"([^"]+)"} $facts -> nextFen]} {
+			return "error: illegal opening move '$tok' after [join $cleanSan { }]"
+		}
+		lappend cleanSan $san
+		set curFen $nextFen
+	}
+
+	# Load into a fresh board game (reversible via Undo)
+	if {[llength [info commands ::application::assistant::undo::snapshotGame]]} {
+		catch { ::application::assistant::undo::snapshotGame "stage repertoire line" }
+	}
+	::application::assistant::DoNewGame
+	foreach san $cleanSan {
+		::scidb::game::move $san
+		::scidb::game::go 1
+	}
+	if {$note ne ""} {
+		set key ""
+		catch { set key [::scidb::game::query current] }
+		if {$key ne ""} {
+			catch { ::scidb::game::update comment $key a $note }
+		}
+	}
+	catch { ::application::pgn::refresh }
+	catch { ::application::switchTab board }
+
+	# Evaluate tabiya with Stockfish if available
+	set evalLine ""
+	if {$Priv(evalCmd) ne "" || ([llength [info commands ::ai::engine::available?]] && [::ai::engine::available?])} {
+		if {![catch { EvalFen $curFen 12 2 } ev]} {
+			set evalStr [WhiteEvalStr $curFen $ev]
+			set pvLine ""
+			if {[dict exists $ev multipv] && [llength [dict get $ev multipv]]} {
+				set pvLine [PvToNumberedSan $curFen [dict get [lindex [dict get $ev multipv] 0] pv] 5]
+			}
+			set evalLine "Stockfish tabiya verdict: $evalStr[expr {$pvLine ne "" ? " (main continuation: $pvLine)" : ""}]"
+		}
+	}
+
+	# Probe active DB opening stats at the tabiya if available
+	set dbLine ""
+	if {[llength [info commands ::application::assistant::DoPositionMoves]]} {
+		if {![catch { ::application::assistant::DoPositionMoves 5 } pm]
+		 && ![string match "error:*" $pm]
+		 && ![string match "*no moves*" [string tolower $pm]]} {
+			set firstLines [lrange [split $pm "\n"] 0 4]
+			set dbLine "Database tree at tabiya:\n  [join $firstLines "\n  "]"
+		}
+	}
+
+	# Format numbered SAN string
+	set numTokens {}
+	set ply 0
+	foreach s $cleanSan {
+		if {$ply % 2 == 0} {
+			lappend numTokens "[expr {($ply / 2) + 1}].$s"
+		} else {
+			lappend numTokens $s
+		}
+		incr ply
+	}
+	set lineStr [join $numTokens " "]
+	set Priv(lastRepertoire) [dict create moves $lineStr color $color title $title note $note fen $curFen]
+
+	set out [list \
+		"Staged [string totitle $color] Repertoire Line on the board[expr {$title ne "" ? " ($title)" : ""}]:" \
+		"Line: $lineStr" \
+		"Tabiya FEN: $curFen"]
+	if {$note ne ""} { lappend out "Note attached to tabiya: $note" }
+	if {$evalLine ne ""} { lappend out $evalLine }
+	if {$dbLine ne ""} { lappend out $dbLine }
+	lappend out "Coach Tip: Explain the core middlegame plans, key tactical motifs, and traps for this line. The user can click 'Save to Repertoire' below to store it for spaced-repetition drilling."
+	return [join $out "\n"]
+}
+
+
+proc ::application::assistant::coach::SaveRepertoireLine {moves color title note repertoire} {
+	variable Priv
+	namespace upvar ::application::assistant Priv APriv
+
+	# Stage moves first if provided
+	if {$moves ne ""} {
+		set staged [StageRepertoireLine $moves $color $title $note]
+		if {[string match "error:*" $staged]} { return $staged }
+	} else {
+		if {[catch { set plies [::scidb::game::query mainline] }] || ![llength $plies]} {
+			return "error: no moves on the board to save; pass 'moves' or stage a line first"
+		}
+	}
+
+	set variant [::application::database::currentVariant]
+	set bases {}
+	catch { set bases [::application::database::repertoireBases 0 $variant] }
+	if {$repertoire ne "" && [llength $bases]} {
+		set matched [lmap b $bases {
+			if {[string match -nocase "*$repertoire*" [::util::databaseName $b no]]} { set b } else continue
+		}]
+		set bases $matched
+	}
+
+	set targetBase ""
+	set createdNote ""
+	if {[llength $bases] == 1} {
+		set targetBase [lindex $bases 0]
+	} elseif {[llength $bases] > 1} {
+		return "error: several writable repertoire databases are open ([join [lmap b $bases {::util::databaseName $b no}] {, }]); specify 'repertoire'"
+	} else {
+		# Create a dedicated OpeningsWhite / OpeningsBlack repertoire database after confirming!
+		set sideTitle [string totitle $color]
+		set dbType [expr {$color eq "black" ? "OpeningsBlack" : "OpeningsWhite"}]
+		set baseName [expr {$repertoire ne "" ? $repertoire : "My-${sideTitle}-Repertoire"}]
+		set what "create repertoire database \"$baseName\" ($dbType) and save this opening line"
+		set ask [expr {[llength $APriv(reqconfirm)] ? $APriv(reqconfirm) : $APriv(confirm)}]
+		if {![{*}$ask $what]} {
+			return $::application::assistant::mc::Denied
+		}
+		set createRes [::application::assistant::DoCreateDatabase $baseName $dbType]
+		if {[string match "error:*" $createRes]} {
+			# If it already exists on disk, open it instead
+			set p $baseName
+			if {![string match *.sci [string tolower $p]]} { append p ".sci" }
+			if {[file pathtype $p] eq "relative"} {
+				set baseDir [expr {[info exists ::scidb::dir::user] ? $::scidb::dir::user : [pwd]}]
+				set p [file join $baseDir $p]
+			}
+			set p [file normalize $p]
+			if {[file isfile $p]} {
+				::application::assistant::DoOpenDatabase $p
+				set targetBase $p
+			} else {
+				return $createRes
+			}
+		} else {
+			set targetBase [::scidb::db::get name]
+			set createdNote " (created new $dbType database)"
+		}
+	}
+
+	# Save current board game into $targetBase
+	set pos [::scidb::game::current]
+	set tags {}
+	catch { set tags [::scidb::game::tags $pos] }
+	set td [dict create Event [expr {$title ne "" ? $title : "[string totitle $color] Repertoire"}] \
+		Site "Chesswiz" Date [clock format [clock seconds] -format "%Y.%m.%d"] \
+		Round ? White "[string totitle $color] Repertoire" Black "Opponent" Result *]
+	foreach pair $tags {
+		if {[llength $pair] == 2} {
+			lassign $pair tk tv
+			if {$tv ne "" && $tv ne "?"} { dict set td $tk $tv }
+		}
+	}
+	if {$title ne ""} { dict set td Event $title }
+
+	if {[catch {
+		set ok [::scidb::game::save $targetBase $variant $td {} {} ::application::assistant::SaveLogSink {} -replace 0]
+	} err]} {
+		return "error: could not save repertoire line: $err"
+	}
+	if {!$ok} { return "error: repertoire database rejected save" }
+	catch { ::scidb::db::save $targetBase ::application::assistant::SaveLogSink {} }
+	catch { ::application::database::refreshBase $targetBase }
+	return "Saved opening line into repertoire [::util::databaseName $targetBase no]$createdNote! Ready to drill in Repertoire Trainer."
+}
+
+
+proc ::application::assistant::coach::ExtractOpeningSignature {base variant number {maxPlies 10}} {
+	set sig {}
+	if {![catch { ::scidb::game::dump $base $variant 0 $number } dumped]} {
+		set text [lindex $dumped 1]
+		# Strip PGN tags, comments, variations, NAGs, results
+		regsub -all {\[[^\]]*\]} $text " " body
+		regsub -all {\x7b[^\x7d]*\x7d} $body " " body
+		regsub -all {\([^)]*\)} $body " " body
+		regsub -all {\$\d+} $body " " body
+		set toks [regexp -all -inline {\S+} $body]
+		foreach t $toks {
+			if {[regexp {^\d+\.+$} $t]} continue
+			regsub {^\d+\.+} $t {} t
+			set t [string trim $t ".,;!?"]
+			if {$t in {"" "1-0" "0-1" "1/2-1/2" "*"}} continue
+			lappend sig $t
+			if {[llength $sig] >= $maxPlies} break
+		}
+	}
+	return $sig
+}
+
+
+proc ::application::assistant::coach::RunTrapDoctor {player color maxMoves openTrap} {
+	variable Priv
+	lassign [::application::assistant::ActiveBase] base variant
+
+	if {$player eq ""} {
+		catch { set player [string trim $::application::ai::Settings(me)] }
+	}
+	set numbers [CollectDbGames $base $variant "" 1000]
+	if {![llength $numbers]} {
+		return "The active database [::util::databaseName $base no] has no games to scan for opening traps."
+	}
+
+	set pLow [string tolower [string trim $player]]
+	set maxPlies [expr {$maxMoves * 2}]
+	set totalPlayerGames 0
+	set quickLosses {}
+	array set trapGroups {}
+
+	foreach num $numbers {
+		set t [ReadGameTags $base $variant $num]
+		set w [dict get $t White]
+		set b [dict get $t Black]
+		set res [dict get $t Result]
+		set eco [dict get $t ECO]
+		if {$eco eq ""} { set eco "?" }
+
+		set playerSide ""
+		if {$pLow ne ""} {
+			if {[string first $pLow [string tolower $w]] >= 0} {
+				set playerSide white
+			} elseif {[string first $pLow [string tolower $b]] >= 0} {
+				set playerSide black
+			} else {
+				continue
+			}
+			incr totalPlayerGames
+		} else {
+			# Without a player name, analyze losses for the requested side
+			set playerSide $color
+			incr totalPlayerGames
+		}
+
+		set isLoss [expr {($playerSide eq "white" && $res eq "0-1") || ($playerSide eq "black" && $res eq "1-0")}]
+		if {!$isLoss} { continue }
+
+		# Read actual move sequence (up to maxPlies + 2 so we know exact length even if PlyCount tag is missing)
+		set allSig [ExtractOpeningSignature $base $variant $num [expr {$maxPlies + 2}]]
+		set pcnt [llength $allSig]
+		if {$pcnt < 4 || $pcnt > $maxPlies} { continue }
+
+		set openMoves [lrange $allSig 0 7]
+		set key "${playerSide}|${eco}|[join $openMoves { }]"
+		set item [dict create number $num side $playerSide eco $eco plies $pcnt \
+			white $w black $b result $res moves [join $allSig " "] openKey [join $openMoves " "]]
+		lappend quickLosses $item
+		lappend trapGroups($key) $item
+	}
+
+	if {![llength $quickLosses]} {
+		set who [expr {$player ne "" ? $player : "the active database"}]
+		return "Trap Doctor scanned $totalPlayerGames game(s) for $who and found 0 quick opening losses (<= $maxMoves moves) — solid opening survival!"
+	}
+
+	# Rank trap clusters by frequency (recurring traps first!), then shortest game length
+	set clusters {}
+	foreach k [array names trapGroups] {
+		set items $trapGroups($k)
+		set cnt [llength $items]
+		set shortest [lindex [lsort -integer -increasing [lmap it $items {dict get $it plies}]] 0]
+		lappend clusters [list $cnt [expr {100 - $shortest}] $k $items]
+	}
+	set clusters [lsort -integer -decreasing -index 0 [lsort -integer -decreasing -index 1 $clusters]]
+
+	set topCluster [lindex $clusters 0]
+	set topItems   [lindex $topCluster 3]
+	set worstGame  [lindex [lsort -integer -increasing -command {apply {{a b} {expr {[dict get $a plies] - [dict get $b plies]}}}} $topItems] 0]
+
+	set Priv(lastTrap) [dict create base $base variant $variant game $worstGame clusters [lrange $clusters 0 3]]
+
+	set openedLine ""
+	if {$openTrap} {
+		# Jump near the opening turning point (around 60% into the short loss, capped at ply 12)
+		set targetPly [expr {min(12, max(4, [dict get $worstGame plies] - 2))}]
+		set openRes [OpenDbGameAtPly $base $variant [dict get $worstGame number] $targetPly]
+		if {[dict get $openRes ok]} {
+			set openedLine "Loaded #1 trap game on board: #[expr {[dict get $worstGame number] + 1}] [dict get $worstGame white] - [dict get $worstGame black] ([dict get $worstGame result]) at [FormatPlyMoveNum [dict get $openRes ply]] (FEN: [dict get $openRes fen])."
+		}
+	}
+
+	set who [expr {$player ne "" ? $player : [::util::databaseName $base no]}]
+	set out [list \
+		"Opening Trap Doctor for $who — found [llength $quickLosses] quick opening loss(es) (<= $maxMoves moves) out of $totalPlayerGames game(s):" \
+		"Top Recurring Opening Traps:"]
+	set rank 0
+	foreach cl [lrange $clusters 0 3] {
+		lassign $cl cnt _ k items
+		set sample [lindex $items 0]
+		set exNums [join [lmap it [lrange $items 0 2] {format "#%d" [expr {[dict get $it number] + 1}]}] ", "]
+		lappend out "  [incr rank]. ECO [dict get $sample eco] as [string totitle [dict get $sample side]] — $cnt quick loss(es) ($exNums): [dict get $sample openKey]"
+	}
+	if {$openedLine ne ""} { lappend out $openedLine }
+	lappend out "Full moves of worst trap game: [dict get $worstGame moves]"
+	lappend out "Coach Tip: Name the trap clearly, pinpoint the exact opening mistake, show the clean antidote, and offer to stage & save the antidote directly into the user's repertoire with repertoire_builder(action='stage' / 'save_line')."
+	return [join $out "\n"]
+}
+
+
+proc ::application::assistant::DoRepertoireBuilder {action moves color title note repertoire player max_moves open_trap} {
+	switch -- $action {
+		stage       { return [::application::assistant::coach::StageRepertoireLine $moves $color $title $note] }
+		save_line   { return [::application::assistant::coach::SaveRepertoireLine $moves $color $title $note $repertoire] }
+		trap_doctor { return [::application::assistant::coach::RunTrapDoctor $player $color $max_moves $open_trap] }
+	}
+	return "error: unknown repertoire_builder action '$action'"
+}
+
+
+proc ::application::assistant::coach::ClickSaveRepertoireChip {} {
+	variable Priv
+	if {![dict size $Priv(lastRepertoire)]} { return "No recently staged repertoire line." }
+	set r $Priv(lastRepertoire)
+	set res [SaveRepertoireLine "" [dict get $r color] [dict get $r title] [dict get $r note] ""]
+	if {[string match "error:*" $res]} {
+		catch { ::application::assistant::Append error $res }
+	} else {
+		catch { ::application::assistant::Append assistant $res }
+	}
+	return $res
+}
+
+
+# ----------------------------------------------------------------------
+# Feature 6: Endgame Sparring Partner (7-Man Syzygy + Stockfish + Coach)
+# ----------------------------------------------------------------------
+
+proc ::application::assistant::coach::EndgamePresets {} {
+	return [dict create \
+		lucena [dict create \
+			title "Lucena Position (Building the Bridge)" \
+			fen "1K1k4/1P6/8/8/8/8/r7/2R5 w - - 0 1" \
+			goal win \
+			concept "Cut off Black's king with 1.Rc4! (or 1.Rd1+ first), bring your king out, and build the 4th-rank rook bridge to shield checks."] \
+		philidor [dict create \
+			title "Philidor Defense (Third-Rank Technique)" \
+			fen "4k3/8/4K3/4P3/8/2r5/8/5R2 b - - 0 1" \
+			goal draw \
+			concept "Keep your rook on the 6th rank (...Rc6!) to stop White's king from advancing; once White pushes e6, drop the rook to the 1st rank for rear checks."] \
+		vancura [dict create \
+			title "Vancura Position (Flank Rook Defense)" \
+			fen "8/R7/4k3/P7/6K1/8/8/1r6 b - - 0 1" \
+			goal draw \
+			concept "Attack the passed a-pawn from the side (...Rb5 / ...Rf6-a6) while keeping your king near f7/g7 so White's king can never escape side checks."] \
+		opposition [dict create \
+			title "King & Pawn Opposition (Key Squares)" \
+			fen "4k3/8/4K3/4P3/8/8/8/8 w - - 0 1" \
+			goal win \
+			concept "Keep your king in front of the pawn and seize the opposition so Black's king is forced to yield a key 6th-rank square."] \
+		queen_vs_pawn [dict create \
+			title "Queen vs 7th-Rank Bishop/Center Pawn" \
+			fen "8/8/8/8/8/1Q6/2pk4/K7 w - - 0 1" \
+			goal win \
+			concept "Use repeated checks and pins to force the enemy king in front of its own pawn, gaining a tempo each cycle to walk your king closer."] \
+		rook_vs_bishop [dict create \
+			title "Rook vs Bishop Defense (Safe Corner)" \
+			fen "8/8/3k4/8/3K4/4B3/8/5r2 b - - 0 1" \
+			goal draw \
+			concept "Steer your king toward the corner of the opposite color of your bishop so stalemate and pin defenses neutralize the rook."] \
+		knight_bishop_mate [dict create \
+			title "Bishop & Knight Checkmate (W-Maneuver)" \
+			fen "8/8/8/3k4/8/3K4/4NB2/8 w - - 0 1" \
+			goal win \
+			concept "Drive the lone king to the edge first, then use the knight's W-maneuver to herd it into a corner matching your bishop's color."]]
+}
+
+
+proc ::application::assistant::coach::sparringActive? {} {
+	variable Priv
+	return $Priv(sparringActive)
+}
+
+
+proc ::application::assistant::coach::ClearSparringHint {} {
+	variable Priv
+	if {$Priv(sparringHintTimer) ne ""} {
+		catch { after cancel $Priv(sparringHintTimer) }
+		set Priv(sparringHintTimer) {}
+	}
+	if {$Priv(sparringHintSq) >= 0 && [info exists ::application::board::board]} {
+		catch { ::board::diagram::unhilite $::application::board::board $Priv(sparringHintSq) suggested }
+		set Priv(sparringHintSq) -1
+	}
+}
+
+
+# Synchronous Syzygy 7-man tablebase lookup (returns dict {ok 1 wdl win|draw|loss bestSan ... bestUci ... dtm ... moves ...} or {ok 0}).
+proc ::application::assistant::coach::ProbeSyzygy {fen} {
+	variable Priv
+	set pieces [regexp -all {[KQRBNPkqrbnp]} [lindex [split $fen " "] 0]]
+	if {$pieces > 7} { return [dict create ok 0 reason "more than 7 pieces"] }
+
+	if {$Priv(tablebaseCmd) ne ""} {
+		return [{*}$Priv(tablebaseCmd) $fen]
+	}
+	if {[catch {
+		::ai::provider::need http
+		::ai::provider::need json
+		::platform::sys::tlsRegister
+	}]} {
+		return [dict create ok 0 reason "http/tls unavailable"]
+	}
+	set url "$::application::assistant::TablebaseUrl?[::http::formatQuery fen $fen]"
+	if {[catch { set tok [::http::geturl $url -timeout 5000 -binary 1] } err]} {
+		return [dict create ok 0 reason $err]
+	}
+	set status [::http::status $tok]
+	set code   [::http::ncode $tok]
+	set data   [encoding convertfrom utf-8 [::http::data $tok]]
+	::http::cleanup $tok
+	if {$status ne "ok" || $code != 200} {
+		return [dict create ok 0 reason "HTTP $code"]
+	}
+	if {[catch { set d [::json::json2dict $data] }]} {
+		return [dict create ok 0 reason "bad json"]
+	}
+	set cat [dict get $d category]
+	set wdl [dict get {win win cursed-win draw maybe-win win syzygy-win win draw draw
+		blessed-loss draw loss loss maybe-loss loss syzygy-loss loss unknown unknown} $cat]
+	set checkmate [expr {[dict exists $d checkmate] && [dict get $d checkmate] eq "true"}]
+	set stalemate [expr {[dict exists $d stalemate] && [dict get $d stalemate] eq "true"}]
+	set dtm ""
+	if {[dict exists $d dtm] && [dict get $d dtm] ni {"" null 0}} {
+		set dtm [expr {(abs([dict get $d dtm]) + 1) / 2}]
+	}
+	set bestSan ""; set bestUci ""
+	set moves [expr {[dict exists $d moves] ? [dict get $d moves] : {}}]
+	if {[llength $moves]} {
+		set m0 [lindex $moves 0]
+		if {[dict exists $m0 san]} { set bestSan [dict get $m0 san] }
+		if {[dict exists $m0 uci]} { set bestUci [dict get $m0 uci] }
+	}
+	return [dict create ok 1 source syzygy wdl $wdl category $cat checkmate $checkmate stalemate $stalemate dtm $dtm bestSan $bestSan bestUci $bestUci moves $moves]
+}
+
+
+# Unified endgame oracle: Syzygy 7-man tablebase first, seamless Stockfish fallback!
+proc ::application::assistant::coach::OraclePosition {fen} {
+	variable Priv
+	set tb [ProbeSyzygy $fen]
+	if {[dict exists $tb ok] && [dict get $tb ok]} {
+		return $tb
+	}
+	# Stockfish fallback (offline or > 7 pieces)
+	if {$Priv(evalCmd) eq "" && [llength [info commands ::ai::engine::available?]] && ![::ai::engine::available?]} {
+		return [dict create ok 0 error "no tablebase or chess engine available"]
+	}
+	if {[catch { EvalFen $fen 14 2 } ev]} {
+		return [dict create ok 0 error $ev]
+	}
+	set cpl [dict get $ev cpl]
+	if {$cpl >= 180} {
+		set wdl win
+	} elseif {$cpl <= -180} {
+		set wdl loss
+	} else {
+		set wdl draw
+	}
+	set bestUci [expr {[dict exists $ev bestMove] ? [dict get $ev bestMove] : ""}]
+	set bestSan ""
+	if {$bestUci ne "" && $bestUci ne "(none)"} {
+		set bestSan [::gamereview::uciToSanInFen $bestUci $fen]
+	}
+	set isOver [expr {$bestUci eq "" || $bestUci eq "(none)"}]
+	return [dict create ok 1 source stockfish wdl $wdl cpl $cpl \
+		checkmate [expr {$isOver && abs($cpl) >= 9000}] \
+		stalemate [expr {$isOver && abs($cpl) < 9000}] \
+		dtm "" bestSan $bestSan bestUci $bestUci moves {}]
+}
+
+
+proc ::application::assistant::coach::FlipWdl {wdl} {
+	switch -- $wdl {
+		win  { return loss }
+		loss { return win }
+		default { return draw }
+	}
+}
+
+
+proc ::application::assistant::coach::LoadEndgameFromDb {player} {
+	lassign [::application::assistant::ActiveBase] base variant
+	set numbers [CollectDbGames $base $variant "" 500]
+	if {![llength $numbers]} { return {} }
+	set pLow [string tolower [string trim $player]]
+	set candNums {}
+	foreach num $numbers {
+		set t [ReadGameTags $base $variant $num]
+		if {$pLow ne ""} {
+			if {[string first $pLow [string tolower [dict get $t White]]] < 0
+			 && [string first $pLow [string tolower [dict get $t Black]]] < 0} {
+				continue
+			}
+		}
+		lappend candNums $num
+	}
+	if {![llength $candNums]} { return {} }
+	set ids {rook_endgame pawn_endgame opposite_bishops endgame}
+	if {[llength [info commands ::ai::cql::Engine6]] && [::ai::cql::Engine6 $variant]} {
+		if {![catch { ::ai::cql::Matches6 $base $variant $candNums $ids } found]} {
+			foreach id $ids {
+				if {[dict exists $found $id] && [llength [dict get $found $id]] >= 2} {
+					lassign [dict get $found $id] gnum ply
+					set openRes [OpenDbGameAtPly $base $variant $gnum $ply]
+					if {[dict get $openRes ok] && [dict get $openRes fen] ne ""} {
+						set t [ReadGameTags $base $variant $gnum]
+						return [dict create \
+							title "Your [string map {_ { }} $id] ([dict get $t White] - [dict get $t Black])" \
+							fen [dict get $openRes fen] \
+							concept "Apply clean endgame technique (king activity, opposition, active rook) from your own game."]
+					}
+				}
+			}
+		}
+	}
+	return {}
+}
+
+
+proc ::application::assistant::coach::StartEndgameSparring {position customFen player} {
+	variable Priv
+
+	# Turn off conflicting board-capture modes cleanly
+	if {$Priv(drillActive)} { catch { ::application::assistant::DoCoachDrill stop auto 5 10 "" } }
+	if {[llength [info commands ::gamereview::StopRetry]]} { catch { ::gamereview::StopRetry } }
+
+	set presets [EndgamePresets]
+	set title ""; set fen ""; set concept ""; set presetGoal ""
+	if {$customFen ne ""} {
+		set fen $customFen
+		set title "Custom Endgame Sparring"
+		set concept "Convert or hold this endgame cleanly against optimal resistance."
+	} elseif {$position eq "current"} {
+		set fen [::scidb::pos::fen]
+		set title "Current Board Endgame Sparring"
+		set concept "Hold or convert the current board position against optimal resistance."
+	} elseif {$position eq "from_db"} {
+		if {$player eq ""} { catch { set player [string trim $::application::ai::Settings(me)] } }
+		set dbEg [LoadEndgameFromDb $player]
+		if {![dict size $dbEg]} {
+			return "error: no endgame found in the active database for sparring. Try a built-in preset like position='lucena' or 'philidor'."
+		}
+		set title   [dict get $dbEg title]
+		set fen     [dict get $dbEg fen]
+		set concept [dict get $dbEg concept]
+	} else {
+		set p [dict get $presets $position]
+		set title      [dict get $p title]
+		set fen        [dict get $p fen]
+		set concept    [dict get $p concept]
+		set presetGoal [dict get $p goal]
+	}
+
+	set oracle [OraclePosition $fen]
+	if {![dict get $oracle ok]} {
+		return "error: could not evaluate endgame position: [dict get $oracle error]"
+	}
+
+	# Load FEN onto the board (reversible via Undo)
+	if {[llength [info commands ::application::assistant::undo::snapshotGame]]} {
+		catch { ::application::assistant::undo::snapshotGame "start endgame sparring" }
+	}
+	if {[catch { ::ai::setup::position -fen $fen }]} {
+		::application::assistant::DoNewGame
+		catch { ::scidb::game::setup $fen }
+	}
+	catch { ::application::switchTab board }
+	if {[llength [info commands ::gamereview::ClearBoardArrows]]} {
+		catch { ::gamereview::ClearBoardArrows }
+	}
+
+	set userColor [expr {[lindex [split $fen " "] 1] eq "b" ? "black" : "white"}]
+	set goal [expr {$presetGoal ne "" ? $presetGoal : [dict get $oracle wdl]}]
+	if {$goal eq "loss"} { set goal draw }
+
+	set Priv(sparringActive) 1
+	set Priv(sparringState) [dict create \
+		title $title \
+		startFen $fen \
+		currentFen $fen \
+		userColor $userColor \
+		goal $goal \
+		concept $concept \
+		movesPlayed 0 \
+		slips 0 \
+		source [dict get $oracle source]]
+
+	set srcLbl [expr {[dict get $oracle source] eq "syzygy" ? "7-man Syzygy tablebase (perfect play)" : "Stockfish endgame engine"}]
+	set sideLbl [string totitle $userColor]
+	set lines [list \
+		"Endgame Sparring Partner ACTIVE — $title" \
+		"Oracle: $srcLbl | Side: $sideLbl to play | Goal: [string toupper $goal]" \
+		"Position FEN: $fen" \
+		"Key Concept: $concept" \
+		"Coach Tip: Briefly teach the core concept above WITHOUT giving away the exact first move, and invite the player to play their move directly on the chessboard (or type it here). I will check every move against $srcLbl and play optimal resistance!"]
+	return [join $lines "\n"]
+}
+
+
+proc ::application::assistant::coach::EvaluateAndReplySparring {san} {
+	variable Priv
+	if {!$Priv(sparringActive) || ![dict size $Priv(sparringState)]} {
+		return [dict create ok 0 error "No endgame sparring session is active."]
+	}
+	set st $Priv(sparringState)
+	set curFen [dict get $st currentFen]
+	set goal   [dict get $st goal]
+
+	# 1. Verify move legality
+	if {[catch { ::scidb::ai::moveFacts $san $curFen } facts]
+	 || ![regexp {"san":"([^"]+)"} $facts -> cleanSan]
+	 || ![regexp {"uci":"([^"]+)"} $facts -> userUci]
+	 || ![regexp {"fenAfter":"([^"]+)"} $facts -> fenAfter]} {
+		return [dict create ok 0 illegal 1 error "'$san' is not a legal move in this endgame position."]
+	}
+
+	# 2. Check exact WDL/eval BEFORE and AFTER user's move
+	set beforeOracle [OraclePosition $curFen]
+	set afterOracle  [OraclePosition $fenAfter]
+	if {![dict get $afterOracle ok]} {
+		return [dict create ok 0 error "Could not evaluate position after $cleanSan."]
+	}
+
+	# Opponent is to move in $fenAfter, so flip WDL back to user's POV!
+	set userWdlAfter [FlipWdl [dict get $afterOracle wdl]]
+	set slipped 0
+	if {$goal eq "win" && $userWdlAfter ne "win"} {
+		set slipped 1
+	} elseif {$goal eq "draw" && $userWdlAfter eq "loss"} {
+		set slipped 1
+	}
+
+	if {$slipped} {
+		set slips [expr {[dict get $st slips] + 1}]
+		dict set Priv(sparringState) slips $slips
+		set oppBest [dict get $afterOracle bestSan]
+		set bestUser [expr {[dict exists $beforeOracle bestSan] ? [dict get $beforeOracle bestSan] : ""}]
+		set msg "Hold on! $cleanSan throws away the $goal (position becomes a $userWdlAfter)[expr {$oppBest ne "" ? " — opponent punishes with $oppBest!" : "."}] Board stayed before your slip so you can retry."
+		return [dict create ok 1 preserved 0 finished 0 slipped 1 userSan $cleanSan \
+			newWdl $userWdlAfter oppRefutation $oppBest bestMove $bestUser \
+			source [dict get $afterOracle source] message $msg]
+	}
+
+	# Move preserved the goal! Play user's move on the board!
+	ClearSparringHint
+	if {[llength [info commands ::gamereview::ClearBoardArrows]]} {
+		catch { ::gamereview::ClearBoardArrows }
+	}
+	catch { ::scidb::game::move $cleanSan; ::scidb::game::go 1 }
+	set movesPlayed [expr {[dict get $st movesPlayed] + 1}]
+	dict set Priv(sparringState) movesPlayed $movesPlayed
+	dict set Priv(sparringState) currentFen $fenAfter
+
+	# Check immediate game over (checkmate or stalemate!)
+	if {[dict get $afterOracle checkmate]} {
+		set Priv(sparringActive) 0
+		return [dict create ok 1 preserved 1 finished 1 outcome checkmate userSan $cleanSan \
+			oppSan "" message "Checkmate with $cleanSan! You converted [dict get $st title] in $movesPlayed move(s) with [dict get $st slips] slip(s)!"]
+	}
+	if {[dict get $afterOracle stalemate]} {
+		set Priv(sparringActive) 0
+		return [dict create ok 1 preserved 1 finished 1 outcome stalemate userSan $cleanSan \
+			oppSan "" message "Stalemate reached after $cleanSan — draw secured!"]
+	}
+
+	# Play opponent's optimal resistance reply!
+	set oppSan [dict get $afterOracle bestSan]
+	set oppUci [dict get $afterOracle bestUci]
+	set fenAfterOpp $fenAfter
+	if {$oppSan ne ""} {
+		if {![catch { ::scidb::ai::moveFacts $oppSan $fenAfter } oFacts]
+		 && [regexp {"fenAfter":"([^"]+)"} $oFacts -> nextF]} {
+			set fenAfterOpp $nextF
+			catch { ::scidb::game::move $oppSan; ::scidb::game::go 1 }
+			dict set Priv(sparringState) currentFen $fenAfterOpp
+		}
+	}
+	catch { ::application::pgn::refresh }
+
+	set dtmNote ""
+	if {[dict exists $afterOracle dtm] && [dict get $afterOracle dtm] ne ""} {
+		set dtmNote " (mate in [dict get $afterOracle dtm])"
+	}
+	set msg "Good move ($cleanSan preserves the $goal$dtmNote)! Opponent defends with $oppSan. Your turn!"
+	return [dict create ok 1 preserved 1 finished 0 slipped 0 userSan $cleanSan \
+		oppSan $oppSan currentFen $fenAfterOpp source [dict get $afterOracle source] message $msg]
+}
+
+
+# Hook called directly by ::move::addMove when ::application::assistant::coach::sparringActive? is true!
+proc ::application::assistant::coach::onSparringMove {san} {
+	variable Priv
+	if {!$Priv(sparringActive)} { return "" }
+	set res [EvaluateAndReplySparring $san]
+	if {![dict get $res ok]} {
+		catch { ::application::assistant::Append info [dict get $res error] }
+		return $res
+	}
+	catch { ::application::assistant::Append assistant [dict get $res message] }
+	if {[llength [info commands ::application::assistant::AppendChips]]} {
+		set chips {}
+		if {![dict get $res finished]} {
+			lappend chips [list "Endgame Hint" [list ::application::assistant::coach::ClickSparringAction hint]]
+			lappend chips [list "Show Optimal Move" [list ::application::assistant::coach::ClickSparringAction reveal]]
+			lappend chips [list "Reset Position" [list ::application::assistant::coach::ClickSparringAction reset]]
+			lappend chips [list "Stop Sparring" [list ::application::assistant::coach::ClickSparringAction stop]]
+		} else {
+			lappend chips [list "Spar Again" [list ::application::assistant::coach::ClickSparringAction reset]]
+		}
+		catch { ::application::assistant::AppendChips $chips }
+	}
+	return $res
+}
+
+
+proc ::application::assistant::coach::ClickSparringAction {act} {
+	set reply [::application::assistant::DoEndgameSparring $act lucena "" "" ""]
+	catch { ::application::assistant::Append assistant $reply }
+	return $reply
+}
+
+
+proc ::application::assistant::DoEndgameSparring {action position fen player move} {
+	namespace upvar ::application::assistant::coach Priv CPriv
+
+	switch -- $action {
+		start {
+			return [::application::assistant::coach::StartEndgameSparring $position $fen $player]
+		}
+		move {
+			set res [::application::assistant::coach::EvaluateAndReplySparring $move]
+			if {![dict get $res ok]} { return "error: [dict get $res error]" }
+			return [dict get $res message]
+		}
+		hint {
+			if {!$CPriv(sparringActive) || ![dict size $CPriv(sparringState)]} {
+				return "No endgame sparring session is active."
+			}
+			set curFen [dict get $CPriv(sparringState) currentFen]
+			set oracle [::application::assistant::coach::OraclePosition $curFen]
+			if {![dict get $oracle ok] || [dict get $oracle bestUci] eq ""} {
+				return "Could not compute an endgame hint for this position."
+			}
+			set bestUci [dict get $oracle bestUci]
+			set fromSq ""
+			if {[regexp -nocase {^([a-h][1-8])} $bestUci -> fromSq]} {
+				::application::assistant::coach::ClearSparringHint
+				if {[info exists ::application::board::board] && [llength [info commands ::board::diagram::hilite]]} {
+					catch {
+						set sqIdx [::board::diagram::square $fromSq]
+						::board::diagram::hilite $::application::board::board $sqIdx suggested
+						set CPriv(sparringHintSq) $sqIdx
+						set CPriv(sparringHintTimer) [after 3500 ::application::assistant::coach::ClearSparringHint]
+					}
+				}
+			}
+			set piece [::application::assistant::coach::PieceNameOnSquare $curFen $fromSq]
+			return "Endgame Hint highlighted on the board: look at your $piece on [string toupper $fromSq]. Concept reminder: [dict get $CPriv(sparringState) concept] (Coach: nudge without revealing [dict get $oracle bestSan]!)"
+		}
+		reveal {
+			if {!$CPriv(sparringActive) || ![dict size $CPriv(sparringState)]} {
+				return "No endgame sparring session is active."
+			}
+			set curFen [dict get $CPriv(sparringState) currentFen]
+			set oracle [::application::assistant::coach::OraclePosition $curFen]
+			if {![dict get $oracle ok] || [dict get $oracle bestSan] eq ""} {
+				return "No optimal move available."
+			}
+			if {[llength [info commands ::gamereview::ShowBestArrow]]} {
+				catch { ::gamereview::ShowBestArrow [dict get $oracle bestUci] }
+			}
+			return "Optimal move (green arrow on board, via [dict get $oracle source]): [dict get $oracle bestSan] (preserves [dict get $oracle wdl])."
+		}
+		reset {
+			if {![dict size $CPriv(sparringState)]} {
+				return "No previous endgame sparring session to reset."
+			}
+			set st $CPriv(sparringState)
+			return [::application::assistant::coach::StartEndgameSparring current [dict get $st startFen] ""]
+		}
+		status {
+			if {!$CPriv(sparringActive)} { return "No endgame sparring session is currently active." }
+			set st $CPriv(sparringState)
+			return "Endgame Sparring active: [dict get $st title] (goal: [dict get $st goal], moves played: [dict get $st movesPlayed], slips: [dict get $st slips])."
+		}
+		stop {
+			::application::assistant::coach::ClearSparringHint
+			if {[llength [info commands ::gamereview::ClearBoardArrows]]} {
+				catch { ::gamereview::ClearBoardArrows }
+			}
+			set was $CPriv(sparringActive)
+			set CPriv(sparringActive) 0
+			if {!$was} { return "No endgame sparring session was running." }
+			set st $CPriv(sparringState)
+			return "Ended endgame sparring ([dict get $st title]: [dict get $st movesPlayed] move(s) played, [dict get $st slips] slip(s))."
+		}
+	}
+	return "error: unknown endgame_sparring action '$action'"
 }
 
 # vi:set ts=3 sw=3:

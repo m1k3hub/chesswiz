@@ -502,6 +502,23 @@ proc ::application::assistant::PostTurnChips {} {
 			lappend chips [list "Check Position Moves" [list ::application::assistant::RunFollowup "moves played from this position" position_moves {}]]
 			lappend chips [list "Coach Me on This Game" [list ::application::assistant::coach::startFromReview]]
 		}
+		repertoire_builder {
+			if {[info exists ::application::assistant::coach::Priv(lastRepertoire)]
+			 && [dict size $::application::assistant::coach::Priv(lastRepertoire)]} {
+				lappend chips [list "Save to Repertoire" [list ::application::assistant::coach::ClickSaveRepertoireChip]]
+			}
+			lappend chips [list "Start Repertoire Drill" [list ::application::assistant::RunFollowup "start repertoire drill" start_repertoire_drill {}]]
+			lappend chips [list "Check Position Moves" [list ::application::assistant::RunFollowup "moves played from this position" position_moves {}]]
+		}
+		endgame_sparring {
+			if {[llength [info commands ::application::assistant::coach::sparringActive?]]
+			 && [::application::assistant::coach::sparringActive?]} {
+				lappend chips [list "Endgame Hint" [list ::application::assistant::coach::ClickSparringAction hint]]
+				lappend chips [list "Show Optimal Move" [list ::application::assistant::coach::ClickSparringAction reveal]]
+				lappend chips [list "Reset Position" [list ::application::assistant::coach::ClickSparringAction reset]]
+				lappend chips [list "Stop Sparring" [list ::application::assistant::coach::ClickSparringAction stop]]
+			}
+		}
 		open_game {
 			lappend chips [list "Where did it go wrong?" [list ::application::assistant::QuickAsk "Where did it go wrong in this game?"]]
 			lappend chips [list "Explain position" [list ::application::assistant::QuickAsk "Explain this position"]]

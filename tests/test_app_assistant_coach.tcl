@@ -45,15 +45,17 @@ proc ::_coachStubEval {fen depth multipv} {
 # 1. Registry & Schema checks
 # ----------------------------------------------------------------------
 
-tcltest::test coach-tools-registered {all 5 full-power coach tools are registered in ::action::Registry} -body {
+tcltest::test coach-tools-registered {all 7 full-power coach tools are registered in ::action::Registry} -body {
 	list \
 		[dict exists $::action::Registry what_if] \
 		[dict exists $::action::Registry coach_drill] \
 		[dict exists $::action::Registry publish_coach_card] \
 		[dict get [::action::get publish_coach_card] confirm] \
 		[dict exists $::action::Registry tournament_companion] \
-		[dict exists $::action::Registry model_game_finder]
-} -result {1 1 1 1 1 1}
+		[dict exists $::action::Registry model_game_finder] \
+		[dict exists $::action::Registry repertoire_builder] \
+		[dict exists $::action::Registry endgame_sparring]
+} -result {1 1 1 1 1 1 1 1}
 
 
 # ----------------------------------------------------------------------
@@ -355,5 +357,130 @@ tcltest::test coach-style-twin-and-model-game-finder {model_game_finder resolves
 	catch { ::scidb::db::close $::_coachDbPgn }
 	file delete -force $::_coachDbPgn
 } -result {1 1 1 1 1 1 1}
+
+
+# ----------------------------------------------------------------------
+# 7. Opening Repertoire Builder & Trap Doctor
+# ----------------------------------------------------------------------
+
+tcltest::test coach-repertoire-builder-and-trap-doctor {repertoire_builder stages lines, saves into a repertoire DB, and Trap Doctor pinpoints recurring quick opening losses} -setup {
+	set savedEval $::application::assistant::coach::Priv(evalCmd)
+	set savedConf $::application::assistant::Priv(reqconfirm)
+	set ::application::assistant::coach::Priv(evalCmd) ::_coachStubEval
+	set ::application::assistant::Priv(reqconfirm) [list apply {{what} {return 1}}]
+
+	set tmpRep [file join [tcltest::temporaryDirectory] "coach-white-rep.sci"]
+	foreach ext {.sci .scg .snm .stc} { file delete -force "[file rootname $tmpRep]$ext" }
+
+	set tmpTrapPgn [file join [tcltest::temporaryDirectory] "coach-traps-test.pgn"]
+	set fh [open $tmpTrapPgn w]
+	fconfigure $fh -encoding utf-8
+	puts $fh {[Event "Blitz 1"]
+[White "Attacker, A"]
+[Black "TrapVictim, V"]
+[ECO "C57"]
+[Result "1-0"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5 d5 5. exd5 Nxd5 6. Nxf7 Kxf7 7. Qf3+ Ke6 8. Nc3 Nce7 9. d4 c6 10. O-O 1-0
+
+[Event "Blitz 2"]
+[White "Attacker, B"]
+[Black "TrapVictim, V"]
+[ECO "C57"]
+[Result "1-0"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5 d5 5. exd5 Nxd5 6. Nxf7 Kxf7 7. Qf3+ Kg8 8. Bxd5+ 1-0
+}
+	close $fh
+} -body {
+	# 1. Stage a Moscow Anti-Sicilian line
+	set stageReply [::application::assistant::runTool repertoire_builder [dict create \
+		action stage \
+		moves "1.e4 c5 2.Nf3 d6 3.Bb5+ Bd7 4.Bxd7+ Qxd7 5.O-O" \
+		color white \
+		title "Moscow Anti-Sicilian" \
+		note "Solid structure with c2-c4 Marozy bind plan."]]
+	set stageOk [expr {[string match "*Staged White Repertoire Line*" $stageReply] && [string match "*Moscow Anti-Sicilian*" $stageReply]}]
+
+	# Reject illegal opening move cleanly
+	set badStage [::application::assistant::runTool repertoire_builder [dict create action stage moves "1.e4 e5 2.Qxe5"]]
+	set badStageOk [string match "error:*illegal*" $badStage]
+
+	# 2. Save staged line into a new repertoire DB
+	set saveReply [::application::assistant::runTool repertoire_builder [dict create \
+		action save_line color white title "Moscow Anti-Sicilian" repertoire $tmpRep]]
+	set saveOk [expr {[string match "*Saved opening line into repertoire*" $saveReply] && [::scidb::db::count games $tmpRep Normal] == 1}]
+
+	# 3. Run Trap Doctor on recurring Fried Liver losses!
+	::application::assistant::DoOpenDatabase $tmpTrapPgn
+	update
+	set trapReply [::application::assistant::runTool repertoire_builder [dict create \
+		action trap_doctor player "TrapVictim" max_moves 20 open_trap 1]]
+	set trapFound  [string match "*found 2 quick opening loss(es)*" $trapReply]
+	set trapEco    [string match "*ECO C57 as Black*2 quick loss(es)*" $trapReply]
+	set trapLoaded [string match "*Loaded #1 trap game on board:*" $trapReply]
+
+	list $stageOk $badStageOk $saveOk $trapFound $trapEco $trapLoaded
+} -cleanup {
+	set ::application::assistant::coach::Priv(evalCmd) $savedEval
+	set ::application::assistant::Priv(reqconfirm) $savedConf
+	catch { ::scidb::game::close [::scidb::game::current] }
+	catch { ::scidb::db::close $tmpTrapPgn }
+	catch { ::scidb::db::close $tmpRep }
+	file delete -force $tmpTrapPgn
+	foreach ext {.sci .scg .snm .stc} { file delete -force "[file rootname $tmpRep]$ext" }
+} -result {1 1 1 1 1 1}
+
+
+# ----------------------------------------------------------------------
+# 8. Endgame Sparring Partner (7-Man Syzygy Oracle + Board Hook)
+# ----------------------------------------------------------------------
+
+tcltest::test coach-endgame-sparring-syzygy-and-board-hook {endgame_sparring sets up Lucena, hints without spoiling, pauses on a slip, and plays optimal opponent resistance on a winning move} -setup {
+	set savedTb $::application::assistant::coach::Priv(tablebaseCmd)
+	proc ::_coachStubSyzygy {fen} {
+		# Initial Lucena position: White to move wins with Rc4 (c1c4)
+		if {[string match "1K1k4/1P6/8/8/8/8/r7/2R5 w*" $fen]} {
+			return [dict create ok 1 source syzygy wdl win checkmate 0 stalemate 0 dtm 14 bestSan Rc4 bestUci c1c4 moves {}]
+		}
+		# After White plays winning 1.Rc4: Black to move is losing, best resistance is Ra6
+		if {[string match "1K1k4/1P6/8/8/2R5/8/r7/8 b*" $fen]} {
+			return [dict create ok 1 source syzygy wdl loss checkmate 0 stalemate 0 dtm 13 bestSan Ra6 bestUci a2a6 moves {}]
+		}
+		# After White blunders 1.Rc8+: Black to move draws with Kd7!
+		if {[string match "1KRk4/1P6/8/8/8/8/r7/8 b*" $fen]} {
+			return [dict create ok 1 source syzygy wdl draw checkmate 0 stalemate 0 dtm "" bestSan Kd7 bestUci d8d7 moves {}]
+		}
+		return [dict create ok 1 source syzygy wdl draw checkmate 0 stalemate 0 dtm "" bestSan "" bestUci "" moves {}]
+	}
+	set ::application::assistant::coach::Priv(tablebaseCmd) ::_coachStubSyzygy
+} -body {
+	set startReply [::application::assistant::runTool endgame_sparring [dict create action start position lucena]]
+	set active1    [::application::assistant::coach::sparringActive?]
+	set hasLucena  [expr {[string match "*Lucena Position*" $startReply] && [string match "*Syzygy*" $startReply] && [string match "*Goal: WIN*" $startReply]}]
+
+	# Hint highlights C1 rook without revealing Rc4
+	set hintReply [::application::assistant::runTool endgame_sparring [dict create action hint]]
+	set hintOk    [expr {[string match "*rook on C1*" $hintReply] && [string match "*without revealing Rc4*" $hintReply]}]
+
+	# Slipping with 1.Rc8+ (throws win into draw) PAUSES and does NOT advance board!
+	set slipRes [::application::assistant::coach::onSparringMove "Rc8+"]
+	set slipOk  [expr {[dict get $slipRes ok] == 1 && [dict get $slipRes preserved] == 0 && [dict get $slipRes slipped] == 1 && [dict get $slipRes oppRefutation] eq "Kd7"}]
+
+	# Winning move 1.Rc4 preserves the win AND plays Black's optimal resistance 1...Ra6!
+	set winRes  [::application::assistant::coach::onSparringMove "Rc4"]
+	set winOk   [expr {[dict get $winRes ok] == 1 && [dict get $winRes preserved] == 1 && [dict get $winRes oppSan] eq "Ra6"}]
+
+	# Reveal + status + stop cleanly
+	set revReply  [::application::assistant::runTool endgame_sparring [dict create action reveal]]
+	set statReply [::application::assistant::runTool endgame_sparring [dict create action status]]
+	set stopReply [::application::assistant::runTool endgame_sparring [dict create action stop]]
+	set cleanEnd  [expr {[string match "*moves played: 1, slips: 1*" $statReply] && [string match "*Ended endgame sparring*" $stopReply] && ![::application::assistant::coach::sparringActive?]}]
+
+	list $active1 $hasLucena $hintOk $slipOk $winOk $cleanEnd
+} -cleanup {
+	catch { ::application::assistant::runTool endgame_sparring [dict create action stop] }
+	set ::application::assistant::coach::Priv(tablebaseCmd) $savedTb
+} -result {1 1 1 1 1 1}
 
 tcltest::cleanupTests

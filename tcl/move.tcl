@@ -474,6 +474,14 @@ proc addMove {confirmWindowType san args} {
 		return ""
 	}
 
+	# Full-Power Assistant Endgame Sparring checks moves against Syzygy/Stockfish
+	# and plays optimal resistance right back on the board.
+	if {[llength [info commands ::application::assistant::coach::sparringActive?]]
+	 && [::application::assistant::coach::sparringActive?]} {
+		::application::assistant::coach::onSparringMove $san
+		return ""
+	}
+
 	if {[::scidb::game::position atEnd?]} {
 		::application::pgn::ensureScratchGame
 		set action "append"

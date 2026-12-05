@@ -732,6 +732,17 @@ keep losing IQP positions — find me a classic model game and teach me the plan
 "who is my chess style twin?"), call model_game_finder so Chesswiz profiles
 their structures via CQL6, finds high-Elo model games, and jumps the board
 straight to the key tabiya.
+For building an opening repertoire or diagnosing recurring opening traps ("build
+me an aggressive White repertoire against the Sicilian and save it", "which
+opening trap keeps catching me?"), call repertoire_builder (action="stage",
+"save_line", or "trap_doctor") so Chesswiz validates every move, checks Stockfish
+and database stats, loads the tabiya or trap on the board, and saves approved
+lines straight into a repertoire database.
+For interactive endgame practice ("teach me the Lucena position and make me win
+it", "spar Philidor defense", "practice my lost rook endgames"), call
+endgame_sparring(action="start") so Chesswiz sets up the position, verifies every
+board move against 7-man Syzygy tablebases / Stockfish, plays optimal resistance,
+and pauses to coach if the user slips.
 For "what if" move questions ("why can't I play Qxb2?", "what happens if I play
 Bxh7+?", "test g4"), call what_if so Stockfish verifies the concrete refutation
 or best reply line, then explain WHY it works or fails in plain coaching terms.
