@@ -105,24 +105,6 @@ proc ::application::assistant::RunTool {name cargs {approval {}}} {
 	if {[TurnRefused]} {
 		return [list declined 0 [BoundsDecline $Priv(lastRequest)]]
 	}
-	# A public script call supplies its own arguments; only a model turn is
-	# rewritten from the user's wording. Otherwise an explicit, malformed
-	# download_games call would silently become the Download Games dialog.
-	if {$name eq "download_games"
-	 && !([info exists Priv(scriptPosition)] && $Priv(scriptPosition))
-	 && [info exists Priv(lastRequest)]
-	 && [string length [string trim $Priv(lastRequest)]]
-	 && ![regexp -nocase {\m(?:twic|week\s+in\s+chess|lichess|chess\.com|https?://|\.pgn|\.zip)\M} $Priv(lastRequest)]
-	 && (![dict exists $cargs source] || [dict get $cargs source] ni {tournament broadcast})
-	 && (![dict exists $cargs query] || [dict get $cargs query] eq "")
-	 && (![dict exists $cargs broadcast] || [dict get $cargs broadcast] eq "")
-	 && (![dict exists $cargs player] || [dict get $cargs player] eq "")
-	 && (![dict exists $cargs url] || [dict get $cargs url] eq "")
-	 && (![dict exists $cargs lichess] || [dict get $cargs lichess] eq "")} {
-		set name run_action
-		set cargs [dict create id menu.tools.download]
-		if {$approval ne ""} { set approval [list $name $cargs] }
-	}
 	set target $name
 	if {$name eq "run_action" && [dict exists $cargs id]} { set target [dict get $cargs id] }
 

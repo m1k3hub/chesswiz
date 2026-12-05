@@ -104,12 +104,13 @@ tcltest::test transfer-args-download {file transport executes real fetch queue a
     set base $::scidb::clipbaseName
     set before [::scidb::db::count games $base Normal]
 } -body {
-    ::scidb::test::transferargs::call menu.tools.download operation start source url url file://$source base $base
+    set ::menu::DownloadResult {}
+    ::application::download::run $base [list -source url -url file://$source] ::menu::DownloadDone
     ::scidb::test::transferargs::until {!$::application::download::Priv(running) && $::menu::DownloadResult ne ""}
     set result $::menu::DownloadResult
     set count [::scidb::db::count games $base Normal]
-    ::scidb::test::transferargs::call menu.tools.download operation start source url url file://$source base $base
-    ::scidb::test::transferargs::call menu.tools.download operation cancel
+    ::application::download::run $base [list -source url -url file://$source] ::menu::DownloadDone
+    ::application::download::Close
     ::scidb::test::transferargs::until {!$::application::download::Priv(running)}
     list [dict get $result ok] [expr {$count>$before}] $::application::download::Priv(cancel) [winfo exists .application.__download__]
 } -result {1 1 1 0}
@@ -150,28 +151,30 @@ tcltest::test transfer-args-all-download-modes {local HTTP transport runs every 
 } -body {
     set results {}
     foreach spec {
-        {source twic issues 1}
-        {source lichess lichess abcdefgh}
-        {source study studies abcdefgh}
-        {source broadcast broadcast https://lichess.org/broadcast/generated/round/abcdefgh}
-        {source player site Lichess player Generated months 1}
-        {source player site Chess.com player Generated months 1}
-        {source url url https://example.invalid/generated.pgn}
+        {-source twic -issues 1}
+        {-source lichess -lichess abcdefgh}
+        {-source study -studies abcdefgh}
+        {-source broadcast -broadcast https://lichess.org/broadcast/generated/round/abcdefgh}
+        {-source player -site Lichess -player Generated -months 1}
+        {-source player -site Chess.com -player Generated -months 1}
+        {-source url -url https://example.invalid/generated.pgn}
     } {
         set base $::scidb::clipbaseName
         ::scidb::db::clear $base Normal
         set before [::scidb::db::count games $base Normal]
-        ::scidb::test::transferargs::call menu.tools.download operation start base $base {*}$spec
+        set ::menu::DownloadResult {}
+        ::application::download::run $base $spec ::menu::DownloadDone
         ::scidb::test::transferargs::until {$::menu::DownloadResult ne "" && !$::application::download::Priv(running)}
         set count [::scidb::db::count games $base Normal]
         lappend results [dict get $::menu::DownloadResult ok] [expr {$count>$before}]
     }
-    ::scidb::test::transferargs::call menu.tools.download operation start base $base source broadcast broadcast https://lichess.org/broadcast/generated/round/abcdefgh refresh 1
+    set ::menu::DownloadResult {}
+    ::application::download::run $base {-source broadcast -broadcast https://lichess.org/broadcast/generated/round/abcdefgh -refresh 1} ::menu::DownloadDone
     if {[catch {::scidb::test::transferargs::until {$::application::download::Priv(bcTimer) ne ""}} err]} {
         error "$err state=[array get ::application::download::Priv] result=$::menu::DownloadResult"
     }
     set timer $::application::download::Priv(bcTimer)
-    ::scidb::test::transferargs::call menu.tools.download operation cancel
+    ::application::download::Close
     list $results [expr {$timer ne ""}] $::application::download::Priv(bcTimer) $::application::download::Priv(bcActive)
 } -cleanup {
     ::application::download::Close

@@ -128,7 +128,6 @@ tcltest::test session-args-collectors {omitted operation opens actual native col
         menu.training.engine_match .application.enginematch menu.training.engine_match {operation close}
         menu.analysis.review_engine .application.__aiengine__ view.dialog.close {dialog review_engine}
         menu.tools.iccf .application.iccfSettings view.dialog.close {dialog iccf}
-        menu.tools.download .application.__download__ menu.tools.download {operation cancel}
     } {
         ::scidb::test::sessionargs::call $id
         lappend result [winfo exists $window]
@@ -139,8 +138,7 @@ tcltest::test session-args-collectors {omitted operation opens actual native col
 } -cleanup {
     ::playengine::Close
     ::enginematch::Close
-    ::application::download::Close
     set ::engine::Engines $engines
-} -result {1 0 1 0 1 0 1 0 1 0}
+} -result {1 0 1 0 1 0 1 0}
 ::scidb::test::actions::release
 tcltest::cleanupTests

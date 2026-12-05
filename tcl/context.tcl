@@ -639,7 +639,6 @@ proc ::context::Declare {} {
 	Item c4.export				"Export"					C4
 	Item c4.export.pgn			"PGN file…"					C4
 	Item c4.export.lichess		"Lichess study…"			C4
-	Item c4.download_games		"Download Games…"			C4
 	Item c4.save_changes		"Save Changes"				C4
 	Item c4.readonly			"Read-only"					C4
 	Item c4.new_database		"New Database"				C4
@@ -665,7 +664,6 @@ proc ::context::Declare {} {
 		{cascade c4.reports {c4.reports.opening}}
 		{cascade c4.import {c4.import.pgn}}
 		{cascade c4.export {c4.export.pgn c4.export.lichess}}
-		c4.download_games
 		c4.save_changes
 		c4.readonly
 		-
@@ -3001,7 +2999,6 @@ proc ::context::Command {id object} {
 			return -options $options $result
 		}
 		c4.close { ::application::database::closeBase [dict get $object parent] [dict get $object base] }
-		c4.download_games { return [::action::run menu.tools.download] }
 		c4.save_changes {
 			set base [dict get $object base]
 			if {[file extension $base] eq ".pgn"} {

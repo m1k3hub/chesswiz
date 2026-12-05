@@ -287,20 +287,6 @@ proc ::application::assistant::PreparePlan {calls} {
 		set fn [dict get $call function]
 		set name [dict get $fn name]
 		set cargs [expr {[dict exists $fn arguments] ? [dict get $fn arguments] : {}}]
-		if {$name eq "download_games" && [info exists Priv(lastRequest)]
-		 && [string length [string trim $Priv(lastRequest)]]
-		 && ![regexp -nocase {\m(?:twic|week\s+in\s+chess|lichess|chess\.com|https?://|\.pgn|\.zip)\M} $Priv(lastRequest)]
-		 && (![dict exists $cargs source] || [dict get $cargs source] ni {tournament broadcast})
-		 && (![dict exists $cargs query] || [dict get $cargs query] eq "")
-		 && (![dict exists $cargs broadcast] || [dict get $cargs broadcast] eq "")
-		 && (![dict exists $cargs player] || [dict get $cargs player] eq "")
-		 && (![dict exists $cargs url] || [dict get $cargs url] eq "")
-		 && (![dict exists $cargs lichess] || [dict get $cargs lichess] eq "")} {
-			set name run_action
-			set cargs [dict create id menu.tools.download]
-			dict set call function name $name
-			dict set call function arguments $cargs
-		}
 		if {![dict exists $::action::Registry $name]} { error "unknown tool '$name'" }
 		set record [::action::get $name]
 		if {[dict get $record ai] eq "debug" && !$Priv(debug)} { error "'$name' requires debug mode" }

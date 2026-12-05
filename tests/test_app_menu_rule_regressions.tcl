@@ -28,21 +28,21 @@ tcltest::test rule-regression-no-game {R1 hides dynamic paste/merge/history rows
  set bad
 } -cleanup {destroy .rulegame} -result {}
 
-tcltest::test rule-regression-download {actual download backend removal hides C4 alias, Ask and tool} -setup {
+tcltest::test rule-regression-download {actual download backend removal hides Ask and assistant download tools} -setup {
  ::scidb::test::askscope::NewGame
  set base [::scidb::test::actions::fixture]
  ::action::run open_database [list path $base]
  set object [dict create base $base variant Normal]
- if {![::capability::present download] || ![dict get [::menu::state c4.download_games $object] visible]} {error {download positive precondition missing}}
- rename ::application::download::openActive ::application::download::openActive_ruleSaved
+ if {![::capability::present download]} {error {download positive precondition missing}}
+ rename ::application::download::run ::application::download::run_ruleSaved
 } -body {
  menu .ruledownload -tearoff 0
  ::context::Build C4 .ruledownload $object
  set ids [::scidb::test::askscope::MenuIds .ruledownload C4]
  set tools [lmap tool [::json::json2dict [::application::assistant::toolsJson]] {dict get $tool function name}]
- list [::capability::present download] [::scidb::test::askscope::RuleHidden {c4.download_games menu.tools.download download_games} $object] [expr {"c4.download_games" in $ids}] [expr {"download_games" in $tools}]
+ list [::capability::present download] [::scidb::test::askscope::RuleHidden {download_games search_tournaments} $object] [expr {"c4.download_games" in $ids}] [expr {"download_games" in $tools}]
 } -cleanup {
- rename ::application::download::openActive_ruleSaved ::application::download::openActive
+ rename ::application::download::run_ruleSaved ::application::download::run
  destroy .ruledownload
 } -result {0 {} 0 0}
 

@@ -235,7 +235,6 @@ set NationalLists "National / correspondence lists…"
 	set OpeningBookEditor			"Book Editor…"
 	set CorrespondenceGames			"Correspondence Games…"
 	set ICCFSettings					"ICCF Settings…"
-	set DownloadGames					"Download Games…"
 	set QuickSetup						"Quick Setup & Sync…"
 	set MigrateFolder					"Migrate ChessBase / PGN Folder…"
 	set UpdateMasterDb					"Update Master Database (TWIC)…"
@@ -548,7 +547,6 @@ proc ::menu::DefineTree {} {
 			[list sep] \
 			[list cmd menu.tools.engine_console EngineConsole] \
 			[list cmd menu.tools.import_games ImportGames] \
-			[list cmd menu.tools.download DownloadGames "" {::menu::ModulePresent download}] \
 			[list cmd menu.tools.onboarding QuickSetup "" {::menu::ModulePresent onboarding}] \
 			[list cmd menu.tools.update_master UpdateMasterDb "" {::menu::ModulePresent migrate}] \
 			[list sep] \
@@ -2605,7 +2603,6 @@ proc ::menu::OperationKind {id} {
         menu.training.engine_match { return engine-match }
         menu.analysis.review_engine { return review-engine }
         menu.tools.iccf { return iccf-settings }
-        menu.tools.download { return download }
         menu.training.training_set { return training-set }
         menu.tools.player_card { return private-card }
         menu.tools.correspondence { return correspondence }
@@ -2669,22 +2666,6 @@ proc ::menu::OperationSpec {id} {
             {scan {type integer default 300 range {1 10000}}}
             {depth {type integer default 14 range {1 64}}}
             {filename {type string default {}}}
-        }
-    }
-    if {$kind eq "download"} {
-        return {
-            {operation {type enum default {} enum {{} start cancel status}}}
-            {source {type enum default twic enum {twic lichess study broadcast player url}}}
-            {base {type string default {}}}
-            {issues {type integer default 1 range {1 100}}}
-            {lichess {type string default {}}}
-            {studies {type string default {}}}
-            {broadcast {type string default {}}}
-            {refresh {type integer default 0 range {0 1440}}}
-            {url {type string default {}}}
-            {site {type enum default Lichess enum {Lichess Chess.com}}}
-            {player {type string default {}}}
-            {months {type integer default 1 range {1 120}}}
         }
     }
     if {$kind eq "review-engine"} {
@@ -2811,7 +2792,7 @@ proc ::menu::OperationSpec {id} {
 }
 
 proc ::menu::OperationSupplied {id arguments} {
-	if {[OperationKind $id] in {endgame tactics repertoire keyboard pgn-options log engine-log play-engine engine-match review-engine iccf-settings download training-set private-card correspondence comparison engine-admin}} {
+	if {[OperationKind $id] in {endgame tactics repertoire keyboard pgn-options log engine-log play-engine engine-match review-engine iccf-settings training-set private-card correspondence comparison engine-admin}} {
 		return [expr {[dict exists $arguments operation] && [dict get $arguments operation] ne ""}]
 	}
 	if {[OperationKind $id] eq "book"} {
@@ -2858,7 +2839,7 @@ proc ::menu::WriteDatabaseFile {filename format encoding overwrite {base ""} {va
 
 proc ::menu::RunOperation {id arguments} {
 	set kind [OperationKind $id]
-    if {$kind in {play-engine engine-match review-engine iccf-settings download training-set private-card correspondence comparison engine-admin}} {
+    if {$kind in {play-engine engine-match review-engine iccf-settings training-set private-card correspondence comparison engine-admin}} {
         return [RunSessionOperation $kind $arguments]
     }
 	if {$kind in {keyboard pgn-options log engine-log}} { return [RunDialogOperation $kind $arguments] }
@@ -2987,7 +2968,7 @@ proc ::menu::WireOperations {} {
 		}
 		dict set rec args $spec
 		set kind [OperationKind $id]
-		if {$kind in {keyboard pgn-options log engine-log tactics repertoire play-engine engine-match review-engine iccf-settings download training-set private-card correspondence comparison engine-admin}} {
+		if {$kind in {keyboard pgn-options log engine-log tactics repertoire play-engine engine-match review-engine iccf-settings training-set private-card correspondence comparison engine-admin}} {
 			dict set rec doc "Run [dict get $rec label] with operation arguments; omit operation to open its window. Use the list or status operation where available to inspect current state."
 		}
 		if {$kind eq "engine-match"} {dict set rec validate ::menu::ValidateMatchArgs}
@@ -3313,7 +3294,6 @@ proc ::menu::Do {id} {
 		menu.tools.iccf { return [::iccf::xfcc::openSettings .application] }
 		menu.tools.engine_console { return [::engine::openEngineLog .application] }
 		menu.tools.import_games { return [::menu::dbImport .application [CurrentBase] pgn] }
-		menu.tools.download { return [::application::download::openActive .application] }
 		menu.tools.onboarding { return [::application::onboarding::open .application] }
 		menu.tools.update_master { return [::migrate::updateMasterDb .application] }
 		menu.file.migrate { return [::migrate::open .application] }
@@ -3610,22 +3590,6 @@ proc ::menu::RunSessionOperation {kind arguments} {
                 cancel { set ::ai::cql::Priv(cancel) 1 }
             }
             return [dict create running $::ai::cql::Priv(running)]
-        }
-        download {
-            switch -- $operation {
-                start {
-                    set base [dict get $arguments base]
-                    if {$base eq ""} { set base [CurrentBase] }
-                    set spec {}
-                    foreach key {source issues lichess studies broadcast refresh url site player months} {
-                        dict set spec -$key [dict get $arguments $key]
-                    }
-                    set ::menu::DownloadResult {}
-                    ::application::download::run $base $spec ::menu::DownloadDone
-                }
-                cancel { ::application::download::Close }
-            }
-            return [dict create running $::application::download::Priv(running) result $::menu::DownloadResult]
         }
         review-engine {
             switch -- $operation {

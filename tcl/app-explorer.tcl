@@ -47,7 +47,7 @@ set Unavailable	"not available (%s)"
 set FocusSamples "Study focus: compare sample sizes before interpreting percentages."
 set FocusResults "Study focus: compare historical result splits; they are not engine evaluations."
 set FocusExamples "Study focus: browse the listed example games for context."
-set NoToken		"No Lichess API token set. Create one at lichess.org/account/oauth/token (no permissions needed) and enter it in the Download Games dialog."
+set NoToken		"No Lichess API token set. Create one at lichess.org/account/oauth/token (no permissions needed) and enter it in Tools > Quick Setup & Sync\u2026."
 
 } ;# namespace mc
 

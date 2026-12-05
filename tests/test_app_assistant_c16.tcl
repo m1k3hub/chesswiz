@@ -11,7 +11,9 @@ tcltest::test c16-handler-receipt {successful registry calls survive missing/abs
  set savedAI [array get ::application::ai::Config]
  set savedProvider [array get ::ai::provider::Config]
  set savedRoute $::application::assistant::RouteMode
+ set savedStrict $::application::assistant::StrictBounds
  set ::application::assistant::RouteMode off
+ set ::application::assistant::StrictBounds 1
  set ::application::ai::Config(provider) stub
  rename ::ai::provider::chatAsync ::ai::provider::c16Chat
  proc ::ai::provider::chatAsync {messages tools callback} {
@@ -24,14 +26,14 @@ tcltest::test c16-handler-receipt {successful registry calls survive missing/abs
   if {$::c16::coverage eq "abstain"} {return {}}
   return [dict create coverage $::c16::coverage]
  }
- rename ::application::download::openActive ::c16::download
- proc ::application::download::openActive {args} {incr ::c16::entries;return {opened download chooser}}
+ rename ::application::onboarding::open ::c16::onboarding
+ proc ::application::onboarding::open {args} {incr ::c16::entries;return {opened quick setup}}
  rename ::dialog::saveFile ::c16::saveFile
  proc ::dialog::saveFile {args} {incr ::c16::entries;return {}}
 } -body {
  set out {}
  foreach {id request} {
-  menu.tools.download {Find every game Magnus Carlsen played in 2024 online.}
+  menu.tools.onboarding {Connect my Lichess or Chess.com account.}
   toolbar.database_switcher.0 {Create a new database called Test.}
  } {
   foreach coverage {supported missing abstain} {
@@ -55,8 +57,8 @@ tcltest::test c16-handler-receipt {successful registry calls survive missing/abs
  }
  list [llength $out] [lsort -unique $out]
 } -cleanup {
- rename ::application::download::openActive {}
- rename ::c16::download ::application::download::openActive
+ rename ::application::onboarding::open {}
+ rename ::c16::onboarding ::application::onboarding::open
  rename ::dialog::saveFile {}
  rename ::c16::saveFile ::dialog::saveFile
  rename ::ai::provider::chatAsync {}
@@ -70,6 +72,7 @@ tcltest::test c16-handler-receipt {successful registry calls survive missing/abs
  array unset ::ai::provider::Config
  array set ::ai::provider::Config $savedProvider
  set ::application::assistant::RouteMode $savedRoute
+ set ::application::assistant::StrictBounds $savedStrict
 } -result {18 1}
 
 tcltest::cleanupTests

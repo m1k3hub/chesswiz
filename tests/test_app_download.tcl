@@ -202,9 +202,9 @@ tcltest::test download-queue-failure {a failed fetch keeps its file out of the i
 	::scidb::test::download::cleanup
 } -result {0 1 0}
 
-# The dialog: opens with the three sources, and a TWIC start builds the
-# queue from a stubbed index page.
-tcltest::test download-dialog-twic {the dialog downloads TWIC issues and imports them} -setup {
+# Headless multi-issue TWIC download (standalone Download Games dialog was removed;
+# the Assistant handles online game downloads directly via ::application::download::run).
+tcltest::test download-dialog-twic {headless TWIC multi-issue download works and standalone dialog is removed} -setup {
 	::scidb::test::download::captureImport
 	set html {<a href="https://theweekinchess.com/zips/twic1663g.zip">twic1663g.zip</a>
 <a href="https://theweekinchess.com/zips/twic1662g.zip">twic1662g.zip</a>}
@@ -214,21 +214,24 @@ tcltest::test download-dialog-twic {the dialog downloads TWIC issues and imports
 		[list ok 1 data "PK...zip-bytes..." code 200]]
 } -body {
 	::scidb::test::download::isolated {
-		set dlg [::application::download::open .application test-download-base]
-		set have [list [winfo exists $dlg] [llength [info commands ::application::download::Start]]]
-		set ::application::download::Priv(source) twic
-		set ::application::download::Priv(issues) 2
-		::application::download::Start
+		set dialogRemoved [list \
+			[llength [info commands ::application::download::open]] \
+			[llength [info commands ::application::download::openActive]] \
+			[dict exists $::action::Registry menu.tools.download]]
+		set ::result {}
+		::application::download::run test-download-base {-source twic -issues 2} \
+			{apply {{r} {set ::result $r}}}
+		::scidb::test::download::tick
 		lassign [lindex $::scidb::test::download::importCalls 0] base files title encoding
-		list $have $base [llength $files] [string match {*1662-1663*} $title] $encoding \
+		list $dialogRemoved $base [llength $files] [string match {*1662-1663*} $title] $encoding \
 			[file exists [file join [::application::download::Dir] twic1663g.zip]] \
-			[winfo exists $dlg]
+			[dict get $::result ok]
 	}
 } -cleanup {
 	::scidb::test::download::unstubGet
 	::scidb::test::download::uncaptureImport
 	::scidb::test::download::cleanup
-} -result {{1 1} test-download-base 2 1 utf-8 1 0}
+} -result {{0 0 0} test-download-base 2 1 utf-8 1 1}
 
 # The headless entry used by the assistant: run() reports its result to a
 # callback and needs no dialog at all.

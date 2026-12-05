@@ -406,18 +406,14 @@ tcltest::test broadcast-dialog-imports {the round is fetched and imported} -setu
 		[list ok 1 data [::scidb::test::broadcast::roundPgn {AbCdEf12 GhIjKl34}] code 200]]
 } -body {
 	::scidb::test::broadcast::isolated {
-		set dlg [::application::download::open .application test-broadcast-base]
-		set ::application::download::Priv(source) broadcast
-		set ::application::download::Priv(broadcast) \
-			"https://lichess.org/broadcast/tournamentSlug/roundSlug/roundId"
-		::application::download::Start
+		::application::download::run test-broadcast-base \
+			[list -source broadcast -broadcast "https://lichess.org/broadcast/tournamentSlug/roundSlug/roundId"] {}
 		lassign [lindex $::scidb::test::broadcast::importCalls 0] base files title encoding text
 		set result [list $::scidb::test::broadcast::getCalls \
 			[lindex $::scidb::test::broadcast::getUrls 0] \
 			[llength $files] $title $encoding \
 			[string match {*AbCdEf12*} $text] \
-			[file exists [file join [::application::download::Dir] lichess-broadcast-roundId.pgn]] \
-			[winfo exists $dlg]]
+			[file exists [file join [::application::download::Dir] lichess-broadcast-roundId.pgn]]]
 		::application::download::Close
 		set result
 	}
@@ -425,7 +421,7 @@ tcltest::test broadcast-dialog-imports {the round is fetched and imported} -setu
 	::scidb::test::broadcast::unstubGet
 	::scidb::test::broadcast::uncaptureImport
 	::scidb::test::broadcast::cleanup
-} -result {1 https://lichess.org/api/broadcast/round/roundId.pgn 1 {Lichess broadcast import} utf-8 1 1 1}
+} -result {1 https://lichess.org/api/broadcast/round/roundId.pgn 1 {Lichess broadcast import} utf-8 1 1}
 
 tcltest::test broadcast-refresh-imports-only-new {the refresh imports only the new games} -setup {
 	::scidb::test::broadcast::captureImport
@@ -434,13 +430,8 @@ tcltest::test broadcast-refresh-imports-only-new {the refresh imports only the n
 		[list ok 1 data [::scidb::test::broadcast::roundPgn {AbCdEf12 GhIjKl34}] code 200]]
 } -body {
 	::scidb::test::broadcast::isolated {
-		set dlg [::application::download::open .application test-broadcast-base]
-		set ::application::download::Priv(source) broadcast
-		set ::application::download::Priv(broadcast) \
-			"https://lichess.org/broadcast/tournamentSlug/roundSlug/roundId"
-		set ::application::download::Priv(refreshOn) 1
-		set ::application::download::Priv(refresh) 1
-		::application::download::Start
+		::application::download::run test-broadcast-base \
+			[list -source broadcast -broadcast "https://lichess.org/broadcast/tournamentSlug/roundSlug/roundId" -refresh 1] {apply {{r} {}}}
 		# the refresh is a timer: it is fired here, without waiting a minute
 		set ::application::download::Priv(bcInterval) 1
 		::application::download::BroadcastRefresh
@@ -466,13 +457,8 @@ tcltest::test broadcast-refresh-timer {the refresh waits for its interval} -setu
 		[list ok 1 data [::scidb::test::broadcast::roundPgn {AbCdEf12 GhIjKl34}] code 200]]
 } -body {
 	::scidb::test::broadcast::isolated {
-		set dlg [::application::download::open .application test-broadcast-base]
-		set ::application::download::Priv(source) broadcast
-		set ::application::download::Priv(broadcast) \
-			"https://lichess.org/broadcast/tournamentSlug/roundSlug/roundId"
-		set ::application::download::Priv(refreshOn) 1
-		set ::application::download::Priv(refresh) 1
-		::application::download::Start
+		::application::download::run test-broadcast-base \
+			[list -source broadcast -broadcast "https://lichess.org/broadcast/tournamentSlug/roundSlug/roundId" -refresh 1] {apply {{r} {}}}
 		set timer $::application::download::Priv(bcTimer)
 		# the timer of a minute is replaced by one of a second
 		after cancel $timer
@@ -497,13 +483,8 @@ tcltest::test broadcast-cancel-stops-refresh {Cancel stops the refresh} -setup {
 		[list ok 1 data [::scidb::test::broadcast::roundPgn {AbCdEf12}] code 200]]
 } -body {
 	::scidb::test::broadcast::isolated {
-		set dlg [::application::download::open .application test-broadcast-base]
-		set ::application::download::Priv(source) broadcast
-		set ::application::download::Priv(broadcast) \
-			"https://lichess.org/broadcast/tournamentSlug/roundSlug/roundId"
-		set ::application::download::Priv(refreshOn) 1
-		set ::application::download::Priv(refresh) 1
-		::application::download::Start
+		::application::download::run test-broadcast-base \
+			[list -source broadcast -broadcast "https://lichess.org/broadcast/tournamentSlug/roundSlug/roundId" -refresh 1] {apply {{r} {}}}
 		set timer $::application::download::Priv(bcTimer)
 		::application::download::Close
 		list [expr {[string length $timer] > 0}] \

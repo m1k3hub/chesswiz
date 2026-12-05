@@ -585,7 +585,6 @@ foreach {id purpose keywords} {
 	menu.tools.engine_console "Open the engine console that shows the engine's raw messages." {engine console log uci messages output}
 	menu.tools.player_dictionary "Open the player dictionary with every known player." {player players dictionary names list}
 	menu.tools.player_card "Open a player's card with ratings and statistics." {player card profile rating statistics}
-	menu.tools.download "Open the dialog that downloads games from the internet." {download games internet online lichess fetch get}
 	menu.tools.import_games "Open the dialog that imports games into a database." {import games dialog pgn add}
 	menu.tools.correspondence "Open the correspondence games dialog." {correspondence iccf games dialog moves}
 	menu.tools.book "Open the opening book editor." {book opening editor polyglot}
@@ -1975,7 +1974,7 @@ dict set ::knowledge::Explicit game.new.giveaway [dict create purpose {Start an 
 
 # Reviewed native knowledge: database
 dict set ::knowledge::Explicit c4.close [dict create purpose {Close the selected database after checking for unsaved changes.} when {Use this when that database is no longer needed.} examples {{Close this selected database} {Finish with the database under this menu}}]
-dict set ::knowledge::Explicit c4.download_games [dict create purpose {Open the game-download workflow for the active database.} when {Use this to obtain published game collections.} examples {{Download games through the database menu} {Open the game downloader from this database}}]
+# c4.download_games removed — Assistant handles internet downloads directly.
 dict set ::knowledge::Explicit c4.export [dict create purpose {Show export destinations for games in the selected database view.} when {Use this to choose a file or study destination.} examples {{Show export choices for this database} {Choose where to send this database's games}}]
 dict set ::knowledge::Explicit c4.export.lichess [dict create purpose {Open study-upload options for the selected database view.} when {Use this to share a collection through a Lichess study.} examples {{Upload this database view to a study} {Share these database games as a study}}]
 dict set ::knowledge::Explicit c4.export.pgn [dict create purpose {Open text-file export for the selected database's games.} when {Use this to exchange the collection in portable game notation.} examples {{Export this database view as game text} {Write these database games to a portable text file}}]
@@ -2352,7 +2351,7 @@ dict set ::knowledge::Explicit menu.game.load_number when {When you know a game'
 dict set ::knowledge::Explicit menu.help.support when {When you want to contribute to continued application development.}
 dict set ::knowledge::Explicit menu.tools.book when {When inspecting or editing an opening book.}
 dict set ::knowledge::Explicit menu.tools.correspondence when {When managing games played by correspondence.}
-dict set ::knowledge::Explicit menu.tools.download when {When choosing an internet source from which to obtain games.}
+# menu.tools.download removed — Assistant handles internet downloads directly.
 dict set ::knowledge::Explicit menu.tools.engine_console when {When diagnosing the messages exchanged with a running engine.}
 dict set ::knowledge::Explicit menu.tools.iccf when {When configuring correspondence-server settings.}
 dict set ::knowledge::Explicit menu.tools.import_games when {When bringing games from another source into a database.}
@@ -2487,7 +2486,7 @@ dict set ::knowledge::Explicit c11.classify_comment purpose {Label the selected 
 dict set ::knowledge::Explicit c12.import_game purpose {Open the window for importing a game from PGN text.}
 dict set ::knowledge::Explicit c12.save.replace_moves purpose {Save the selected game tab by replacing its stored moves.}
 dict set ::knowledge::Explicit c3.merge purpose {Open choices for combining the selected database game with another game.}
-dict set ::knowledge::Explicit c4.download_games purpose {Open game downloads for the active database.}
+# c4.download_games removed.
 dict set ::knowledge::Explicit c4.search.current purpose {Search the database using the current game.}
 dict set ::knowledge::Explicit database_trend purpose {Summarize the active database's opening trends, results and most frequently played openings.}
 dict set ::knowledge::Explicit game-replace-moves purpose {Open saving options to replace the current game's stored moves.}

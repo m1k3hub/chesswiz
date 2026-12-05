@@ -37,7 +37,7 @@ proc ::capability::DefineAll {} {
 	Define annotate    {expr {[llength [info commands ::ai::annotate::toggle]] > 0}}
 	Define chooseengine {expr {[llength [info commands ::ai::engine::chooseDialog]] > 0}}
 	Define voice       {expr {[llength [info commands ::application::voice::toggle]] > 0}}
-	Define download    {expr {[llength [info commands ::application::download::openActive]] > 0}}
+	Define download    {expr {[llength [info commands ::application::download::run]] > 0}}
 	Define onboarding  {expr {[llength [info commands ::application::onboarding::open]] > 0}}
 	Define gamereview  {expr {[llength [info commands ::gamereview::open]] > 0}}
 	Define simplemode  {expr {[llength [info commands ::simplemode::toggle]] > 0}}
@@ -113,7 +113,7 @@ namespace eval ::capability {
 		board3d {view.board3d.open}
 		brief {opponent_brief menu.training.brief}
 		chooseengine {menu.analysis.review_engine}
-		download {download_games menu.tools.download c4.download_games}
+		download {download_games search_tournaments}
 		embed3d {view.board3d.embed}
 		endtrainer {menu.training.endgame}
 		enginematch {menu.training.engine_match}
