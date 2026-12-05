@@ -467,6 +467,13 @@ proc addMove {confirmWindowType san args} {
 		return ""
 	}
 
+	# Full-Power Assistant Socratic Blunder Drill grades board moves directly.
+	if {[llength [info commands ::application::assistant::coach::drillActive?]]
+	 && [::application::assistant::coach::drillActive?]} {
+		::application::assistant::coach::onBoardMove $san
+		return ""
+	}
+
 	if {[::scidb::game::position atEnd?]} {
 		::application::pgn::ensureScratchGame
 		set action "append"

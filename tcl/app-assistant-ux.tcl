@@ -463,6 +463,27 @@ proc ::application::assistant::PostTurnChips {} {
 			lappend chips [list "Play best move" [list ::application::assistant::RunFollowup "let the engine play 1 move" engine_play {moves 1}]]
 			lappend chips [list "Open Analysis pane" [list ::application::assistant::RunFollowup "start engine analysis" start_engine {}]]
 		}
+		what_if {
+			lappend chips [list "Play refutation on board" [list ::application::assistant::coach::ClickWhatIfChip refutation]]
+			lappend chips [list "Show best line on board" [list ::application::assistant::coach::ClickWhatIfChip best]]
+		}
+		coach_drill {
+			if {[llength [info commands ::application::assistant::coach::drillActive?]]
+			 && [::application::assistant::coach::drillActive?]} {
+				lappend chips [list "Socratic Hint" [list ::application::assistant::coach::ClickDrillAction hint]]
+				lappend chips [list "Show Best Move" [list ::application::assistant::coach::ClickDrillAction reveal]]
+				lappend chips [list "Next Blunder \u25b6" [list ::application::assistant::coach::ClickDrillAction next]]
+				lappend chips [list "End Drill" [list ::application::assistant::coach::ClickDrillAction stop]]
+			}
+		}
+		publish_coach_card {
+			if {[info exists ::application::assistant::coach::Priv(lastCardUrl)]
+			 && $::application::assistant::coach::Priv(lastCardUrl) ne ""} {
+				set u $::application::assistant::coach::Priv(lastCardUrl)
+				lappend chips [list "Open Share Card" [list ::share::OpenUrl $u]]
+				lappend chips [list "Copy Share Link" [list apply {{url} {catch {clipboard clear; clipboard append -- $url}; ::application::assistant::Append info "Copied $url to clipboard."}} $u]]
+			}
+		}
 		open_game {
 			lappend chips [list "Where did it go wrong?" [list ::application::assistant::QuickAsk "Where did it go wrong in this game?"]]
 			lappend chips [list "Explain position" [list ::application::assistant::QuickAsk "Explain this position"]]

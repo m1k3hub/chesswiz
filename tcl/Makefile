@@ -278,6 +278,7 @@ SOURCES = \
 	app-assistant-offers.tcl \
 	app-assistant-workflows.tcl \
 	app-assistant-automate.tcl \
+	app-assistant-coach.tcl \
 	app-assistant-jobs.tcl \
 	app-assistant-panel.tcl \
 	app-diagnose.tcl \

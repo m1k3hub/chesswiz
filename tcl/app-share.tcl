@@ -176,7 +176,7 @@ proc ::share::copyDiagnostics {parent} {
 # Interactive Single-File HTML Game Card Generator.
 # ----------------------------------------------------------------------
 
-proc ::share::renderGameCard {header plies {reviewResults {}} {reviewSummary {}}} {
+proc ::share::renderGameCard {header plies {reviewResults {}} {reviewSummary {}} {coachMeta {}}} {
 	set white [expr {[dict exists $header white] && [dict get $header white] ne "" ? [dict get $header white] : "White"}]
 	set black [expr {[dict exists $header black] && [dict get $header black] ne "" ? [dict get $header black] : "Black"}]
 	set res   [expr {[dict exists $header result] && [dict get $header result] ne "" ? [dict get $header result] : "*"}]
@@ -184,18 +184,24 @@ proc ::share::renderGameCard {header plies {reviewResults {}} {reviewSummary {}}
 	set date  [expr {[dict exists $header date] ? [dict get $header date] : ""}]
 	set eco   [expr {[dict exists $header eco] ? [dict get $header eco] : ""}]
 
+	set coachHeadline [expr {[dict exists $coachMeta headline] ? [string trim [dict get $coachMeta headline]] : ""}]
+	set coachSummary  [expr {[dict exists $coachMeta summary]  ? [string trim [dict get $coachMeta summary]]  : ""}]
+	set coachPersona  [expr {[dict exists $coachMeta persona] && [string trim [dict get $coachMeta persona]] ne "" ? [string trim [dict get $coachMeta persona]] : "Chesswiz Coach"}]
+	set coachNotes    [expr {[dict exists $coachMeta notes] ? [dict get $coachMeta notes] : {}}]
+
 	set startFen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 	if {[llength $plies]} {
 		set startFen [lindex [lindex $plies 0] 2]
 	}
 
-	# Build JS moves array: [{san, fenAfter, badge, badgeCol, evalStr, cp, verdict, bestSan}]
+	# Build JS moves array: [{san, fen, b, c, e, cp, v, best, note}]
 	set jsMoves {}
 	set revByPly [dict create]
 	foreach r $reviewResults {
 		dict set revByPly [dict get $r ply] $r
 	}
 
+	set keyPills {}
 	set n [llength $plies]
 	for {set i 0} {$i < $n} {incr i} {
 		lassign [lindex $plies $i] _ san fenBefore
@@ -218,7 +224,16 @@ proc ::share::renderGameCard {header plies {reviewResults {}} {reviewSummary {}}
 			set verdict [dict get $r verdict]
 			set bestSan [dict get $r bestSan]
 		}
-		lappend jsMoves "\{san:[JsonEscape $san],fen:[JsonEscape $fenAfter],b:[JsonEscape $badge],c:[JsonEscape $col],e:[JsonEscape $evStr],cp:$cp,v:[JsonEscape $verdict],best:[JsonEscape $bestSan]\}"
+		set note ""
+		if {[dict exists $coachNotes $i]} {
+			set note [string trim [dict get $coachNotes $i]]
+		}
+		if {$note ne ""} {
+			set mnum "[expr {($i / 2) + 1}][expr {$i % 2 == 0 ? {.} : {...}}]"
+			set bStr [expr {$badge in {! ?! ? !? ??} ? " $badge" : ""}]
+			lappend keyPills "<button class=\"kpill\" onclick=\"go($i)\">[HtmlEscape "${mnum}${san}${bStr}"]</button>"
+		}
+		lappend jsMoves "\{san:[JsonEscape $san],fen:[JsonEscape $fenAfter],b:[JsonEscape $badge],c:[JsonEscape $col],e:[JsonEscape $evStr],cp:$cp,v:[JsonEscape $verdict],best:[JsonEscape $bestSan],note:[JsonEscape $note]\}"
 	}
 	set movesJson "\[[join $jsMoves ,]\]"
 
@@ -227,6 +242,17 @@ proc ::share::renderGameCard {header plies {reviewResults {}} {reviewSummary {}}
 		set wa [format "%.1f%%" [dict get $reviewSummary whiteAccuracy]]
 		set ba [format "%.1f%%" [dict get $reviewSummary blackAccuracy]]
 		set accHtml "<div class=\"acc\"><span class=\"acc-box\">White Accuracy: <strong>$wa</strong></span><span class=\"acc-box\">Black Accuracy: <strong>$ba</strong></span></div>"
+	}
+
+	set coachHtml ""
+	if {$coachHeadline ne "" || $coachSummary ne ""} {
+		set hPart [expr {$coachHeadline ne "" ? "<div class=\"coach-head\">[HtmlEscape $coachHeadline]</div>" : ""}]
+		set sPart [expr {$coachSummary ne "" ? "<div class=\"coach-sum\">[HtmlEscape $coachSummary]</div>" : ""}]
+		set coachHtml "<div class=\"coach-banner\"><span class=\"coach-tag\">[HtmlEscape $coachPersona]</span>$hPart$sPart</div>"
+	}
+	set pillsHtml ""
+	if {[llength $keyPills]} {
+		set pillsHtml "<div class=\"kpills\"><span class=\"kpill-lbl\">Key Moments:</span>[join $keyPills " "]</div>"
 	}
 
 	set metaParts {}
@@ -253,6 +279,16 @@ proc ::share::renderGameCard {header plies {reviewResults {}} {reviewSummary {}}
   .acc { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
   .acc-box { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 6px 12px; font-size: 13px; }
   .acc-box strong { color: #38bdf8; font-size: 15px; }
+  .coach-banner { background: linear-gradient(125deg, #132c22, #0f172a); border: 1px solid #2f7d5c; border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; }
+  .coach-tag { display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #6ee7b7; background: rgba(16,185,129,.16); border: 1px solid rgba(52,211,153,.35); border-radius: 999px; padding: 2px 9px; margin-bottom: 6px; }
+  .coach-head { font-size: 16px; font-weight: 700; color: #f8fafc; margin-bottom: 4px; }
+  .coach-sum { font-size: 13.5px; color: #cbd5e1; line-height: 1.5; }
+  .kpills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .kpill-lbl { font-size: 12px; color: #94a3b8; font-weight: 600; margin-right: 4px; }
+  .kpill { background: #0f172a; color: #e2e8f0; border: 1px solid #2f7d5c; border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600; }
+  .kpill:hover { background: #1f5b43; }
+  .note-box { background: #132c22; border-left: 3px solid #34d399; border-radius: 6px; padding: 9px 11px; margin-bottom: 8px; font-size: 13.5px; color: #ecfdf5; line-height: 1.48; display: none; }
+  .mv.has-note { border-bottom: 2px dotted #34d399; }
   .layout { display: grid; grid-template-columns: minmax(280px, 384px) 1fr; gap: 20px; align-items: start; }
   @media (max-width: 720px) { .layout { grid-template-columns: 1fr; } }
   .board { width: 100%; aspect-ratio: 1; display: grid; grid-template-columns: repeat(8, 1fr); border: 2px solid #475569; border-radius: 6px; overflow: hidden; user-select: none; }
@@ -278,7 +314,9 @@ proc ::share::renderGameCard {header plies {reviewResults {}} {reviewSummary {}}
 <div class="card">
   <h1>$titleHtml</h1>
   <div class="meta">$metaLine</div>
+  $coachHtml
   $accHtml
+  $pillsHtml
   <div class="layout">
     <div>
       <div id="board" class="board" aria-label="Chessboard"></div>
@@ -292,6 +330,7 @@ proc ::share::renderGameCard {header plies {reviewResults {}} {reviewSummary {}}
     </div>
     <div>
       <svg id="graph" viewBox="0 0 440 92" preserveAspectRatio="none"></svg>
+      <div id="note" class="note-box"></div>
       <div id="verdict" class="verdict">Use &#9664;/&#9654; or click any move to step through the game.</div>
       <div id="moves" class="moves"></div>
     </div>
@@ -351,11 +390,14 @@ function renderMoves() {
   let html = '';
   MOVES.forEach((m, i) => {
     if (i % 2 === 0) html += '<span class="mnum">' + (Math.floor(i/2)+1) + '.</span>';
-    const cls = i === cur ? 'mv cur' : 'mv';
+    const cls = 'mv' + (i === cur ? ' cur' : '') + (m.note ? ' has-note' : '');
     const b = m.b && ['!','?!','?','!?','??'].includes(m.b) ? '<span class="badge" style="background:'+m.c+'">'+m.b+'</span>' : '';
     html += '<span class="'+cls+'" onclick="go('+i+')">'+m.san+b+'</span> ';
   });
   el.innerHTML = html;
+  const nb = document.getElementById('note');
+  if (cur >= 0 && MOVES[cur].note) { nb.style.display = 'block'; nb.textContent = MOVES[cur].note; }
+  else { nb.style.display = 'none'; nb.textContent = ''; }
   const v = document.getElementById('verdict');
   if (cur < 0) v.textContent = 'Start position — use arrows or click a move to replay.';
   else v.textContent = MOVES[cur].v || ((Math.floor(cur/2)+1) + (cur%2===0?'. ':'... ') + MOVES[cur].san + (MOVES[cur].e ? ' ('+MOVES[cur].e+')' : ''));
@@ -380,8 +422,8 @@ go(-1);
 }
 
 
-proc ::share::exportGameCard {filepath header plies {reviewResults {}} {reviewSummary {}}} {
-	set html [renderGameCard $header $plies $reviewResults $reviewSummary]
+proc ::share::exportGameCard {filepath header plies {reviewResults {}} {reviewSummary {}} {coachMeta {}}} {
+	set html [renderGameCard $header $plies $reviewResults $reviewSummary $coachMeta]
 	file mkdir [file dirname [file normalize $filepath]]
 	set fh [::open $filepath w]
 	fconfigure $fh -encoding utf-8
@@ -437,7 +479,7 @@ proc ::share::exportCurrentGame {parent {reviewResults {}} {reviewSummary {}}} {
 # Privacy-first: ONLY uploads this single game's moves/evals on explicit click.
 # ----------------------------------------------------------------------
 
-proc ::share::buildCardPayload {header plies {reviewResults {}} {reviewSummary {}}} {
+proc ::share::buildCardPayload {header plies {reviewResults {}} {reviewSummary {}} {coachMeta {}}} {
 	array set revByPly {}
 	foreach r $reviewResults {
 		if {[dict exists $r ply]} { set revByPly([dict get $r ply]) $r }
@@ -448,6 +490,11 @@ proc ::share::buildCardPayload {header plies {reviewResults {}} {reviewSummary {
 	set event  [expr {[dict exists $header event]  ? [dict get $header event]  : ""}]
 	set date   [expr {[dict exists $header date]   ? [dict get $header date]   : ""}]
 	set eco    [expr {[dict exists $header eco]    ? [dict get $header eco]    : ""}]
+
+	set coachHeadline [expr {[dict exists $coachMeta headline] ? [string trim [dict get $coachMeta headline]] : ""}]
+	set coachSummary  [expr {[dict exists $coachMeta summary]  ? [string trim [dict get $coachMeta summary]]  : ""}]
+	set coachPersona  [expr {[dict exists $coachMeta persona]  ? [string trim [dict get $coachMeta persona]]  : ""}]
+	set coachNotes    [expr {[dict exists $coachMeta notes]    ? [dict get $coachMeta notes] : {}}]
 
 	set moveObjs {}
 	set plyIdx 0
@@ -472,9 +519,14 @@ proc ::share::buildCardPayload {header plies {reviewResults {}} {reviewSummary {
 			if {[dict exists $r bestSan]}        { set best [dict get $r bestSan] }
 			if {[dict exists $r verdict]}        { set verdict [dict get $r verdict] }
 		}
-		lappend moveObjs [format {{"san":%s,"fen":%s,"cls":%s,"ev":%s,"cp":%d,"best":%s,"verdict":%s}} \
+		set note ""
+		if {[dict exists $coachNotes $plyIdx]} {
+			set note [string trim [dict get $coachNotes $plyIdx]]
+		}
+		set notePart [expr {$note ne "" ? [format {,"note":%s} [JsonEscape $note]] : ""}]
+		lappend moveObjs [format {{"san":%s,"fen":%s,"cls":%s,"ev":%s,"cp":%d,"best":%s,"verdict":%s%s}} \
 			[JsonEscape $san] [JsonEscape $fenAfter] [JsonEscape $cls] \
-			[JsonEscape $ev] [expr {int($cp)}] [JsonEscape $best] [JsonEscape $verdict]]
+			[JsonEscape $ev] [expr {int($cp)}] [JsonEscape $best] [JsonEscape $verdict] $notePart]
 		incr plyIdx
 	}
 
@@ -484,12 +536,18 @@ proc ::share::buildCardPayload {header plies {reviewResults {}} {reviewSummary {
 		set ba [format "%.1f" [dict get $reviewSummary blackAccuracy]]
 		set sumJson [format {{"whiteAccuracy":%s,"blackAccuracy":%s}} $wa $ba]
 	}
+	set coachJson "null"
+	if {$coachHeadline ne "" || $coachSummary ne ""} {
+		if {$coachPersona eq ""} { set coachPersona "Chesswiz Coach" }
+		set coachJson [format {{"headline":%s,"summary":%s,"persona":%s}} \
+			[JsonEscape $coachHeadline] [JsonEscape $coachSummary] [JsonEscape $coachPersona]]
+	}
 	set hasEval [expr {[array size revByPly] > 0 ? "true" : "false"}]
 
-	return [format {{"header":{"white":%s,"black":%s,"result":%s,"event":%s,"date":%s,"eco":%s},"summary":%s,"hasEval":%s,"moves":[%s]}} \
+	return [format {{"header":{"white":%s,"black":%s,"result":%s,"event":%s,"date":%s,"eco":%s},"summary":%s,"coach":%s,"hasEval":%s,"moves":[%s]}} \
 		[JsonEscape $white] [JsonEscape $black] [JsonEscape $result] \
 		[JsonEscape $event] [JsonEscape $date] [JsonEscape $eco] \
-		$sumJson $hasEval [join $moveObjs ","]]
+		$sumJson $coachJson $hasEval [join $moveObjs ","]]
 }
 
 
@@ -553,7 +611,7 @@ proc ::share::publishGameCard {parent header plies {reviewResults {}} {reviewSum
 	variable PublishApiUrl
 	variable Priv
 
-	array set opts [list -postCmd "" -confirm 1 -doneCmd ""]
+	array set opts [list -postCmd "" -confirm 1 -doneCmd "" -coachMeta {}]
 	array set opts $args
 
 	if {![llength $plies]} {
@@ -563,13 +621,13 @@ proc ::share::publishGameCard {parent header plies {reviewResults {}} {reviewSum
 		set ans [tk_messageBox -parent $parent -type yesno -icon question \
 			-title "Publish Shareable Game Card" \
 			-message "Publish this game to chesswizapp.com/c/\u2026?" \
-			-detail "Only this single game's moves, headers, and evaluation data are uploaded (kept for 180 days). No other games or private files ever leave your computer."]
+			-detail "Only this single game's moves, headers, evaluation data, and coach notes are uploaded (kept for 180 days). No other games or private files ever leave your computer."]
 		if {$ans ne "yes"} {
 			return [dict create ok 0 cancelled 1]
 		}
 	}
 
-	set json [buildCardPayload $header $plies $reviewResults $reviewSummary]
+	set json [buildCardPayload $header $plies $reviewResults $reviewSummary $opts(-coachMeta)]
 	set cb [list ::share::OnPublishReply $parent $opts(-doneCmd)]
 	if {$opts(-postCmd) ne ""} {
 		after 0 [list {*}$opts(-postCmd) $PublishApiUrl $json $cb]
@@ -612,7 +670,8 @@ proc ::share::OnPublishReply {parent doneCmd result} {
 
 
 proc ::share::ShowPublishedLinkDialog {parent url} {
-	set dlg [winfo toplevel $parent].__published_card__
+	set top [winfo toplevel $parent]
+	set dlg [expr {$top eq "." ? ".__published_card__" : "${top}.__published_card__"}]
 	if {[winfo exists $dlg]} { destroy $dlg }
 	toplevel $dlg -class Scidb
 	wm title $dlg "Game Card Published"
@@ -680,7 +739,8 @@ proc ::share::checkUpdates {parent args} {
 	array set opts [list -getCmd ""]
 	array set opts $args
 
-	set dlg [winfo toplevel $parent].__updates__
+	set top [winfo toplevel $parent]
+	set dlg [expr {$top eq "." ? ".__updates__" : "${top}.__updates__"}]
 	if {[winfo exists $dlg]} {
 		wm deiconify $dlg
 		raise $dlg

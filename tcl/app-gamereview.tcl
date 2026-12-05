@@ -52,6 +52,7 @@ namespace eval mc {
 	set PrevMistake		"\u25c0 Prev Mistake"
 	set NextMistake		"Next Mistake \u25b6"
 	set RetryBtn		"Retry My Mistakes"
+	set CoachDrillBtn	"Coach Me"
 	set AnnotateBtn		"Annotate Game"
 	set AskAiBtn		"Ask AI"
 	set FilterKey		"Key Moments"
@@ -745,10 +746,11 @@ proc ::gamereview::open {parent args} {
 	ttk::button $acts.prev -text $mc::PrevMistake -command [namespace code { JumpMistake -1 }]
 	ttk::button $acts.next -text $mc::NextMistake -command [namespace code { JumpMistake 1 }]
 	ttk::button $acts.retry -text $mc::RetryBtn -command [namespace code StartRetry]
+	ttk::button $acts.coach -text $mc::CoachDrillBtn -command [namespace code OnCoachDrill]
 	ttk::button $acts.ann -text $mc::AnnotateBtn -command [namespace code OnAnnotateGame]
 	ttk::button $acts.ai -text $mc::AskAiBtn -command [namespace code OnAskAi]
 	pack $acts.prev $acts.next -side left -padx {0 5}
-	pack $acts.retry -side left -padx {4 5}
+	pack $acts.retry $acts.coach -side left -padx {4 5}
 	pack $acts.ai $acts.ann -side right -padx {5 0}
 	pack $acts -fill x
 
@@ -810,10 +812,11 @@ proc ::gamereview::open {parent args} {
 
 	# --- Footer ---
 	set foot [ttk::frame $root.foot]
-	ttk::button $foot.share   -text "Share Game Card (HTML)\u2026" -command [namespace code OnShareCard]
-	ttk::button $foot.publish -text "Publish Share Link\u2026"     -command [namespace code OnPublishCard]
-	ttk::button $foot.close   -text $mc::CloseBtn -command [namespace code close]
-	pack $foot.share $foot.publish -side left -padx {0 6}
+	ttk::button $foot.share     -text "Share Game Card (HTML)\u2026" -command [namespace code OnShareCard]
+	ttk::button $foot.publish   -text "Publish Share Link\u2026"     -command [namespace code OnPublishCard]
+	ttk::button $foot.coachcard -text "AI Coach Card\u2026"          -command [namespace code OnPublishCoachCard]
+	ttk::button $foot.close     -text $mc::CloseBtn -command [namespace code close]
+	pack $foot.share $foot.publish $foot.coachcard -side left -padx {0 6}
 	pack $foot.close -side right
 	pack $foot -fill x -pady {8 0}
 
@@ -1527,6 +1530,29 @@ proc ::gamereview::OnAskAi {} {
 	}
 	if {[llength [info commands ::application::assistant::ask]]} {
 		catch { ::application::assistant::ask $prompt }
+	}
+}
+
+
+proc ::gamereview::OnCoachDrill {} {
+	variable Priv
+	if {[llength [info commands ::application::assistant::coach::startFromReview]]} {
+		::application::assistant::coach::startFromReview $Priv(side)
+	}
+}
+
+
+proc ::gamereview::OnPublishCoachCard {} {
+	variable Priv
+	if {[llength [info commands ::application::assistant::show]]} {
+		catch { ::application::assistant::show }
+	}
+	set modelOk [expr {[llength [info commands ::application::assistant::ModelConfigured?]]
+		&& [::application::assistant::ModelConfigured?]}]
+	if {$modelOk && [llength [info commands ::application::assistant::ask]]} {
+		::application::assistant::ask "Review this game like a sharp, friendly chess coach: write a headline, a brief Coach's Takeaway, add human notes on the 3-4 biggest turning points, and publish a Coach-Annotated Share Card link."
+	} else {
+		OnPublishCard
 	}
 }
 
