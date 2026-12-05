@@ -83,7 +83,9 @@ tcltest::test c19-model-memory {the model cannot launder remembered opening move
  set savedAI [array get ::application::ai::Config]
  set savedProvider [array get ::ai::provider::Config]
  set route $::application::assistant::RouteMode
+ set savedStrict $::application::assistant::StrictBounds
  set ::application::assistant::RouteMode off
+ set ::application::assistant::StrictBounds 1
  set ::application::ai::Config(provider) stub
 } -body {
  set checks {}
@@ -115,6 +117,7 @@ tcltest::test c19-model-memory {the model cannot launder remembered opening move
  array unset ::ai::provider::Config
  array set ::ai::provider::Config $savedProvider
  set ::application::assistant::RouteMode $route
+ set ::application::assistant::StrictBounds $savedStrict
 } -result {1 1}
 tcltest::test c19-opening-line {a named opening's moves come from the ECO table and may then be set up} -setup {
  array set savedOL [array get ::application::assistant::Priv]

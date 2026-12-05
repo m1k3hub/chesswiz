@@ -435,6 +435,12 @@ proc ::application::assistant::PostTurnChips {} {
 	variable Priv
 	set chips {}
 
+	# 0. One-click Continue chip whenever a long multi-step turn gracefully wrapped up at maxRounds
+	if {[info exists Priv(hitRoundLimit)] && $Priv(hitRoundLimit)} {
+		set Priv(hitRoundLimit) 0
+		lappend chips [list "Continue" [list ::application::assistant::QuickAsk "Continue where you left off."]]
+	}
+
 	# 1. One-click Undo chip whenever this turn recorded a reversible change
 	if {[info exists Priv(turnUndoId)] && $Priv(turnUndoId) ne ""} {
 		set uid $Priv(turnUndoId)

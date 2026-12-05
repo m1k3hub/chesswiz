@@ -96,10 +96,11 @@ proc ::application::assistant::Step {round} {
 	if {![info exists Priv(replyTimeout)]} {
 		set Priv(replyTimeout) $::ai::provider::Config(timeoutMs)
 	}
-	::ai::provider::configure -timeout [expr {min($Priv(replyTimeout), 30000)}]
+	::ai::provider::configure -timeout [expr {min($Priv(replyTimeout), 90000)}]
 
-	# the last round offers no tools, so the model has to answer in prose
-	set tools [expr {$round + 1 < $Priv(maxRounds) ? [toolsJson] : ""}]
+	# the last round (or graceful wrap-up) offers no tools, so the model answers in prose
+	set wrapUp [expr {[info exists Priv(wrapUp)] && $Priv(wrapUp)}]
+	set tools [expr {!$wrapUp && $round + 1 < $Priv(maxRounds) ? [toolsJson] : ""}]
 	if {[info exists Priv(resultFacts)] && $Priv(resultFacts) ne ""} {
 		# The facts are complete: ask only for prose, with a bounded wait.
 		lappend messages [dict create role system content $ResultProseInstructions]
@@ -174,8 +175,9 @@ proc ::application::assistant::OnReplyImpl {round result} {
 
 	set msg [dict get $result message]
 	incr round
+	variable StrictBounds
 	if {[TurnRefused]} { DeclineTurn $round; return }
-	if {[dict exists $msg content] && [ReplyDeclines [dict get $msg content]]} {
+	if {$StrictBounds && [dict exists $msg content] && [ReplyDeclines [dict get $msg content]]} {
 		if {[ExecutedReply] ne ""} {
 			Finish [dict create ok 1 message [dict create content [ExecutedReply]]] $round
 			return
@@ -244,7 +246,9 @@ proc ::application::assistant::AnnouncesStep {text} {
 # out as text instead of making it.
 proc ::application::assistant::ClaimsAction {text} {
 	variable Actions
+	variable StrictBounds
 	if {[string match "*```json*" $text]} { return 1 }
+	if {!$StrictBounds} { return 0 }
 	# a tool named instead of called
 	foreach name [dict keys $Actions] {
 		if {[regexp "\\m$name\\M" $text]} { return 1 }
@@ -783,10 +787,20 @@ proc ::application::assistant::UngroundedFacts {text toolText request} {
 }
 
 
-# The round limit stopped the request: say so plainly (VAL-AI-002), and end
-# the turn on the bounded line, so nothing the model said unasked stands.
+# The round limit was reached: in Full-Power mode, ask the model once without
+# tools to summarize everything accomplished so far and offer to continue
+# (with a 1-click Continue chip), instead of failing the turn. In opt-in
+# StrictBounds mode, end immediately with the bounded error (VAL-AI-002).
 proc ::application::assistant::RoundLimit {round} {
 	variable Priv
+	variable StrictBounds
+	if {!$StrictBounds && (![info exists Priv(wrapUp)] || !$Priv(wrapUp))} {
+		set Priv(wrapUp) 1
+		set Priv(hitRoundLimit) 1
+		lappend Priv(messages) [dict create role user content "(Chesswiz: step budget reached for this turn. Summarize clearly what you have completed and found so far, and briefly mention what remains if the user clicks Continue.)"]
+		Step $round
+		return
+	}
 	set limit [format $::application::assistant::mc::TooManyRounds $Priv(maxRounds)]
 	Append error $limit
 	Finish [dict create ok 0 error $limit toolError 1] $round

@@ -28,8 +28,8 @@ dict set Actions run_job {
 	::application::assistant::DoRunJob
 }
 
-# the rounds a job's request may use (a plan of up to 6 steps plus answers)
-variable JobRounds 14
+# the rounds a job's request may use (a multi-step job plus follow-ups)
+variable JobRounds 30
 
 proc CorrespondenceChangesState {arguments} {
 	return [expr {[dict exists $arguments action] && [dict get $arguments action] eq "open"}]

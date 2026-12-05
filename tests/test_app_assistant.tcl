@@ -460,7 +460,7 @@ tcltest::test assistant-debug-inspection {in debug mode the model can read procs
 		}
 	}
 	list [string match "proc ::application::openPane [list $spec] *" $src] $var [llength [split $procs \n]]
-} -result {1 {maxRounds = 8} 3}
+} -result {1 {maxRounds = 25} 3}
 
 tcltest::test assistant-eval-needs-confirm {eval_tcl runs only the script the user allowed} -body {
 	set ::application::assistant::Priv(debug) 1
@@ -480,7 +480,7 @@ tcltest::test assistant-long-replies-truncated {a huge tool reply is cut} -body 
 	set ::scidb::test::assistant::big [string repeat x 20000]
 	set reply [::application::assistant::runTool read_variable {name ::scidb::test::assistant::big}]
 	set ::application::assistant::Priv(debug) 0
-	list [expr {[string length $reply] < 7000}] [string match "*(truncated)" $reply]
+	list [expr {[string length $reply] < 17000}] [string match "*(truncated)" $reply]
 } -result {1 1}
 
 # --- read-only queries over a small database ----------------------------

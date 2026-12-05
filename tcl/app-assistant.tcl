@@ -799,7 +799,16 @@ release_grab and cancel_timer change the running program; use them only when the
 user asks, after the evidence shows what is stuck.}
 
 # Replies longer than this are cut, so one tool cannot flood the context.
-variable MaxReply 6000
+variable MaxReply 16000
+
+# Default per-turn tool-call round budget (configurable via SCIDB_AI_MAX_ROUNDS).
+variable DefaultMaxRounds 25
+if {[info exists ::env(SCIDB_AI_MAX_ROUNDS)]
+ && [string is integer -strict $::env(SCIDB_AI_MAX_ROUNDS)]
+ && $::env(SCIDB_AI_MAX_ROUNDS) >= 4
+ && $::env(SCIDB_AI_MAX_ROUNDS) <= 100} {
+	set DefaultMaxRounds $::env(SCIDB_AI_MAX_ROUNDS)
+}
 
 # Where a tool's feature lives in the menus: added to its reply as a
 # "menu:" line, which the model passes on (docs/ai/ASSISTANT_COVERAGE_MAP.md P2).
@@ -851,7 +860,9 @@ array set Priv {
 	status		{}
 	messages		{}
 	busy			0
-	maxRounds	8
+	maxRounds	25
+	wrapUp		0
+	hitRoundLimit 0
 	backup		0
 	histPos		-1
 	histPrefix	{}
@@ -924,7 +935,10 @@ proc ::application::assistant::ask {request args} {
 	set Priv(observer) $opts(-observer)
 	set Priv(reqconfirm) $opts(-confirm)
 	# a job (run_job) raises it for its own request
-	set Priv(maxRounds) 8
+	variable DefaultMaxRounds
+	set Priv(maxRounds) $DefaultMaxRounds
+	set Priv(wrapUp) 0
+	set Priv(hitRoundLimit) 0
 	set Priv(nudged) 0
 	set Priv(continued) 0
 	set Priv(lastFacts) ""

@@ -10,14 +10,14 @@ tcltest::test jobs-offered {run_job is offered to the model} -body {
 } -result 1
 
 tcltest::test jobs-prepare {prepare plans the opponent's record, lines, brief, report and games} -body {
-	set ::application::assistant::Priv(maxRounds) 8
+	set ::application::assistant::Priv(maxRounds) 25
 	set reply [::application::assistant::runTool run_job {job prepare name {Carlsen, Magnus} colour black}]
 	list [regexp -all -line {^\d\. } $reply] \
 		[string match {*opponent_brief {"name":"Carlsen, Magnus","colour":"black"}*} $reply] \
 		[string match {*search_games {"player":"Carlsen, Magnus","color":"black"}*} $reply] \
 		[string match {*6. their games in the game list: show_search {}*} $reply] \
 		$::application::assistant::Priv(maxRounds)
-} -result {6 1 1 1 14}
+} -result {6 1 1 1 30}
 
 tcltest::test jobs-need-me {jobs about the user need the user's name} -body {
 	set saved $::application::ai::Settings(me)
@@ -37,7 +37,7 @@ tcltest::test jobs-checks {arguments are checked} -body {
 } -result {{error: job must be prepare, review, repertoire or train} {error: prepare needs the opponent's name} {error: games must be 1 to 50}}
 
 tcltest::test jobs-rounds-reset {every request starts with the normal round budget} -body {
-	set ::application::assistant::Priv(maxRounds) 14
+	set ::application::assistant::Priv(maxRounds) 30
 	set ::ai::provider::Config(chatResponses) {}
 	::ai::provider::configure -name stub -chatResponses [list [dict create role assistant content ok]]
 	set cfg [array get ::application::ai::Config provider]
@@ -48,6 +48,6 @@ tcltest::test jobs-rounds-reset {every request starts with the normal round budg
 	array set ::application::ai::Config $cfg
 	::application::assistant::clear
 	set ::application::assistant::Priv(maxRounds)
-} -result 8
+} -result 25
 
 tcltest::cleanupTests

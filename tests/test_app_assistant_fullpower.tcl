@@ -6,9 +6,65 @@
 package require Tcl 8.5
 package require tcltest 2.5
 
-tcltest::test fullpower-default-mode {StrictBounds defaults to 0 (full-power coaching & operator mode)} -body {
-	set ::application::assistant::StrictBounds
-} -result {0}
+tcltest::test fullpower-default-mode {StrictBounds defaults to 0 and generous round/reply budgets are set} -body {
+	list $::application::assistant::StrictBounds $::application::assistant::DefaultMaxRounds $::application::assistant::MaxReply
+} -result {0 25 16000}
+
+tcltest::test fullpower-graceful-round-wrapup {hitting maxRounds in Full-Power mode wraps up gracefully in prose instead of aborting with TooManyRounds} -setup {
+	set savedPriv [array get ::application::assistant::Priv]
+	set savedAI [array get ::application::ai::Config]
+	set savedProv [array get ::ai::provider::Config]
+	set savedStrict $::application::assistant::StrictBounds
+	set ::application::assistant::StrictBounds 0
+	set ::application::ai::Config(provider) stub
+	::ai::provider::configure -name stub -chatResponses [list \
+		[dict create role assistant content "Here is what I completed so far across all steps. Click Continue if you want me to keep going!"]]
+} -body {
+	array set ::application::assistant::Priv {
+		busy 1 maxRounds 2 wrapUp 0 hitRoundLimit 0 observer {} turnRefusal {}
+		turnResults {} turnFactResults {} turnFactPositions {} internalReplies {}
+		resultFacts {} lastFacts {} prohibitedAnalysis 0 turnTools 2
+		lastRequest {analyze everything} messages {{role user content {analyze everything}}}
+	}
+	::application::assistant::RoundLimit 2
+	if {$::application::assistant::Priv(busy)} { vwait ::application::assistant::Priv(busy) }
+	set last [dict get [lindex $::application::assistant::Priv(messages) end] content]
+	list [string match "*Here is what I completed*" $last] \
+		[expr {![string match "*Stopped: the request needed more steps*" $last]}] \
+		$::application::assistant::Priv(wrapUp)
+} -cleanup {
+	set ::application::assistant::StrictBounds $savedStrict
+	array unset ::application::assistant::Priv
+	array set ::application::assistant::Priv $savedPriv
+	array unset ::application::ai::Config
+	array set ::application::ai::Config $savedAI
+	array unset ::ai::provider::Config
+	array set ::ai::provider::Config $savedProv
+} -result {1 1 1}
+
+tcltest::test fullpower-onreply-preserves-polite-caveats-and-chess-numbers {OnReplyImpl does not kill polite caveats via ReplyDeclines or bounce chess stats via ClaimsAction} -setup {
+	set savedPriv [array get ::application::assistant::Priv]
+	set savedStrict $::application::assistant::StrictBounds
+	set ::application::assistant::StrictBounds 0
+} -body {
+	set claimsNormal [::application::assistant::ClaimsAction "In master practice, the Najdorf scores around 54% for White over 12000 games."]
+	set claimsJson   [::application::assistant::ClaimsAction "```json\n{\"name\":\"search_games\"}\n```"]
+
+	array set ::application::assistant::Priv {
+		busy 1 maxRounds 25 wrapUp 0 hitRoundLimit 0 nudged 0 continued 0
+		observer {} turnRefusal {} turnResults {} turnFactResults {} turnFactPositions {}
+		internalReplies {} resultFacts {} lastFacts {} prohibitedAnalysis 0 turnTools 0
+		lastRequest {download a paywalled course} messages {{role user content {download a paywalled course}}}
+	}
+	set polite "I'm sorry, I can't access paywalled Chessable courses directly, but if you export the PGN I can import it and build a repertoire drill for you."
+	::application::assistant::OnReplyImpl 0 [dict create ok 1 message [dict create role assistant content $polite]]
+	set actual [dict get [lindex $::application::assistant::Priv(messages) end] content]
+	list $claimsNormal $claimsJson [expr {$actual eq $polite}]
+} -cleanup {
+	set ::application::assistant::StrictBounds $savedStrict
+	array unset ::application::assistant::Priv
+	array set ::application::assistant::Priv $savedPriv
+} -result {0 1 1}
 
 tcltest::test fullpower-preserves-coaching-without-tools {Full-power Finish preserves helpful chess coaching replies without requiring a tool} -setup {
 	set savedPriv [array get ::application::assistant::Priv]

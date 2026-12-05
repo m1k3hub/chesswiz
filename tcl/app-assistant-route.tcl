@@ -524,8 +524,7 @@ proc ::application::assistant::ForceCapability {request round} {
 	if {$round < $Priv(maxRounds)} {
 		Step $round
 	} else {
-		Append error [format $::application::assistant::mc::TooManyRounds $Priv(maxRounds)]
-		Finish [dict create ok 0 error [format $::application::assistant::mc::TooManyRounds $Priv(maxRounds)]] $round
+		RoundLimit $round
 	}
 	return
 }

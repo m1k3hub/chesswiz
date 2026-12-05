@@ -284,7 +284,7 @@ tcltest::test whylose-model-failure {failed prose request still gives the engine
 } -body {
 	set text [::scidb::test::whylose::run]
 	list [string match {*3.e4*clearly worse to losing*} $text] $::scidb::test::whylose::finalTools 		$::scidb::test::whylose::finalTimeout $::ai::provider::Config(timeoutMs)
-} -cleanup {::scidb::test::whylose::cleanup} -result {1 {} 30000 120000}
+} -cleanup {::scidb::test::whylose::cleanup} -result {1 {} 90000 120000}
 
 tcltest::test whylose-draw {a draw does not acquire an invented loser} -setup {
 	::scidb::test::whylose::setup
