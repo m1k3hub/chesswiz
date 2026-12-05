@@ -12,6 +12,7 @@
 # ======================================================================
 
 include ../Makefile.in
+include ../Makefile.version
 
 # the per-user directory is named after the installation, not after the program file
 USERDIRNAME ?= .$(notdir $(DATADIR))
@@ -846,7 +847,7 @@ endif
 .PHONY: bundle
 bundle: $(SCRIPT)
 
-$(SCRIPT): $(SOURCES) Makefile ../Makefile.in
+$(SCRIPT): $(SOURCES) Makefile ../Makefile.in ../Makefile.version
 	@echo "Checking trailing newlines in sources"
 	@err=; for f in $(SOURCES); do \
 		if [ -n "`tail -c 1 "$$f"`" ]; then echo "ERROR: $$f does not end with a newline"; err=1; fi; \
@@ -861,6 +862,10 @@ $(SCRIPT): $(SOURCES) Makefile ../Makefile.in
 		-e 's#%ENGINESDIR%#$(call sedrepl,$(ENGINESDIR))#g' \
 		-e 's#%USERDIRNAME%#$(call sedrepl,$(USERDIRNAME))#g' \
 		-e 's#%TKPROGRAM%#$(call sedrepl,$(TKPROGRAM))#g'   \
+		-e 's#%RELEASE_VERSION%#$(call sedrepl,$(CHESSWIZ_RELEASE_VERSION))#g' \
+		-e 's#%BUNDLE_GIT_SHA%#$(call sedrepl,$(SCIDB_GIT_SHA))#g' \
+		-e 's#%BUNDLE_COMMIT_DATE%#$(call sedrepl,$(SCIDB_COMMIT_DATE))#g' \
+		-e 's#%BUNDLE_BUILD_DATE%#$(call sedrepl,$(SCIDB_BUILD_DATE))#g' \
 		$(COMMENT_STRIP_FILTER)                             \
 		"$$tmp.in" > "$$tmp" \
 		|| { echo "ERROR: cannot write $(SCRIPT)"; exit 1; }; \

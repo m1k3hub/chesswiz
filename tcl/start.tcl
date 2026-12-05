@@ -383,13 +383,17 @@ proc util::place::getWmWorkArea {w} { return [::scidb::tk::wm workarea $w] }
 # ------------------------------------------------------------------------------
 
 if {[::process::testOption version]} {
-	set _verLine "$::scidb::app version $::scidb::version (rev $::scidb::revision"
+	set _rel [expr {[info exists ::scidb::releaseVersion] ? $::scidb::releaseVersion : $::scidb::version}]
+	set _verLine "$::scidb::app version $_rel (core $::scidb::version rev $::scidb::revision"
 	if {[info exists ::scidb::gitSha] && $::scidb::gitSha ne "unknown"} {
 		append _verLine ", commit $::scidb::gitSha, $::scidb::commitDate"
 	}
+	if {[info exists ::scidb::buildDate] && $::scidb::buildDate ne "unknown"} {
+		append _verLine ", built $::scidb::buildDate"
+	}
 	append _verLine ")"
 	puts $_verLine
-	unset _verLine
+	unset _verLine _rel
 	if {[file readable $::scidb::file::options]} {
 		puts "option file: $::scidb::file::options"
 	}

@@ -47,7 +47,7 @@ namespace eval mc {
 	set NoMoves			"Load or play a game with at least one move before exporting a Game Card."
 }
 
-variable CurrentVersion "1.0.0-beta.5"
+variable CurrentVersion [expr {[info exists ::scidb::releaseVersion] && $::scidb::releaseVersion ne "" ? $::scidb::releaseVersion : "1.0.0-beta.5"}]
 variable ReleasesUrl    "https://api.github.com/repos/m1k3hub/chesswiz/releases?per_page=5"
 variable DownloadUrl    "https://chesswizapp.com/download.html"
 variable PublishApiUrl  "https://chesswizapp.com/api/cards"

@@ -294,6 +294,10 @@ if {[llength [info commands tk]]} {
 namespace eval scidb {
 	set app		Chesswiz
 	set version "1.0"
+	set releaseVersion "%RELEASE_VERSION%"
+	if {[string match "%*%" $releaseVersion] || $releaseVersion eq ""} {
+		set releaseVersion "1.0.0-beta.5"
+	}
 	set gitSha "unknown"
 	set commitDate "unknown"
 	set buildDate "unknown"
@@ -304,6 +308,14 @@ namespace eval scidb {
 		if {[dict exists $_bi buildDate]} { set buildDate [dict get $_bi buildDate] }
 		unset _bi
 	}
+	# Prefer bundle-time git metadata when present (so Tcl-only rebuilds stay exact)
+	set _bSha "%BUNDLE_GIT_SHA%"
+	set _bCDate "%BUNDLE_COMMIT_DATE%"
+	set _bBDate "%BUNDLE_BUILD_DATE%"
+	if {![string match "%*%" $_bSha] && $_bSha ne "" && $_bSha ne "unknown"} { set gitSha $_bSha }
+	if {![string match "%*%" $_bCDate] && $_bCDate ne "" && $_bCDate ne "unknown"} { set commitDate $_bCDate }
+	if {![string match "%*%" $_bBDate] && $_bBDate ne "" && $_bBDate ne "unknown"} { set buildDate $_bBDate }
+	unset _bSha _bCDate _bBDate
 }
 
 
@@ -460,7 +472,9 @@ ParseArgs
 
 
 if {[testOption help]} {
-	puts "$::scidb::app version $::scidb::version"
+	set _v [expr {[info exists ::scidb::releaseVersion] ? $::scidb::releaseVersion : $::scidb::version}]
+	puts "$::scidb::app version $_v"
+	unset _v
 	puts ""
 	puts "Usage: $::argv0 \[options ...] \[database ...]"
 	puts ""

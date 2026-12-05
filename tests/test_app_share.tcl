@@ -128,4 +128,23 @@ tcltest::test share-build-and-publish-card {buildCardPayload and publishGameCard
 		[dict get $::scidb::test::share::pubGot url]
 } -result {1 1 1 1 https://chesswizapp.com/c/AbCdEf1234}
 
+tcltest::test about-dialog-precise-version {About Chesswiz shows exact release version, git commit, and build date consistently} -body {
+	set info [::info::versionSummary]
+	set rel [dict get $info release]
+	::info::openDialog .application
+	update
+	set dlg .application.infoDialog
+	set exists [winfo exists $dlg]
+	set sysText [$dlg.top.nb.tabSystem.f.t get 1.0 end]
+	set hasCopy [winfo exists $dlg.copy]
+	destroy $dlg
+	list \
+		$exists \
+		$hasCopy \
+		[expr {$rel eq $::share::CurrentVersion}] \
+		[regexp {^\d+\.\d+\.\d+} $rel] \
+		[expr {[string first $rel $sysText] >= 0}] \
+		[expr {[string first [dict get $info gitSha] [dict get $info detail]] >= 0}]
+} -result {1 1 1 1 1 1}
+
 tcltest::cleanupTests

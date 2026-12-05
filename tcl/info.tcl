@@ -101,8 +101,50 @@ proc BuildDialog {dlg} {
 	}
 
 	widget::dialogButtons $dlg close
+	ttk::button $dlg.copy -text "Copy Version Info" -command [namespace code [list CopyVersionInfo $dlg]]
+	pack $dlg.copy -in $dlg.__buttons -side left -padx [list 0 $::theme::padX]
 	$dlg.close configure -command [list destroy $dlg]
 	bind $dlg <Escape> [list $dlg.close invoke]
+}
+
+
+proc versionSummary {} {
+	set rel [expr {[info exists ::scidb::releaseVersion] && $::scidb::releaseVersion ne "" ? $::scidb::releaseVersion : $::scidb::version}]
+	set sha [expr {[info exists ::scidb::gitSha] ? $::scidb::gitSha : "unknown"}]
+	set cdt [expr {[info exists ::scidb::commitDate] ? $::scidb::commitDate : "unknown"}]
+	set bdt [expr {[info exists ::scidb::buildDate] ? $::scidb::buildDate : "unknown"}]
+	set meta {}
+	if {$sha ne "unknown" && $sha ne ""} {
+		if {$cdt ne "unknown" && $cdt ne ""} {
+			lappend meta "commit $sha ($cdt)"
+		} else {
+			lappend meta "commit $sha"
+		}
+	}
+	if {$bdt ne "unknown" && $bdt ne ""} {
+		lappend meta "built $bdt"
+	}
+	lappend meta "core $::scidb::version r$::scidb::revision"
+	return [dict create \
+		release $rel \
+		gitSha $sha \
+		commitDate $cdt \
+		buildDate $bdt \
+		detail [join $meta " \u00B7 "] \
+		text "$::scidb::app $rel ([join $meta {, }])"]
+}
+
+
+proc CopyVersionInfo {dlg} {
+	set info [versionSummary]
+	catch {
+		clipboard clear
+		clipboard append -- [dict get $info text]
+	}
+	if {[winfo exists $dlg.copy]} {
+		$dlg.copy configure -text "Copied!"
+		after 1500 [list if [list winfo exists $dlg.copy] [list $dlg.copy configure -text "Copy Version Info"]]
+	}
 }
 
 
@@ -140,6 +182,10 @@ proc DisplayAbout {w} {
 	set fam $font(-family)
 	set titleColor [expr {[::theme::isDark] ? "#79c0ff" : "steelblue4"}]
 	set cColor [expr {[::theme::isDark] ? "#ff7b72" : "brown"}]
+	set mutedColor [expr {[::theme::isDark] ? "#8b949e" : "#57606a"}]
+	set vinfo [versionSummary]
+	set rel [dict get $vinfo release]
+	set detail [dict get $vinfo detail]
 
 	$w parse "
 		<link/>
@@ -153,9 +199,10 @@ proc DisplayAbout {w} {
 				<td>
 			</tr>
 		</table>
-		<br/><br/>
+		<br/>
 		<font style='font-family: $fam; font-size: 12pt;'>
-			$mc::Version $::scidb::version (rev $::scidb::revision[expr {[info exists ::scidb::gitSha] && $::scidb::gitSha ne "unknown" ? ", $::scidb::gitSha" : ""}])<br/>
+			<b>$mc::Version $rel</b><br/>
+			<font style='font-size: 10pt;' color='$mutedColor'>$detail</font><br/><br/>
 			Copyright &#x00A9; 2008-2018 Gregor Cramer<br/>
 			Copyright &#x00A9; 2026 Michael Thomas<br/><br/>
 			$mc::Distributed<br/><br/>
@@ -516,7 +563,7 @@ proc BuildSystemFrame {w} {
 	set f [tk::frame $w.f -background $frameBg -relief sunken -borderwidth 1]
 	set t [tk::text $f.t \
 		-cursor left_ptr \
-		-width 0 -height [expr {6 + [llength $total]}] \
+		-width 0 -height [expr {10 + [llength $total]}] \
 		-font TkFixedFont \
 		-padx $padding \
 		-borderwidth 0 \
@@ -534,6 +581,8 @@ proc BuildSystemFrame {w} {
 	grid columnconfigure $f 1 -weight 1
 	grid rowconfigure $f {0 1 2} -weight 1
 
+	set rel [expr {[info exists ::scidb::releaseVersion] && $::scidb::releaseVersion ne "" ? $::scidb::releaseVersion : $::scidb::version}]
+	$t insert end "Chesswiz Version:    $rel (Scidb core $::scidb::version rev $::scidb::revision)\n"
 	$t insert end "Tcl/Tk version:      [info tclversion] (pl[lindex [split [info patchlevel] .] 2]) $xft\n"
 	$t insert end "Operating System:    $tcl_platform(os) $tcl_platform(osVersion)\n"
 	$t insert end "OS Identifier:       $identity\n"
