@@ -271,7 +271,7 @@ proc Poll {} {
 	set Priv(after) [after 250 [namespace code Poll]]
 	if {![catch { state } d] && ![catch { Json $d } json]} {
 		# clocks tick inside the page; only changes of state are sent
-		set key [regsub {"clock[WB]":[0-9.-]+,?} $json ""]
+		set key [regsub -all {"clock[WB]":[0-9.-]+,?} $json ""]
 		if {$key ne $Priv(last)} {
 			set Priv(last) $key
 			set now [clock milliseconds]
@@ -399,15 +399,20 @@ proc ReadRequest {chan} {
 	if {[lindex $parts 0] ne $Priv(token)} { Reply $chan 404 text/plain "not found"; return }
 	set page [join [lrange $parts 1 end] /]
 	if {$page eq "events"} {
-		fconfigure $chan -translation lf -buffering full
-		puts $chan "HTTP/1.1 200 OK"
-		puts $chan "Content-Type: text/event-stream"
-		puts $chan "Cache-Control: no-cache"
-		puts $chan "Connection: keep-alive"
-		puts $chan ""
-		if {$Priv(shown) ne ""} { puts -nonewline $chan "data: $Priv(shown)\n\n" }
-		puts -nonewline $chan "event: chat\ndata: [ChatJson]\n\n"
-		flush $chan
+		if {[catch {
+			fconfigure $chan -translation lf -buffering full
+			puts $chan "HTTP/1.1 200 OK"
+			puts $chan "Content-Type: text/event-stream"
+			puts $chan "Cache-Control: no-cache"
+			puts $chan "Connection: keep-alive"
+			puts $chan ""
+			if {$Priv(shown) ne ""} { puts -nonewline $chan "data: $Priv(shown)\n\n" }
+			puts -nonewline $chan "event: chat\ndata: [ChatJson]\n\n"
+			flush $chan
+		}]} {
+			Drop $chan
+			return
+		}
 		# a viewer now: no idle timeout
 		after cancel [dict get $Priv(conns) $chan]
 		dict unset Priv(conns) $chan

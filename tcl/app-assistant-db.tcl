@@ -417,14 +417,24 @@ proc ::application::assistant::TreeCollect {} {
 }
 
 
+proc ::application::assistant::TreeCancel {} {
+	variable Tree
+
+	set Tree(token) {}
+	if {[info exists Tree(timer)] && $Tree(timer) ne ""} {
+		catch { after cancel $Tree(timer) }
+		set Tree(timer) {}
+	}
+	catch { trace remove execution ::application::tree::ConfigSearchButton enter ::application::assistant::TreeButton }
+	return
+}
+
+
 proc ::application::assistant::TreeDone {reply} {
 	variable Tree
 
 	set token $Tree(token)
-	set Tree(token) {}
-	catch { after cancel $Tree(timer) }
-	set Tree(timer) {}
-	catch { trace remove execution ::application::tree::ConfigSearchButton enter ::application::assistant::TreeButton }
+	TreeCancel
 	Resolve $token $reply
 }
 

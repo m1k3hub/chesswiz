@@ -870,7 +870,10 @@ PgnReader::process(Progress& progress)
 
 								if (consumer().variationIsEmpty())
 								{
-									consumer().putPrecedingComment(m_comments[0], m_annotation, m_marks);
+									consumer().putPrecedingComment(
+										m_comments.empty() ? Comment() : m_comments[0],
+										m_annotation,
+										m_marks);
 									m_comments.clear();
 									m_annotation.clear();
 									m_marks.clear();
@@ -1703,7 +1706,13 @@ PgnReader::putMove(bool lastMove)
 
 				if (m_postIndex == m_comments.size())
 				{
-					consumer().putMove(m_move, m_annotation, m_comments[0], Comment(), m_marks);
+					Comment emptyComment;
+					consumer().putMove(
+						m_move,
+						m_annotation,
+						m_comments.empty() ? emptyComment : m_comments[0],
+						emptyComment,
+						m_marks);
 					m_comments.clear();
 				}
 				else if (!lastMove)

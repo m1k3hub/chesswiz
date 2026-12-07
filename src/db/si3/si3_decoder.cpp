@@ -468,10 +468,15 @@ Decoder::determineCharsetTags()
 	{
 		if (tagLen <= ::Max_Tag_Length)
 		{
+			if (m_strm.remaining() < tagLen)
+				throwCorruptData();
+
 			char*	tag = const_cast<char*>(reinterpret_cast<char const*>(m_strm.data()));
 
 			m_strm.skip(tagLen);
 			Byte len = m_strm.get();
+			if (m_strm.remaining() < len)
+				throwCorruptData();
 
 			// NOTE: we ignore invalid tags (Scid bug)
 			if (Reader::validateTagName(tag, tagLen))
@@ -482,12 +487,16 @@ Decoder::determineCharsetTags()
 		else if (tagLen == 255)
 		{
 			// special binary 3-byte encoding of EventDate (obsolete since 3.x)
+			if (m_strm.remaining() < 3)
+				throwCorruptData();
 			m_strm.skip(3);
 		}
 		else
 		{
 			// a common tag name, not explicitly stored
 			Byte len = m_strm.get();
+			if (m_strm.remaining() < len)
+				throwCorruptData();
 			HandleData(reinterpret_cast<char const*>(m_strm.data()), len);
 			m_strm.skip(len);
 		}
@@ -506,10 +515,15 @@ Decoder::decodeTags(TagSet& tags)
 	{
 		if (tagLen <= ::Max_Tag_Length)
 		{
+			if (m_strm.remaining() < tagLen)
+				throwCorruptData();
+
 			char*	tag = const_cast<char*>(reinterpret_cast<char const*>(m_strm.data()));
 
 			m_strm.skip(tagLen);
 			Byte len = m_strm.get();
+			if (m_strm.remaining() < len)
+				throwCorruptData();
 
 			// NOTE: we ignore invalid tags (Scid bug)
 			if (Reader::validateTagName(tag, tagLen))
@@ -521,8 +535,8 @@ Decoder::decodeTags(TagSet& tags)
 					case tag::TimeControl:
 						if (!tags.contains(tag::TimeMode))
 						{
-							util::NulString s(reinterpret_cast<char*>(m_strm.data()), len);
-							time::Mode mode = Reader::getTimeModeFromTimeControl(s);
+							mstl::string s(reinterpret_cast<char const*>(m_strm.data()), len);
+							time::Mode mode = Reader::getTimeModeFromTimeControl(s.c_str());
 
 							if (mode != time::Unknown)
 							{
@@ -537,14 +551,14 @@ Decoder::decodeTags(TagSet& tags)
 
 					case tag::Variant:
 						{
-							char const* s = reinterpret_cast<char const*>(m_strm.data());
+							mstl::string s(reinterpret_cast<char const*>(m_strm.data()), len);
 
-							tags.set(tag::Variant, variant::identifier(variant::fromString(s)));
+							tags.set(tag::Variant, variant::identifier(variant::fromString(s.c_str())));
 
 							if (tags.contains(tag::Variant))
 								m_hasVariantTag = true;
 							else
-								tags.setExtra(tag, tagLen, s, len);
+								tags.setExtra(tag, tagLen, s.c_str(), len);
 						}
 						break;
 
@@ -554,8 +568,8 @@ Decoder::decodeTags(TagSet& tags)
 
 								if (len == 3)
 								{
-									util::NulString v(reinterpret_cast<char*>(m_strm.data()), len);
-									country::Code code = country::fromString(v);
+									mstl::string v(s, len);
+									country::Code code = country::fromString(v.c_str());
 
 									if (code != country::Unknown)
 										tags.set(tag::EventCountry, country::toString(code));
@@ -568,10 +582,10 @@ Decoder::decodeTags(TagSet& tags)
 
 					case tag::Termination:
 						{
-							util::NulString v(reinterpret_cast<char*>(m_strm.data()), len);
-							termination::Reason reason = Reader::getTerminationReason(v);
+							mstl::string v(reinterpret_cast<char const*>(m_strm.data()), len);
+							termination::Reason reason = Reader::getTerminationReason(v.c_str());
 							if (reason == termination::Unknown)
-								tags.setExtra(tag, tagLen, v, len);
+								tags.setExtra(tag, tagLen, v.c_str(), len);
 							else
 								tags.set(tag::Termination, termination::toString(reason));
 						}
@@ -582,12 +596,11 @@ Decoder::decodeTags(TagSet& tags)
 
 					case tag::ExtraTag:
 						{
-							mstl::string in;
-							in.hook(reinterpret_cast<char*>(m_strm.data()), len);
+							mstl::string in(reinterpret_cast<char const*>(m_strm.data()), len);
 							m_codec->convertToUtf8(in, out);
 							if (!sys::utf8::validate(out))
 								m_codec->forceValidUtf8(out);
-							tags.setExtra(tag, tagLen, out, len);
+							tags.setExtra(tag, tagLen, out, out.size());
 						}
 						break;
 
@@ -603,7 +616,7 @@ Decoder::decodeTags(TagSet& tags)
 
 					default:
 						{
-							util::NulString in(reinterpret_cast<char*>(m_strm.data()), len);
+							mstl::string in(reinterpret_cast<char const*>(m_strm.data()), len);
 							m_codec->convertToUtf8(in, out);
 							if (!sys::utf8::validate(out))
 								m_codec->forceValidUtf8(out);
@@ -632,6 +645,9 @@ Decoder::decodeTags(TagSet& tags)
 			{
 				case 245:	// event date
 					{
+						if (m_strm.remaining() < len)
+							throwCorruptData();
+
 						char const*	data = reinterpret_cast<char const*>(m_strm.data());
 						Date date;
 
@@ -643,6 +659,9 @@ Decoder::decodeTags(TagSet& tags)
 
 				case 255:	// special binary 3-byte encoding of EventDate (obsolete since 3.x)
 					{
+						if (m_strm.remaining() < 2)
+							throwCorruptData();
+
 						unsigned value = (((len << 8) | m_strm.get()) << 8) | m_strm.get();
 						Date		date;
 
@@ -655,6 +674,9 @@ Decoder::decodeTags(TagSet& tags)
 
 				default:		// a common tag name, not explicitly stored
 					{
+						if (m_strm.remaining() < len)
+							throwCorruptData();
+
 						tag::ID tag = ::CommonTags[tagLen - ::Max_Tag_Length - 1];
 
 						if (__builtin_expect(tag == tag::ExtraTag, 0))
@@ -666,8 +688,8 @@ Decoder::decodeTags(TagSet& tags)
 							case tag::BlackCountry:
 								if (len == 3)
 								{
-									util::NulString v(reinterpret_cast<char*>(m_strm.data()), len);
-									country::Code code = country::fromString(v);
+									mstl::string v(reinterpret_cast<char const*>(m_strm.data()), len);
+									country::Code code = country::fromString(v.c_str());
 
 									if (code != country::Unknown)
 									{
@@ -682,7 +704,7 @@ Decoder::decodeTags(TagSet& tags)
 							case tag::Opening:
 							case tag::Variation:
 								{
-									util::NulString in(reinterpret_cast<char*>(m_strm.data()), len);
+									mstl::string in(reinterpret_cast<char const*>(m_strm.data()), len);
 									m_codec->convertToUtf8(in, out);
 									if (!sys::utf8::validate(out))
 										m_codec->forceValidUtf8(out);

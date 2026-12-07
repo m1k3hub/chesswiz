@@ -4481,7 +4481,7 @@ cmdPrint(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 	Tcl_Obj**			objs;
 	View::NagMap		nagMap;
 	View::Languages	languages;
-	int					significant(-1);
+	int					significant(0);
 	char const*			option;
 
 	::memset(nagMap, 0, sizeof(nagMap));

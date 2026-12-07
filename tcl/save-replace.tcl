@@ -440,7 +440,8 @@ proc Build {dlg base variant position number} {
 	switch $Priv(codec) {
 		si3 -
 		si4 { set excludelost 1; set twoRatings 0; set playertype 0; set useStringForRound 1 }
-		sci { set excludelost 0; set twoRatings 1; set playertype 1; set useStringForRound 0 }
+		sci -
+		default { set excludelost 0; set twoRatings 1; set playertype 1; set useStringForRound 0 }
 	}
 
 	set Priv(twoRatings) $twoRatings

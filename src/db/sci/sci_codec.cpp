@@ -2056,7 +2056,7 @@ printf("0 -> %u (%s)\n", id, name.c_str());
 		}
 
 		base.appendEvent(	name,
-								0,
+								id,
 								dateYear,
 								dateMonth,
 								dateDay,

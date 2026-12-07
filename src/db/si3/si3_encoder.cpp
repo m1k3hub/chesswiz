@@ -172,10 +172,13 @@ Encoder::encodeTag(TagSet const& tags, tag::ID tagID)
 
 	m_codec.fromUtf8(tags.value(tagID), value);
 
-	m_strm.put(name.size());
-	m_strm.put(name, name.size());
-	m_strm.put(value.size());
-	m_strm.put(value, value.size());
+	unsigned nameSize = mstl::min(mstl::string::size_type(240), name.size());
+	unsigned valueSize = mstl::min(mstl::string::size_type(255), value.size());
+
+	m_strm.put(nameSize);
+	m_strm.put(name, nameSize);
+	m_strm.put(valueSize);
+	m_strm.put(value, valueSize);
 }
 
 
@@ -277,9 +280,11 @@ Encoder::encodeTags(TagSet const& tags, db::Consumer::TagBits allowedTags, bool 
 
 				m_codec.fromUtf8(tags.value(tag), value);
 
+				unsigned valueSize = mstl::min(mstl::string::size_type(255), value.size());
+
 				m_strm.put(key);
-				m_strm.put(value.size());
-				m_strm.put(value, value.size());
+				m_strm.put(valueSize);
+				m_strm.put(value, valueSize);
 			}
 		}
 	}

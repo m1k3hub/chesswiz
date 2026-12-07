@@ -832,10 +832,10 @@ Decoder::decodeRun(unsigned count)
 
 	for ( ; count > 0; --count)
 	{
-		static_assert((1 << 16)/* Maximal Run Size */ <= Block_Size, "unsafeGet() is unsafe");
+		if (m_strm.remaining() == 0)
+			throwCorruptData();
 
-		// unsafeGet() is ok because the block file is buffered with doubled size
-		m_position.doMove(move, decodeMove(m_strm.unsafeGet(), move));
+		m_position.doMove(move, decodeMove(m_strm.get(), move));
 		MoveNode* node = new MoveNode(move);
 		m_currentNode->setNext(node);
 		m_currentNode = node;
@@ -850,10 +850,10 @@ Decoder::decodeRun(unsigned count, Consumer& consumer)
 
 	for (unsigned i = 0; i < count; ++i)
 	{
-		static_assert((1 << 16)/* Maximal Run Size */ <= Block_Size, "unsafeGet() is unsafe");
+		if (m_strm.remaining() == 0)
+			throwCorruptData();
 
-		// unsafeGet() is ok because the block file is buffered with doubled size
-		unsigned pieceNum = decodeMove(m_strm.unsafeGet(), move);
+		unsigned pieceNum = decodeMove(m_strm.get(), move);
 		m_position.doMove(move, pieceNum);
 		consumer.putMove(move);
 	}
@@ -1124,13 +1124,21 @@ Decoder::doDecoding(db::Consumer& consumer, TagSet& tags)
 		tags.set(tag::Fen, fen);
 	}
 
-	Byte* dataSection = m_strm.base() + m_strm.uint24();
+	unsigned offset = m_strm.uint24();
+	if (offset > m_strm.capacity())
+		throwCorruptData();
+	Byte* dataSection = m_strm.base() + offset;
 	ByteStream text, data;
 
 	if (flags & flags::TextSection)
 	{
+		if (dataSection + 3 > m_strm.end())
+			throwCorruptData();
+
 		Consumer::LanguageSet langs;
 		unsigned size(ByteStream::uint24(dataSection));
+		if (size > unsigned(m_strm.end() - (dataSection + 3)))
+			throwCorruptData();
 
 		text.setup(dataSection + 3, size);
 		data.setup(text.end(), m_strm.end());
@@ -1189,12 +1197,20 @@ Decoder::doDecoding(GameData& gameData)
 
 	M_ASSERT(m_currentNode);
 
-	Byte* dataSection = m_strm.base() + m_strm.uint24();
+	unsigned offset = m_strm.uint24();
+	if (offset > m_strm.capacity())
+		throwCorruptData();
+	Byte* dataSection = m_strm.base() + offset;
 	ByteStream data, text;
 
 	if (flags & flags::TextSection)
 	{
+		if (dataSection + 3 > m_strm.end())
+			throwCorruptData();
+
 		unsigned size = ByteStream::uint24(dataSection);
+		if (size > unsigned(m_strm.end() - (dataSection + 3)))
+			throwCorruptData();
 
 		text.setup(dataSection + 3, size);
 		data.setup(text.end(), m_strm.end());
@@ -1317,10 +1333,21 @@ Decoder::stripMoveInformation(unsigned halfMoveCount, unsigned types)
 
 	bool stripped = false;
 
+	if (offset > m_strm.capacity())
+		throwCorruptData();
+
 	Byte const* data = m_strm.base() + offset;
 
 	if (flags & flags::TextSection)
-		data += ByteStream::uint24(data) + 3;
+	{
+		if (data + 3 > m_strm.end())
+			throwCorruptData();
+		unsigned textSize = ByteStream::uint24(data);
+		data += 3;
+		if (textSize > unsigned(m_strm.end() - data))
+			throwCorruptData();
+		data += textSize;
+	}
 
 	if (flags & flags::TagSection)
 		data = skipTags(data, m_strm.end());
@@ -1529,10 +1556,21 @@ Decoder::findTags(TagMap& tags)
 	if (idn == 0)
 		m_strm.skipString();
 
-	Byte* dataSection = m_strm.base() + m_strm.uint24();
+	unsigned offset = m_strm.uint24();
+	if (offset > m_strm.capacity())
+		throwCorruptData();
+	Byte* dataSection = m_strm.base() + offset;
 
 	if (flags & flags::TextSection)
-		dataSection += ByteStream::uint24(dataSection) + 3;
+	{
+		if (dataSection + 3 > m_strm.end())
+			throwCorruptData();
+		unsigned textSize = ByteStream::uint24(dataSection);
+		dataSection += 3;
+		if (textSize > unsigned(m_strm.end() - dataSection))
+			throwCorruptData();
+		dataSection += textSize;
+	}
 
 	ByteStream		data(dataSection, m_strm.end());
 	mstl::string	name;

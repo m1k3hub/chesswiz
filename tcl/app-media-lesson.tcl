@@ -490,8 +490,8 @@ proc _apply-move {state mv} {
 	}
 
 	# castling rights
-	if {$p eq "K"} { regsub -all {KQ} $castling "" castling }
-	if {$p eq "k"} { regsub -all {kq} $castling "" castling }
+	if {$p eq "K"} { regsub -all {[KQ]} $castling "" castling }
+	if {$p eq "k"} { regsub -all {[kq]} $castling "" castling }
 	foreach sq {0 7 56 63} {
 		if {$from == $sq || ($to == $sq && $capture)} {
 			switch -- $sq {

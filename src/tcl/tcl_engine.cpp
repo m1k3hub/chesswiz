@@ -711,9 +711,12 @@ addVariation(Game& game, Move move, bool opponentsView)
 }
 
 
-static void
+static bool
 addMoves(Game& game, MoveList moves, bool opponentsView)
 {
+	if (!game.atLineEnd())
+		return false;
+
 	if (opponentsView)
 	{
 		if (moves.isFull())
@@ -722,26 +725,41 @@ addMoves(Game& game, MoveList moves, bool opponentsView)
 		moves.prepend(Move::null());
 	}
 
+	if (!canInsertLine(game, moves, move::Post))
+		return false;
+
 	game.addMoves(moves);
+	return true;
 }
 
 
-static void
+static bool
 addMove(Game& game, MoveList const& moves, bool opponentsView)
 {
+	if (!game.atLineEnd() || moves.isEmpty())
+		return false;
+
 	if (opponentsView)
 	{
 		MoveList moveList;
 		moveList.push(Move::null());
 		moveList.push(moves[0]);
+		if (!canInsertLine(game, moveList, move::Post))
+			return false;
 		game.addMoves(moveList);
 		game.goForward(2);
 	}
 	else
 	{
+		MoveList moveList;
+		moveList.push(moves[0]);
+		if (!canInsertLine(game, moveList, move::Post))
+			return false;
 		game.addMove(moves[0]);
 		game.goForward();
 	}
+
+	return true;
 }
 
 
@@ -1675,13 +1693,17 @@ cmdSnapshot(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 				if (engine->snapshotExists(line) && !engine->snapshotLine(line).isEmpty())
 				{
 					if (*cmd == 'm')
-						addMove(game, engine->snapshotLine(line), engine->analysesOpponentsView());
+						rc = addMove(game, engine->snapshotLine(line), engine->analysesOpponentsView());
 					else if (*cmd == 'v')
+					{
 						addVariation(game, engine->snapshotLine(line)[0], engine->analysesOpponentsView());
+						rc = true;
+					}
 					else
+					{
 						addVariation(game, engine->snapshotLine(line), engine->analysesOpponentsView());
-
-					rc = true;
+						rc = true;
+					}
 				}
 			}
 			else
@@ -1696,11 +1718,12 @@ cmdSnapshot(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 					if (engine->snapshotExists(line) && !engine->snapshotLine(line).isEmpty())
 					{
 						if (*cmd == 's')
-							addMoves(game, engine->snapshotLine(line), engine->analysesOpponentsView());
+							rc = addMoves(game, engine->snapshotLine(line), engine->analysesOpponentsView());
 						else
+						{
 							mergeVariation(game, engine->snapshotLine(line));
-
-						rc = true;
+							rc = true;
+						}
 					}
 				}
 				else if (::strcmp(cmd, "all") == 0 || ::strcmp(cmd, "incl") == 0)

@@ -228,7 +228,7 @@ proc ::ai::brief::OnStance {parent opponent prep prose done result} {
 	append head "<p><b>Stance</b> ($source): [::application::ai::escape [dict get $mc::Stances $stance]] -- [::application::ai::escape $advice]</p>"
 	set facts "<p><b>What the database says</b></p><pre>[::application::ai::escape $prep]</pre>"
 	# the model's brief goes between the two (OnNarrate), so keep the parts
-	set Page [dict create head $head facts $facts]
+	set Page [dict create head $head facts $facts done $done stance $stance source $source]
 	Report $parent $head$facts
 
 	if {$prose && [llength [info commands ::ai::provider::completeAsync]]} {
@@ -246,10 +246,27 @@ proc ::ai::brief::Narrate {parent opponent prep stance advice {page {}}} {
 		Write a short brief for the player: what $opponent likes to play, where they are \
 		weak, what to prepare, and how the stance applies. Restate the numbers from the \
 		facts; invent nothing, and do not name a move or a game that is not in them."
-	configureProvider
-	::ai::provider::completeAsync $prompt [namespace code [list OnNarrate $parent $opponent $page]] \
-		-system "You write short chess preparation briefs. Every number, opening and game you \
-			mention must come from the preparation facts you were given."
+	set savedProvider {}
+	if {[array exists ::ai::provider::Config]} {
+		foreach key {name model endpoint timeoutMs options} {
+			if {[info exists ::ai::provider::Config($key)]} {
+				lappend savedProvider $key $::ai::provider::Config($key)
+			}
+		}
+	}
+	try {
+		configureProvider
+		::ai::provider::completeAsync $prompt \
+			[namespace code [list OnNarrate $parent $opponent $page]] \
+			-system "You write short chess preparation briefs. Every number, opening and game you \
+				mention must come from the preparation facts you were given."
+	} finally {
+		if {[llength $savedProvider]} {
+			foreach {key val} $savedProvider {
+				set ::ai::provider::Config($key) $val
+			}
+		}
+	}
 	return
 }
 
@@ -259,23 +276,32 @@ proc ::ai::brief::OnNarrate {parent opponent page result} {
 
 	set head ""
 	set facts ""
+	set done {}
+	set stance ""
+	set source ""
 	if {[llength $page]} {
-		set head [dict get $page head]
-		set facts [dict get $page facts]
+		if {[dict exists $page head]} { set head [dict get $page head] }
+		if {[dict exists $page facts]} { set facts [dict get $page facts] }
+		if {[dict exists $page done]} { set done [dict get $page done] }
+		if {[dict exists $page stance]} { set stance [dict get $page stance] }
+		if {[dict exists $page source]} { set source [dict get $page source] }
 	}
 
 	if {![dict get $result ok]} {
 		# say so instead of leaving the facts page as if nothing was asked
 		set why [expr {[dict exists $result error] ? [dict get $result error] : "no answer"}]
 		Report $parent "$head<p><i>[::application::ai::escape [format $mc::NoBrief $why]]</i></p>$facts"
-		return
+	} else {
+		set text [string trim [dict get $result text]]
+		if {![string length $text]} {
+			Report $parent "$head<p><i>[::application::ai::escape [format $mc::NoBrief "empty answer"]]</i></p>$facts"
+		} else {
+			Report $parent "$head<p><b>Brief</b></p><p>[::application::ai::escape $text]</p>$facts"
+		}
 	}
-	set text [string trim [dict get $result text]]
-	if {![string length $text]} {
-		Report $parent "$head<p><i>[::application::ai::escape [format $mc::NoBrief "empty answer"]]</i></p>$facts"
-		return
+	if {[llength $done]} {
+		catch { {*}$done [dict create ok 1 opponent $opponent stance $stance source $source] }
 	}
-	Report $parent "$head<p><b>Brief</b></p><p>[::application::ai::escape $text]</p>$facts"
 	return
 }
 

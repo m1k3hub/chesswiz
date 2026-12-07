@@ -637,8 +637,8 @@ proc ::application::assistant::TraceLog {cmd op} {
 		default { set message $args; set callee "" }
 	}
 	# a message may be a list of {text tags} runs
-	if {[string index $message 0] eq "\{"} {
-		set message [join [lmap run $message { lindex $run 0 }] ""]
+	if {[string index $message 0] eq "\{" && ![catch { join [lmap run $message { lindex $run 0 }] "" } plain]} {
+		set message $plain
 	}
 	if {[string length $callee]} { set message "\[$callee\] $message" }
 	RecordError log $message

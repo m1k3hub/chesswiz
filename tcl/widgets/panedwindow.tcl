@@ -230,8 +230,8 @@ proc SetPaneCursor {w child} {
 
 
 proc DestroyHandler {w} {
-	namespace delete [namespace current]::$w
-	rename $w {}
+	catch { namespace delete [namespace current]::$w }
+	catch { rename ::$w {} }
 }
 
 } ;# namespace panedwindow
@@ -240,7 +240,7 @@ proc DestroyHandler {w} {
 bind Panedwindow <ButtonPress-1>		{ tk::panedwindow::MarkSash %W %x %y }
 bind Panedwindow <B1-Motion>			{ tk::panedwindow::DragSash %W %x %y }
 bind Panedwindow <ButtonRelease-1>	{ tk::panedwindow::ReleaseSash %W }
-bind PanedWindow <Destroy>				{ tk::panedwindow::DestroyHandler %W }
+bind Panedwindow <Destroy>				{ ::panedwindow::DestroyHandler %W }
 
 bind Panedwindow <ButtonPress-2>		{#}
 bind Panedwindow <B2-Motion>			{#}

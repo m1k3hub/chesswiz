@@ -534,8 +534,10 @@ proc insert {gamebar at id tags} {
 proc replace {gamebar id tags} {
 	variable Specs
 
+	set at [getIndex $gamebar $id]
+	if {$at < 0} { return }
 	Reset $gamebar $id
-	Setup $gamebar [getIndex $gamebar $id] $id $tags [MakeData $gamebar $id $tags]
+	Setup $gamebar $at $id $tags [MakeData $gamebar $id $tags]
 	$gamebar itemconfigure close:icon$id -image $icon::15x15::close(unlocked)
 	if {$Specs(selected:$gamebar) == $id} {
 		setEmphasized $gamebar no
@@ -550,6 +552,7 @@ proc remove {gamebar id {update yes}} {
 	variable icon::15x15::digit
 
 	set at [getIndex $gamebar $id]
+	if {$at < 0} { return }
 	set succ [expr {$at + 1}]
 	set pred $at
 
@@ -682,7 +685,9 @@ proc activate {gamebar id} {
 
 
 proc selected {gamebar} {
-	return [set [namespace current]::Specs(selected:$gamebar)]
+	variable Specs
+	if {![info exists Specs(selected:$gamebar)]} { return "" }
+	return $Specs(selected:$gamebar)
 }
 
 
@@ -695,8 +700,11 @@ proc getIndex {gamebar id} {
 	variable Specs
 
 	set at 0
-	while {$Specs(lookup:$at:$gamebar) != $id} { incr at }
-	return $at
+	while {[info exists Specs(lookup:$at:$gamebar)]} {
+		if {$Specs(lookup:$at:$gamebar) == $id} { return $at }
+		incr at
+	}
+	return -1
 }
 
 
@@ -1810,7 +1818,7 @@ proc ReplaceMoves {parent base variant position number} {
 proc CheckIfModified {parent position} {
 	if {![::scidb::game::query $position modified?]} { return false }
 	set reply [::dialog::question -parent $parent -message $mc::DiscardChanges]
-	return [expr {$reply eq "no"}]
+	return [expr {$reply ne "yes"}]
 }
 
 

@@ -402,7 +402,7 @@ proc ::application::assistant::RemoteRead {chan} {
 			}
 		}
 		confirm {
-			set Priv(answer:$chan) [expr {[lindex $args 0] ? 1 : 0}]
+			set Priv(answer:$chan) [expr {[string is true -strict [lindex $args 0]] ? 1 : 0}]
 		}
 		clear {
 			clear
@@ -418,19 +418,24 @@ proc ::application::assistant::RemoteRead {chan} {
 
 proc ::application::assistant::RemoteEvent {chan kind args} {
 	Send $chan $kind {*}$args
-	if {$kind ne "tool"} { Send $chan ready }
+	if {$kind in {reply error}} { Send $chan ready }
 }
 
 
 proc ::application::assistant::RemoteConfirm {chan what} {
 	variable Priv
 
+	if {$chan ni [chan names]} { return 0 }
 	set Priv(answer:$chan) {}
-	Send $chan confirm $what
+	if {[catch { puts $chan [::remote::encodeLine confirm $what] }]} {
+		RemoteClosed $chan
+		return 0
+	}
 	# wait for the terminal; a closed connection counts as "no"
-	while {$Priv(answer:$chan) eq ""} {
+	while {[info exists Priv(answer:$chan)] && $Priv(answer:$chan) eq ""} {
 		vwait [namespace current]::Priv(answer:$chan)
 	}
+	if {![info exists Priv(answer:$chan)]} { return 0 }
 	return $Priv(answer:$chan)
 }
 
@@ -444,6 +449,9 @@ proc ::application::assistant::RemoteClosed {chan} {
 	}
 	# let a pending request finish without reporting to a dead channel
 	if {[string match *RemoteEvent*$chan* $Priv(observer)]} { set Priv(observer) {} }
+	if {[string match *RemoteConfirm*$chan* $Priv(reqconfirm)]} {
+		set Priv(reqconfirm) {apply {{w} {return 0}}}
+	}
 	after idle [list array unset [namespace current]::Priv answer:$chan]
 }
 

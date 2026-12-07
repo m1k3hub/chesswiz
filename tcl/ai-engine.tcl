@@ -186,11 +186,18 @@ proc ::ai::engine::name {} {
 
 proc ::ai::engine::shutdown {} {
 	variable Proc
+	variable State
 	if {$Proc ne ""} {
 		catch { fileevent $Proc readable {} }
 		catch { puts $Proc "quit" ; flush $Proc }
 		catch { close $Proc }
 		set Proc ""
+	}
+	if {[info exists State(done)] && !$State(done)} {
+		if {![info exists State(error)] || $State(error) eq ""} {
+			set State(error) "engine shut down"
+		}
+		set State(done) 1
 	}
 	return
 }
@@ -200,10 +207,17 @@ proc ::ai::engine::shutdown {} {
 # timeout, when it may still be searching and would answer late).
 proc ::ai::engine::kill {} {
 	variable Proc
+	variable State
 	if {$Proc ne ""} {
 		catch { fileevent $Proc readable {} }
 		catch { close $Proc }
 		set Proc ""
+	}
+	if {[info exists State(done)] && !$State(done)} {
+		if {![info exists State(error)] || $State(error) eq ""} {
+			set State(error) "engine cancelled"
+		}
+		set State(done) 1
 	}
 	return
 }
@@ -304,7 +318,7 @@ proc ::ai::engine::readUntil {pattern} {
 		kill
 		error $State(error)
 	}
-	fileevent $Proc readable {}
+	if {$Proc ne ""} { catch { fileevent $Proc readable {} } }
 	return $State(result)
 }
 
@@ -389,7 +403,7 @@ proc ::ai::engine::search {fen depth multipv {movetime 0}} {
 		kill
 		error $State(error)
 	}
-	fileevent $Proc readable {}
+	if {$Proc ne ""} { catch { fileevent $Proc readable {} } }
 	return [list $State(lines) $State(result)]
 }
 

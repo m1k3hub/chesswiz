@@ -124,7 +124,7 @@ proc open {w args} {
 		if {[info exists stop]} {
 			$w.i configure -image $stop -compound left
 		}
-		bind $w.i <ButtonRelease-1> [list after idle [list $w.i state pressed]]
+		bind $w.i <ButtonRelease-1> [namespace code [list SchedulePressed $w.i]]
 	}
 
 	grid $w.l -row 1 -column 1 -sticky we
@@ -189,6 +189,7 @@ proc open {w args} {
 
 
 proc maximum {w} {
+	if {![winfo exists $w.p]} { return 0 }
 	return [$w.p cget -maximum]
 }
 
@@ -199,12 +200,14 @@ proc ticks {} {
 
 
 proc tick {w {amount 1}} {
+	if {![winfo exists $w.p]} { return }
 	$w.p step $amount
 }
 
 
 proc interruptable? {w} {
-	return [set [namespace current]::Priv(interruptable:$w)]
+	variable Priv
+	return [expr {[info exists Priv(interruptable:$w)] && $Priv(interruptable:$w)}]
 }
 
 
@@ -217,21 +220,25 @@ proc interrupted? {w} {
 proc interrupt {w} {
 	variable Priv
 
-	if {$Priv(interruptable:$w)} {
+	if {[info exists Priv(interruptable:$w)] && $Priv(interruptable:$w)} {
 		set Priv(interrupted:$w) 1
-		event generate $w <<Stop>>
+		if {[winfo exists $w]} {
+			event generate $w <<Stop>>
+		}
 	}
 }
 
 
 proc setInformation {w msg} {
 #	if {[string length $msg]} { grid $w.m } else { grid remove $w.m }
+	if {![winfo exists $w.m]} { return }
 	$w.m configure -text $msg
 }
 
 
 
 proc setTitle {w title} {
+	if {![winfo exists $w]} { return }
 	set t [tk appname]
 	if {[llength $title]} { append t " - $title" }
    wm title $w $t
@@ -239,8 +246,14 @@ proc setTitle {w title} {
 
 
 proc setMaximum {w maximum} {
+	if {![winfo exists $w.p]} { return }
 	$w.p configure -value 0
 	$w.p configure -maximum $maximum
+}
+
+
+proc SchedulePressed {btn} {
+	after idle [list apply {{b} { if {[winfo exists $b]} { $b state pressed } }} $btn]
 }
 
 

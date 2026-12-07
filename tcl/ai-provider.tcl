@@ -1056,13 +1056,13 @@ proc ::ai::provider::CloudError {provider code data} {
 	}
 	switch -- $code {
 		401 - 403 {
-			return "$provider rejected the API key ($text). Enter a valid key in Tools > Choose Model\u2026."
+			return [redactError "$provider rejected the API key ($text). Enter a valid key in Tools > Choose Model\u2026."]
 		}
-		429 { return "$provider is busy or the account's limit is reached ($text). Try again shortly." }
+		429 { return [redactError "$provider is busy or the account's limit is reached ($text). Try again shortly."] }
 	}
 	if {$text eq ""} { set text [string range [string trim $data] 0 2000] }
 	if {$text eq ""} { set text "no details" }
-	return "$provider: HTTP $code: $text"
+	return [redactError "$provider: HTTP $code: $text"]
 }
 
 
@@ -1320,7 +1320,7 @@ proc ::ai::provider::cloudChatAsync {messages tools script {mode chat} {attempt 
 	}
 
 	requestAsync $url $body \
-		[namespace code [list ::ai::provider::OnCloud $provider $mode $script $url $body $headers $attempt]] \
+		[namespace code [list ::ai::provider::OnCloud $provider $mode $script $url $body $attempt]] \
 		[namespace code [list ::ai::provider::cloudUnavailable $script]] \
 		$headers
 	return
@@ -1339,7 +1339,9 @@ proc ::ai::provider::redactError {text} {
 proc ::ai::provider::cloudUnavailable {script error} {
 	set error [redactError $error]
 	catch { ::application::assistant::RecordError provider $error }
-	uplevel #0 [list {*}$script [list ok 0 error $error down 1]]
+	if {[catch { uplevel #0 [list {*}$script [list ok 0 error $error down 1]] } cbErr]} {
+		catch { puts stderr "ai::provider callback error: [redactError $cbErr]" }
+	}
 }
 
 
@@ -1348,19 +1350,26 @@ proc ::ai::provider::OnCloud {provider mode script args} {
 		lassign $args token
 		set url ""
 		set reqBody ""
-		set headers {}
 		set attempt 1
 	} else {
-		lassign $args url reqBody headers attempt token
+		lassign $args url reqBody attempt token
 	}
 	lassign [finishToken $token] status code data
 
 	if {$status in {timeout eof} && $attempt < 1 && $url ne ""} {
-		requestAsync $url $reqBody \
-			[namespace code [list ::ai::provider::OnCloud $provider $mode $script $url $reqBody $headers [expr {$attempt + 1}]]] \
-			[namespace code [list ::ai::provider::cloudUnavailable $script]] \
-			$headers
-		return
+		if {![catch {
+			if {$provider eq "anthropic"} {
+				set headers [anthropicHeaders]
+			} else {
+				set headers [list Authorization "Bearer [NeedKey $provider]"]
+			}
+		}]} {
+			requestAsync $url $reqBody \
+				[namespace code [list ::ai::provider::OnCloud $provider $mode $script $url $reqBody [expr {$attempt + 1}]]] \
+				[namespace code [list ::ai::provider::cloudUnavailable $script]] \
+				$headers
+			return
+		}
 	}
 
 	set name [label $provider]
@@ -1371,19 +1380,26 @@ proc ::ai::provider::OnCloud {provider mode script args} {
 		# busy (429), a server fault (5xx) or no reply at all: a backup may serve
 		set down [expr {$status ne "ok" || $code == 429 || $code >= 500}]
 		set summary [expr {$status ne "ok" ? "$name: $status" : "$name: HTTP $code"}]
-		uplevel #0 [list {*}$script [list ok 0 error $err down $down summary $summary]]
+		if {[catch { uplevel #0 [list {*}$script [list ok 0 error $err down $down summary $summary]] } cbErr]} {
+			catch { puts stderr "ai::provider callback error: [redactError $cbErr]" }
+		}
 		return
 	}
 	if {[catch {
 		set msg [expr {$provider eq "anthropic" ? [anthropicReply $data] : [openaiReply $data]}]
 	} err]} {
-		uplevel #0 [list {*}$script [list ok 0 error "$name: unreadable reply ($err)"]]
+		if {[catch { uplevel #0 [list {*}$script [list ok 0 error "$name: unreadable reply ($err)"]] } cbErr]} {
+			catch { puts stderr "ai::provider callback error: [redactError $cbErr]" }
+		}
 		return
 	}
 	if {$mode eq "text"} {
-		uplevel #0 [list {*}$script [list ok 1 text [dict get $msg content]]]
+		set res [list ok 1 text [dict get $msg content]]
 	} else {
-		uplevel #0 [list {*}$script [list ok 1 message $msg]]
+		set res [list ok 1 message $msg]
+	}
+	if {[catch { uplevel #0 [list {*}$script $res] } cbErr]} {
+		catch { puts stderr "ai::provider callback error: [redactError $cbErr]" }
 	}
 	return
 }
@@ -1727,15 +1743,17 @@ proc ::ai::provider::ResolveFrontier {command} {
 		lassign [CoFetch $FrontierScores 10000] status code data
 		if {$status ne "ok" || $code != 200} { error "the model scores did not load ($status $code)" }
 		set qualified [QualifiedModels [json::json2dict $data]]
-		set pulled ""
+		set ollamaUp 0
 		lassign [CoFetch $FrontierLocal/api/tags 3000] status code data
-		if {$status eq "ok" && $code == 200} { set pulled [lmap m [parseModels $data] { dict get $m name }] }
+		if {$status eq "ok" && $code == 200} {
+			set ollamaUp 1
+		}
 		set reachable {}
 		set setup {}
 		foreach pair $qualified {
 			lassign $pair provider model
 			if {$provider eq "ollama"} {
-				set ok [expr {$pulled ne ""}]
+				set ok $ollamaUp
 			} else {
 				set ok [expr {[info exists Label($provider)] && [apiKey $provider] ne ""}]
 			}

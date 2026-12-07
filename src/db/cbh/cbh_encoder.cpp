@@ -250,9 +250,10 @@ public:
 	{
 		for (int i = int(nbits) - 1; i >= 0; --i)
 		{
-			M_ASSERT(m_pos / 8 < m_size);
-
 			unsigned bytePos = m_pos / 8;
+			if (bytePos >= m_size)
+				IO_RAISE(Game, Encoding_Failed, "CBH position header overflow");
+
 			unsigned bitPos  = 7 - (m_pos % 8);
 
 			if (value & (1u << i))
@@ -306,6 +307,15 @@ Encoder::encodePosition(Board const& board)
 		11,	// piece::BlackKnight (13)
 		14,	// piece::BlackPawn   (14)
 	};
+
+	unsigned numPieces = 0;
+	for (unsigned i = 0; i < 64; ++i)
+	{
+		if (board.pieceAt(sq::ID(::mapSquare(i))) != piece::Empty)
+			++numPieces;
+	}
+	if (numPieces > 32)
+		IO_RAISE(Game, Encoding_Failed, "CBH position header supports at most 32 pieces");
 
 	// Position data is exactly 28 bytes (224 bits) for non-960 games
 	Byte buf[28];

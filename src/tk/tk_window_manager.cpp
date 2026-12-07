@@ -30,6 +30,7 @@
 #include <tk.h>
 
 #include <string.h>
+#include <ctype.h>
 
 
 struct Rect
@@ -338,20 +339,20 @@ changeDecoration(Tk_Window tkwin, Window window, char const* property)
 	if ((rc = checkAtom(request, display, XA_MOTIF_WM_HINTS)))
 	{
 		MWM_Hints hints = { MWM_HINTS_DECORATIONS, 0, MWM_DECOR_NONE, 0, 0 };
-		changeProperty1(display, window, request, &hints, sizeof(hints)/4);
+		changeProperty1(display, window, request, &hints, sizeof(hints)/sizeof(unsigned long));
 	}
 
 	// Now try to set KWM hints (doesn't work for any reason)
 	if ((rc = checkAtom(request, display, XA_KWM_WIN_DECORATION)))
 	{
-		unsigned KWMHints = KDE_tinyDecoration;
+		unsigned long KWMHints = KDE_tinyDecoration;
 		changeProperty1(display, window, request, &KWMHints, 1);
 	}
 
 	// Now try to set GNOME hints (working?)
 	if ((rc = checkAtom(request, display, XA_WIN_HINTS)))
 	{
-		unsigned GNOMEHints = 0;
+		unsigned long GNOMEHints = 0;
 		changeProperty1(display, window, request, &GNOMEHints, 1);
 	}
 
@@ -1240,7 +1241,7 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 
 		char const* prop = 0;
 
-		switch (*subcmd)
+		switch (tolower(static_cast<unsigned char>(*subcmd)))
 		{
 			case 'd': prop = XA_NET_WM_WINDOW_TYPE_DIALOG; break;
 			case 'f': prop = XA_NET_WM_WINDOW_TYPE_DIALOG; break;
@@ -1249,6 +1250,9 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 			case 't': prop = XA_NET_WM_WINDOW_TYPE_TOOLBAR; break;
 			case 's': prop = XA_NET_WM_WINDOW_TYPE_SPLASH; break;
 		}
+
+		if (!prop)
+			return tcl_error(ti, "unknown decoration type '%s'", subcmd);
 
 		rc = changeDecoration(tkmain, parent, prop);
 	}

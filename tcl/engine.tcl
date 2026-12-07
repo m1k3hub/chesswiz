@@ -1056,10 +1056,10 @@ proc sendOptions {number engineId} {
 	array set engine [lindex $Engines $index]
 	set protocol $Vars(current:protocol)
 	array set profiles $engine(Profiles:$protocol)
-	if {[llength profiles($Vars(current:profile))]} {
+	if {[info exists profiles($Vars(current:profile))] && [llength $profiles($Vars(current:profile))]} {
 		set Vars(engine:profile) $Vars(current:profile)
 		set profileType Options
-		if {$Vars(current:profile) eq "WB" && $engine(ProfileType) eq "Script"} { set profileType Script }
+		if {$protocol in {WB WinBoard} && $engine(ProfileType) eq "Script"} { set profileType Script }
 		switch $profileType {
 			Options {
 				set pairs {}

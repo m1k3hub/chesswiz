@@ -199,10 +199,12 @@ proc ::application::assistant::RunTool {name cargs {approval {}}} {
 		} elseif {[catch { set what [format $what {*}[dict values $checked]] }]} {
 			set what "perform action '$name'"
 		}
-		if {$isBulk && $::action::BulkHook ne ""} {
+		if {[llength $Priv(reqconfirm)]} {
+			set ask $Priv(reqconfirm)
+		} elseif {$isBulk && $::action::BulkHook ne ""} {
 			set ask $::action::BulkHook
 		} else {
-			set ask [expr {[llength $Priv(reqconfirm)] ? $Priv(reqconfirm) : $Priv(confirm)}]
+			set ask $Priv(confirm)
 		}
 		if {[catch { {*}$ask $what } answer]} { set answer 0 }
 		if {!$answer} { return [list declined 1 $mc::Denied] }

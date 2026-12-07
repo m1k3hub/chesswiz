@@ -976,7 +976,10 @@ Game::newUndo(UndoAction action, Command command)
 	{
 		if (m_undoIndex < m_undoList.size())
 		{
+			for (unsigned i = m_undoIndex + 1; i < m_undoList.size(); ++i)
+				delete m_undoList[i];
 			m_undoList.resize(++m_undoIndex);
+			m_undoList[m_undoIndex - 1]->clear();
 		}
 		else if (m_undoList.size() == m_maxUndoLevel)
 		{
@@ -1022,7 +1025,11 @@ Game::prevUndo(unsigned back)
 	M_ASSERT(back > 0);
 
 	if (m_undoCommand != None)
-		return m_undoIndex + 1 - back < m_undoList.size() ? m_undoList[m_undoIndex - back] : 0;
+	{
+		if (m_undoIndex < back || m_undoIndex + 1 - back >= m_undoList.size())
+			return 0;
+		return m_undoList[m_undoIndex - back];
+	}
 
 	if (m_undoIndex < back)
 		return 0;

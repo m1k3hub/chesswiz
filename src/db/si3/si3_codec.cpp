@@ -1507,6 +1507,9 @@ Codec::decodeIndex(ByteStream& strm, unsigned index)
 	item.m_plyCount |= unsigned((count >> 6)) << 8;
 	count &= 63;
 
+	if (count > 16)
+		IO_RAISE(Index, Corrupted, "corrupted home pawn count");
+
 	hp::Pawns hp;
 	strm.get(hp.bytes, sizeof(hp.bytes));
 	::swapHomePawnBytes(hp.bytes);

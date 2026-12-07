@@ -421,9 +421,12 @@ proc ::application::assistant::RunPlan {round calls} {
 	Notify plan $text
 
 	if {$needsConfirm} {
+		variable TurnGen
+		set gen $TurnGen
 		set ask [expr {[llength $Priv(reqconfirm)] ? $Priv(reqconfirm) : $Priv(confirm)}]
 		set answer 0
 		if {[catch { {*}$ask [format $mc::PlanConfirm $text] } answer]} { set answer 0 }
+		if {!$Priv(busy) || $TurnGen != $gen} { return }
 		if {$answer ne "yes" && $answer ne "1"} {
 			set Priv(userDeclinedPlan) 1
 			foreach call $calls {
@@ -446,9 +449,11 @@ proc ::application::assistant::RunPlan {round calls} {
 
 proc ::application::assistant::ContinuePlan {round calls step} {
 	variable Priv
+	variable TurnGen
 	variable mc
 
 	while {[llength $calls]} {
+		set gen $TurnGen
 		set calls [lassign $calls call]
 		incr step
 		set fn [dict get $call function]
@@ -462,6 +467,7 @@ proc ::application::assistant::ContinuePlan {round calls step} {
 			set approval [expr {$Priv(planConfirmed) ? [list $name [dict get $call checkedArguments]] : {}}]
 			set reply [runTool $name $cargs $approval]
 		}
+		if {!$Priv(busy) || $TurnGen != $gen} { return }
 
 		if {[string match "\x00later:*" $reply]} {
 			set Priv(plan) [dict create step $step before $before calls $calls]
@@ -471,6 +477,7 @@ proc ::application::assistant::ContinuePlan {round calls step} {
 		}
 
 		if {![PlanStepResult $round $calls $step $name $reply $before]} { return }
+		if {!$Priv(busy) || $TurnGen != $gen} { return }
 	}
 
 	set Priv(plan) {}
@@ -576,7 +583,7 @@ proc ::application::assistant::ToolReply {name reply} {
 	variable Priv
 
 	set Priv(lastFacts) $reply
-	if {$name eq "explain_game_result"} { set Priv(resultFacts) $reply }
+	if {$name eq "explain_game_result" && ![string match "error:*" $reply]} { set Priv(resultFacts) $reply }
 	# Protocol data belongs to the provider and observer, never the transcript.
 	Notify tool $name $reply
 	lappend Priv(messages) [dict create role tool content $reply tool_name $name]

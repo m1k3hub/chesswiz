@@ -84,11 +84,9 @@ readProcInfo(char const* attr)
 	if (proc == 0)
 		return -1;
 
-	char buf[1024];
-	buf[0] = '\0';
-
-	// suppress compiler warningm we do not expect errors
-	size_t n __attribute__((unused)) = ::fread(buf, 1, sizeof(buf), proc);
+	char buf[4096];
+	size_t n = ::fread(buf, 1, sizeof(buf) - 1, proc);
+	buf[n] = '\0';
 	::fclose(proc);
 
 	char const* s = ::strstr(buf, attr);
@@ -97,6 +95,8 @@ readProcInfo(char const* attr)
 		return -1;
 
 	s = ::strchr(s + 1, ' ');
+	if (!s)
+		return -1;
 	while (*s == ' ')
 		++s;
 

@@ -107,6 +107,7 @@ proc DoCmd {cmd parent {value 0}} {
 		start {
 			unset -nocomplain Priv(painted)
 			set Priv(value) 0
+			if {![winfo exists .progress]} { return }
 			::dialog::progressbar::setMaximum .progress $value
 			array set opts $Priv(options)
 			if {[info exists opts(-information)]} {
@@ -116,8 +117,12 @@ proc DoCmd {cmd parent {value 0}} {
 		}
 
 		message {
-			if {[info exists mc::Message($value)]} { set msg $mc::Message($value) } else { set msg $value }
-			set msg [format $msg [::locale::formatNumber [::dialog::progressbar::maximum .progress]]]
+			if {![winfo exists .progress]} { return }
+			if {[info exists mc::Message($value)]} {
+				set msg [format $mc::Message($value) [::locale::formatNumber [::dialog::progressbar::maximum .progress]]]
+			} else {
+				set msg $value
+			}
 			::dialog::progressbar::setInformation .progress ${msg}...
 			update
 		}

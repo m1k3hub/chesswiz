@@ -1734,6 +1734,7 @@ proc InsertMoves {tree what line} {
 	variable ${tree}::Vars
 
 	set id [::engine::id $Vars(number)]
+	if {$id < 0} { return }
 
 	if {[application::pgn::ensureScratchGame]} {
 		::scidb::engine::bind $id
@@ -1744,8 +1745,16 @@ proc InsertMoves {tree what line} {
 	set where [::scidb::engine::snapshot $id]
 	if {$what eq "seq" && $where ne "atend"} { set what line }
 	if {$what in {all incl}} {
+		if {[::scidb::game::query empty?]} {
+			::scidb::engine::snapshot $id seq 0
+			return
+		}
 		::scidb::engine::snapshot $id $what
 	} else {
+		if {$what eq "var" && [::scidb::game::query empty?]} {
+			::scidb::engine::snapshot $id move $line
+			return
+		}
 		::scidb::engine::snapshot $id $what $line
 	}
 }
@@ -1793,6 +1802,7 @@ proc InsertComment {tree line} {
 	variable ${tree}::Vars
 
 	set id [::engine::id $Vars(number)]
+	if {$id < 0} { return }
 	::scidb::engine::snapshot $id
 	set san [::scidb::engine::snapshot $id comment $line]
 

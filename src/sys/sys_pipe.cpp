@@ -70,13 +70,14 @@ Tcl_Channel Pipe::channel() { return m_chan; }
 
 Pipe::~Pipe() throw()
 {
-	Tcl_DeleteChannelHandler(m_chan, action, this);
+	if (m_chan)
+		Tcl_DeleteChannelHandler(m_chan, action, this);
 	close();
 }
 
 
 Tcl_Channel
-Pipe::makeChannel(int fd)
+Pipe::makeChannel(intptr_t fd)
 {
 	Tcl_Channel chan = Tcl_MakeFileChannel(reinterpret_cast<ClientData>(fd), TCL_READABLE);
 
@@ -108,7 +109,7 @@ Pipe::close()
 # include <io.h>
 # include <fcntl.h> // _O_BINARY
 
-int
+intptr_t
 Pipe::createPipe()
 {
 	if (::_pipe(m_fd, 256, _O_BINARY) == -1)
@@ -121,13 +122,13 @@ Pipe::createPipe()
 
 # include <unistd.h>
 
-int
+intptr_t
 Pipe::createPipe()
 {
 	if (::pipe(m_fd) == -1)
 		M_RAISE("pipe() failed");
 
-	return m_fd[0];
+	return intptr_t(m_fd[0]);
 }
 
 #else
@@ -147,8 +148,9 @@ Pipe::send(unsigned char c)
 void
 Pipe::closeHandles()
 {
-	::close(m_fd[0]);
-	::close(m_fd[1]);
+	// Tcl_Close(0, m_chan) already closed the read end (m_fd[0]) owned by the Tcl channel.
+	if (m_fd[1] >= 0)
+		::close(m_fd[1]);
 }
 
 // vi:set ts=3 sw=3:

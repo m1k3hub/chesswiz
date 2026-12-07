@@ -68,7 +68,12 @@ proc ::application::assistant::preflight::ensureDatabase {{needWritable 0}} {
 	if {$base eq ""} {
 		# Try switching to the first open non-clipbase database automatically
 		set open {}
-		catch { set open [::application::database::openBases] }
+		catch {
+			set switcher [::application::database::switcherWidget]
+			if {$switcher ne "" && [winfo exists $switcher]} {
+				set open [$switcher bases]
+			}
+		}
 		set clip ""
 		catch { set clip [::scidb::db::get clipbase name] }
 		foreach b $open {

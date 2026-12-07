@@ -852,6 +852,10 @@ proc Incoming {chan addr port} {
 
 proc IncomingOffered {chan} {
 	if {[gets $chan pathList] >= 0} {
+		if {[catch { llength $pathList } len] || $len == 0} {
+			catch { close $chan }
+			return
+		}
 		if {[lindex $pathList 0] eq "--assistant"} {
 			fileevent $chan readable {}
 			IncomingAssistant $chan

@@ -32,6 +32,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <mutex>
 
 namespace {
 
@@ -62,6 +63,7 @@ public:
 IMFMediaEngine* Engine = 0;
 class Callback;
 
+std::mutex				StateMutex;
 IMFPMediaPlayer*	Player = 0;
 Callback*			Events = 0;
 HWND					Window = 0;
@@ -73,9 +75,15 @@ bool					Ended = false;
 bool                    LoadError = false;
 char ErrorText[96] = "";
 
-void recordError(HRESULT hr)
+void recordErrorLocked(HRESULT hr)
 {
     snprintf(ErrorText, sizeof(ErrorText), "Media Foundation error 0x%08lx.", static_cast<unsigned long>(hr));
+}
+
+void recordError(HRESULT hr)
+{
+    std::lock_guard<std::mutex> lock(StateMutex);
+    recordErrorLocked(hr);
 }
 
 
@@ -108,19 +116,42 @@ public:
 
 	void STDMETHODCALLTYPE OnMediaPlayerEvent(MFP_EVENT_HEADER* ev)
 	{
-		if (!Player || !ev)
+		if (!ev)
 			return;
 
-		if (FAILED(ev->hrEvent))
+		IMFPMediaPlayer* player = 0;
+		double startSec = 0.0;
 		{
-			if (ev->eEventType == MFP_EVENT_TYPE_MEDIAITEM_CREATED
-				|| ev->eEventType == MFP_EVENT_TYPE_MEDIAITEM_SET
-				|| ev->eEventType == MFP_EVENT_TYPE_ERROR)
+			std::lock_guard<std::mutex> lock(StateMutex);
+			if (!Player)
+				return;
+
+			if (FAILED(ev->hrEvent))
+			{
+				if (ev->eEventType == MFP_EVENT_TYPE_MEDIAITEM_CREATED
+					|| ev->eEventType == MFP_EVENT_TYPE_MEDIAITEM_SET
+					|| ev->eEventType == MFP_EVENT_TYPE_ERROR)
+				{
+					LoadError = true;
+					recordErrorLocked(ev->hrEvent);
+				}
+				return;
+			}
+
+			if (ev->eEventType == MFP_EVENT_TYPE_PLAYBACK_ENDED)
+			{
+				Ended = true;
+				return;
+			}
+			if (ev->eEventType == MFP_EVENT_TYPE_ERROR)
 			{
 				LoadError = true;
-                recordError(ev->hrEvent);
+				return;
 			}
-			return;
+
+			player = Player;
+			player->AddRef();
+			startSec = StartSec;
 		}
 
 		switch (ev->eEventType)
@@ -128,35 +159,32 @@ public:
 			case MFP_EVENT_TYPE_MEDIAITEM_CREATED:
 			{
 				MFP_MEDIAITEM_CREATED_EVENT* e = MFP_GET_MEDIAITEM_CREATED_EVENT(ev);
-				if (FAILED(Player->SetMediaItem(e->pMediaItem)))
+				if (FAILED(player->SetMediaItem(e->pMediaItem)))
+				{
+					std::lock_guard<std::mutex> lock(StateMutex);
 					LoadError = true;
+				}
 				break;
 			}
 
 			case MFP_EVENT_TYPE_MEDIAITEM_SET:
-				if (StartSec > 0.0)
+				if (startSec > 0.0)
 				{
 					PROPVARIANT pos;
 					PropVariantInit(&pos);
 					pos.vt = VT_I8;
-					pos.hVal.QuadPart = LONGLONG(StartSec*1e7);
-					Player->SetPosition(MFP_POSITIONTYPE_100NS, &pos);
+					pos.hVal.QuadPart = LONGLONG(startSec*1e7);
+					player->SetPosition(MFP_POSITIONTYPE_100NS, &pos);
 					PropVariantClear(&pos);
 				}
-				Player->Play();
-				break;
-
-			case MFP_EVENT_TYPE_PLAYBACK_ENDED:
-				Ended = true;
-				break;
-
-			case MFP_EVENT_TYPE_ERROR:
-				LoadError = true;
+				player->Play();
 				break;
 
 			default:
 				break;
 		}
+
+		player->Release();
 	}
 
 private:
@@ -171,22 +199,27 @@ closePlayer()
     if (Engine) {
         Engine->Shutdown(); Engine->Release(); Engine = 0;
     }
-	if (Player)
+	IMFPMediaPlayer* oldPlayer = 0;
+	Callback* oldEvents = 0;
 	{
-		Player->Shutdown();
-		Player->Release();
+		std::lock_guard<std::mutex> lock(StateMutex);
+		oldPlayer = Player;
 		Player = 0;
-	}
-	if (Events)
-	{
-		Events->Release();
+		oldEvents = Events;
 		Events = 0;
+		Window = 0;
+		ErrorText[0] = 0;
+		Paused = Ended = LoadError = false;
+		StartSec = 0.0;
+		SetRectEmpty(&LastRect);
 	}
-	Window = 0;
-    ErrorText[0] = 0;
-	Paused = Ended = LoadError = false;
-	StartSec = 0.0;
-	SetRectEmpty(&LastRect);
+	if (oldPlayer)
+	{
+		oldPlayer->Shutdown();
+		oldPlayer->Release();
+	}
+	if (oldEvents)
+		oldEvents->Release();
 }
 
 

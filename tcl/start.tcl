@@ -835,7 +835,7 @@ proc openBases {pathList} {
 		}
 	}
 
-	after idle [::remote::update]
+	after idle [list ::remote::update]
 }
 
 } ;# namespace remote

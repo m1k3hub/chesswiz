@@ -229,7 +229,10 @@ proc ::menu::InstallMacMenubar {} {
 	} {
 		if {$label eq "-"} { $bar.edit add separator; continue }
 		$bar.edit add command -label $label -accelerator Command-$accel \
-			-command [list event generate [focus] $event]
+			-command [list apply {{ev} {
+				set w [focus]
+				if {$w ne "" && [winfo exists $w]} { event generate $w $ev }
+			}} $event]
 	}
 	$bar add cascade -label Edit -menu $bar.edit
 

@@ -279,16 +279,37 @@ proc ::migrate::migrateFiles {parent files mode destDir {mergeName "Imported gam
 }
 
 
+proc ::migrate::NoopProgress {args} { return 0 }
+proc ::migrate::NoopLog {args} { return }
+
+
 proc ::migrate::ImportOneInto {parent targetBase srcFile ext} {
 	if {$ext in {.pgn .pgn.gz}} {
 		::import::import $parent $targetBase [list $srcFile] "Migrate [file tail $srcFile]" utf-8
 		return
 	}
-	# For .cbh/.cbv/.si4/.si3/.sci: ::import::import handles PGN & database imports
-	# via Scidb's native reader; fall back to opening source directly if needed.
+	# For .si4/.si3/.sci/.zip: ::import::import handles direct import.
+	# For .cbh/.cbv (not accepted by ::scidb::db::import): open source read-only
+	# and copy games into $targetBase via ::scidb::db::copy.
 	if {[catch { ::import::import $parent $targetBase [list $srcFile] "Migrate [file tail $srcFile]" auto } err]} {
 		if {[llength [info commands ::application::database::openBase]]} {
-			if {[::application::database::openBase $parent $srcFile no -readonly 1 -switchToBase 0 -progress 0]} {
+			set wasOpen 0
+			catch { set wasOpen [::scidb::db::get open? $srcFile] }
+			set opened $wasOpen
+			if {!$wasOpen} {
+				set opened [::application::database::openBase $parent $srcFile no -readonly 1 -switchToBase 0 -progress 0]
+			}
+			if {$opened} {
+				set copyErr ""
+				set copyRc [catch {
+					::scidb::db::copy $srcFile $targetBase {} ::migrate::NoopProgress {} ::migrate::NoopLog {}
+				} copyErr]
+				if {!$wasOpen} {
+					catch { ::application::database::closeBase $srcFile }
+				}
+				if {$copyRc} {
+					error $copyErr
+				}
 				return
 			}
 		}
@@ -576,7 +597,9 @@ proc ::migrate::OnMigrate {} {
 	} else {
 		append msg "."
 	}
-	$Priv(statusLbl) configure -text $msg
+	if {$Priv(dialog) ne "" && [winfo exists $Priv(dialog)] && [winfo exists $Priv(statusLbl)]} {
+		$Priv(statusLbl) configure -text $msg
+	}
 }
 
 

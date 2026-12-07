@@ -301,6 +301,8 @@ proc MoveV {xdir} {
 proc DrawValues {} {
 	variable Vars
 
+	if {![info exists Vars(widget:v)] || ![winfo exists $Vars(widget:v)]} { return }
+
 	lassign $Vars(hsv) hue sat
 
 	set width	[$Vars(widget:v) cget -width]
@@ -365,6 +367,8 @@ proc MakeCubeImage {width height} {
 	variable HugeColorCube
 	variable ColorCube
 	variable Vars
+
+	if {![info exists Vars(widget:hs)] || ![winfo exists $Vars(widget:hs)]} { return }
 
 	if {[info exists ColorCube]} { image delete $ColorCube }
 	set ColorCube [image create photo -width $width -height $height]

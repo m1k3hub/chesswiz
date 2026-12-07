@@ -477,7 +477,7 @@ selectionSend(	Tcl_Interp* ti,
 				int nfields;
 				Tcl_Obj** field;
 
-				if ((success = Tcl_ListObjGetElements(ti, data, &nfields, &field)))
+				if ((success = Tcl_ListObjGetElements(ti, data, &nfields, &field)) == TCL_OK)
 				{
 					uint16_t* props = reinterpret_cast<uint16_t*>(ckalloc(sizeof(uint16_t)*nfields));
 
@@ -504,12 +504,12 @@ selectionSend(	Tcl_Interp* ti,
 				int nfields;
 				Tcl_Obj** field;
 
-				if ((success = Tcl_ListObjGetElements(ti, data, &nfields, &field)))
+				if ((success = Tcl_ListObjGetElements(ti, data, &nfields, &field)) == TCL_OK)
 				{
-					uint32_t* props = reinterpret_cast<uint32_t*>(ckalloc(sizeof(uint32_t)*nfields));
+					unsigned long* props = reinterpret_cast<unsigned long*>(ckalloc(sizeof(unsigned long)*nfields));
 
 					for (int i = 0; i< nfields; ++i)
-						props[i] = strtol(Tcl_GetString(field[i]), 0, 0);
+						props[i] = static_cast<unsigned long>(strtol(Tcl_GetString(field[i]), 0, 0));
 
 					XChangeProperty(
 						Tk_Display(source),

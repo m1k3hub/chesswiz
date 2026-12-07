@@ -342,7 +342,7 @@ tcl::compare::setAlphabeticList(Tcl_Obj* table)
 			{
 				sys::utf8::uchar uc = sys::utf8::getChar(Tcl_GetString(subEntries[0]));
 
-				if (uc > 256)
+				if (uc >= 256)
 				{
 					Tcl_AppendResult(interp(), "character out of Latin-1", nullptr);
 					return TCL_ERROR;
@@ -374,7 +374,7 @@ tcl::compare::setAlphabeticList(Tcl_Obj* table)
 					{
 						sys::utf8::uchar uc = sys::utf8::getChar(s);
 
-						if (uc > 256)
+						if (uc >= 256)
 						{
 							Tcl_AppendResult(interp(), "character out of Latin-1", nullptr);
 							return TCL_ERROR;

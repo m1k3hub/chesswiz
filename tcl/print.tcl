@@ -36,6 +36,10 @@ variable WinPrintVbs {Set sh = CreateObject("Shell.Application")
 sh.ShellExecute WScript.Arguments(0), "", "", "print", 1
 }
 
+variable WinOpenVbs {Set sh = CreateObject("Shell.Application")
+sh.ShellExecute WScript.Arguments(0), "", "", "open", 1
+}
+
 proc Noop {args} {}
 
 # Resolve an executable on PATH. Separated so headless tests can stub it.
@@ -46,7 +50,7 @@ proc FindExecutable {name} {
 # Execute an external command. Separated so headless tests can stub it.
 proc RunCommand {cmdList {async 1}} {
 	if {$async} {
-		exec {*}$cmdList &
+		exec -- {*}$cmdList &
 	} else {
 		::util::execSafe {*}$cmdList
 	}
@@ -140,7 +144,7 @@ proc exportPdf {{position -1} {pdfFile ""}} {
 		# transient database, print to PDF via PdfWriter, and close it.
 		set tmpPgn [file normalize [file join [TempDir] "tmp-[pid]-[clock microseconds]-${Counter}.pgn"]]
 		set pgnFlags [expr {[llength [info procs ::export::getPgnFlags]] ? [::export::getPgnFlags] : 63}]
-		set languages [::scidb::game::query langSet $position]
+		set languages [::scidb::game::query $position langSet]
 		try {
 			::scidb::game::export $tmpPgn \
 				-position $position \
@@ -168,16 +172,12 @@ proc exportPdf {{position -1} {pdfFile ""}} {
 
 # Launch the platform PDF viewer for print preview.
 proc OpenViewer {pdfFile} {
+	variable WinOpenVbs
+
 	if {$::tcl_platform(platform) eq "windows"} {
-		set start [FindExecutable start]
-		if {$start eq {}} {
-			if {[info exists ::env(COMSPEC)]} {
-				set start [list $::env(COMSPEC) /c start]
-			} else {
-				set start [list cmd.exe /c start]
-			}
-		}
-		RunCommand [list {*}$start "" [file nativename $pdfFile]] 1
+		set vbs [::platform::sys::WinScript open $WinOpenVbs]
+		set cmd [list wscript //nologo //B [file nativename $vbs] [file nativename $pdfFile]]
+		RunCommand $cmd 1
 	} elseif {$::tcl_platform(os) eq "Darwin"} {
 		set openCmd [FindExecutable open]
 		if {$openCmd eq {}} { set openCmd [list open] }

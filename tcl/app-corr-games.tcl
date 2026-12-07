@@ -253,6 +253,10 @@ proc syncFromServer {dlg} {
 	if {[catch {
 		set games [::iccf::xfcc::getGames]
 		set count [llength $games]
+		if {![winfo exists $dlg] || ![winfo exists $Vars(tree)]} {
+			::widget::busyCursor off
+			return
+		}
 
 		# Update the treeview with server data
 		set tree $Vars(tree)
@@ -286,24 +290,28 @@ proc syncFromServer {dlg} {
 					set wt [format "P%sDT%sH%sM" $do $ho $mo]
 					set bt [format "P%sDT%sH%sM" $dp $hp $mp]
 				}
-				set wtf [::corrclock::formatDuration {*}[::corrclock::parseIsoDuration $wt]]
-				set btf [::corrclock::formatDuration {*}[::corrclock::parseIsoDuration $bt]]
+				set wtf [formatTime $wt]
+				set btf [formatTime $bt]
 
 				set eventDate [dict get $game eventDate]
 
-				$tree insert {} end \
+				$tree insert {} end -tags {server} \
 					-values [list $id $white $black "" $status $wtf $btf $eventDate $event $result]
 			}
 		}
 
-		tk_messageBox -parent $dlg -title $mc::Sync \
-			-message "Synced $count game(s) from ICCF server." \
-			-type ok -icon info
+		if {[winfo exists $dlg]} {
+			tk_messageBox -parent $dlg -title $mc::Sync \
+				-message "Synced $count game(s) from ICCF server." \
+				-type ok -icon info
+		}
 	} err]} {
 		::widget::busyCursor off
-		tk_messageBox -parent $dlg -title $mc::Sync \
-			-message "Sync failed: $err" \
-			-type ok -icon error
+		if {[winfo exists $dlg]} {
+			tk_messageBox -parent $dlg -title $mc::Sync \
+				-message "Sync failed: $err" \
+				-type ok -icon error
+		}
 		return
 	}
 	::widget::busyCursor off
@@ -318,7 +326,9 @@ proc openGame {dlg} {
 	set sel [$tree selection]
 	if {![llength $sel]} { return }
 
-	set values [$tree item [lindex $sel 0] -values]
+	set item [lindex $sel 0]
+	if {"server" in [$tree item $item -tags]} { return }
+	set values [$tree item $item -values]
 	set number [lindex $values 0]
 	if {![string is integer -strict $number]} { return }
 

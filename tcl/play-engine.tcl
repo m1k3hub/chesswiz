@@ -828,8 +828,12 @@ proc ::playengine::GotBestMove {move} {
 	if {!$Priv(active) || $Priv(phase) ne "engine"} { return } ;# stale answer
 	set Priv(pipeState) ready
 
-	if {$move eq "" || $move eq "(none)"} { return }
-	if {![FinishIfOver]} { ApplyEngineMove $move }
+	if {[FinishIfOver]} { return }
+	if {$move eq "" || $move eq "(none)"} {
+		EngineDied [format $mc::IllegalMove $Priv(engine) $move]
+		return
+	}
+	ApplyEngineMove $move
 }
 
 

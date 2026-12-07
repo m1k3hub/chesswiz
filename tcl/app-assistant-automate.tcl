@@ -387,19 +387,22 @@ proc ::application::assistant::DoManageVariation {action} {
 		promote {
 			set v [::scidb::game::variation current]
 			if {$v <= 0} { return "error: already on the mainline (not inside a variation)" }
-			::scidb::game::variation promote [expr {$v - 1}]
+			set v [::scidb::game::variation leave]
+			::scidb::game::variation promote $v
 			set msg "Promoted variation #$v."
 		}
 		delete {
 			set v [::scidb::game::variation current]
 			if {$v <= 0} { return "error: already on the mainline; move into a variation to delete it" }
-			::scidb::game::variation remove [expr {$v - 1}]
+			set v [::scidb::game::variation leave]
+			::scidb::game::variation remove $v
 			set msg "Deleted variation #$v."
 		}
 		first {
 			set v [::scidb::game::variation current]
 			if {$v <= 0} { return "error: already on the mainline" }
-			::scidb::game::variation first [expr {$v - 1}]
+			set v [::scidb::game::variation leave]
+			::scidb::game::variation first $v
 			set msg "Moved variation #$v to first."
 		}
 		truncate {
@@ -453,12 +456,13 @@ proc ::application::assistant::DoEditGameHeaders {white black event site date ro
 	}
 	if {![llength $changed]} { return "error: provide at least one header field to update" }
 	set pgn ""
-	if {[catch { set pgn [::scidb::game::dump $pos -pgn] }]} {
-		set pgn "*"
+	set which [expr {[::scidb::game::query modified?] ? "modified" : "original"}]
+	if {[catch { set pgn [::scidb::game::toPGN $which] } err] || [string trim $pgn] eq ""} {
+		return "error: could not read current game PGN: $err"
 	}
 	# Replace or prepend headers cleanly and re-import into the current slot
-	set ply 0
-	catch { set ply [::scidb::game::query current] }
+	set savedKey ""
+	catch { set savedKey [::scidb::game::position key] }
 	regsub -all -line {^\[[^\]]+\]\s*\n?} $pgn "" body
 	set hdrLines {}
 	dict for {tk tv} $tagDict {
@@ -466,11 +470,12 @@ proc ::application::assistant::DoEditGameHeaders {white black event site date ro
 		lappend hdrLines "\[$tk \"$esc\"\]"
 	}
 	set fullPgn "[join $hdrLines \n]\n\n[string trim $body]\n"
-	if {[catch { ::scidb::game::import $pos $fullPgn } err]} {
+	if {[catch { ::scidb::game::import $pos $fullPgn {} {} -encoding utf-8 -variation 0 } err]} {
 		return "error: could not update headers: $err"
 	}
-	if {[string is integer -strict $ply] && $ply > 0} {
-		catch { ::scidb::game::go start; ::scidb::game::go $ply }
+	catch { ::scidb::game::refresh $pos -immediate }
+	if {$savedKey ne ""} {
+		catch { ::scidb::game::go key $savedKey }
 	}
 	catch { ::application::pgn::refresh }
 	return "Updated game headers: [join $changed {, }]."
@@ -490,7 +495,12 @@ proc ::application::assistant::DoSaveGame {mode} {
 	set tags {}
 	catch { set tags [::scidb::game::tags $pos] }
 	set td [dict create Event ? Site ? Date ????.\?\?.\?\? Round ? White ? Black ? Result *]
-	foreach {k v} $tags { dict set td $k $v }
+	foreach pair $tags {
+		if {[llength $pair] == 2} {
+			lassign $pair k v
+			dict set td $k $v
+		}
+	}
 	set replace [expr {$mode eq "replace" ? 1 : 0}]
 	if {[catch {
 		set ok [::scidb::game::save $base $variant $td {} {} ::application::assistant::SaveLogSink {} -replace $replace]
@@ -575,13 +585,23 @@ proc ::application::assistant::DoBookMoves {path fen} {
 # ----------------------------------------------------------------------
 # Repertoire Trainer
 # ----------------------------------------------------------------------
+proc ::application::assistant::OpenBaseList {} {
+	set switcher ""
+	catch { set switcher [::application::database::switcherWidget] }
+	if {$switcher eq "" || ![winfo exists $switcher]} { return {} }
+	set bases {}
+	catch { set bases [$switcher bases] }
+	return $bases
+}
+
+
 proc ::application::assistant::DoRepertoireProgress {repertoire color} {
 	if {![llength [info commands ::reptrainer::loadDeck]]} {
 		return "error: Repertoire Trainer is unavailable"
 	}
 	set base ""
 	if {$repertoire ne ""} {
-		foreach b [::application::database::openBases] {
+		foreach b [OpenBaseList] {
 			if {[string match -nocase "*$repertoire*" [file tail $b]]} { set base $b; break }
 		}
 	}
@@ -609,7 +629,7 @@ proc ::application::assistant::DoStartRepertoireDrill {repertoire color} {
 		return "error: Repertoire Trainer is unavailable"
 	}
 	if {$repertoire ne ""} {
-		foreach b [::application::database::openBases] {
+		foreach b [OpenBaseList] {
 			if {[string match -nocase "*$repertoire*" [file tail $b]]} {
 				catch { ::application::database::switchToBase $b }
 				break
@@ -680,11 +700,45 @@ proc ::application::assistant::DoStripDatabase {what} {
 	set variant [dict get $pf variant]
 	set count 0
 	catch { set count [::scidb::db::count games $base $variant] }
-	if {[catch { ::scidb::view::strip $base $variant 0 $what ::menu::OperationCallback {} } err]} {
+	if {$count == 0} {
+		return "Stripped $what from [::util::databaseName $base no] (0 games)."
+	}
+	set savedPos [::scidb::game::current]
+	set tmpPos [expr {$::game::MaxPosition + 1}]
+	set stripped 0
+	try {
+		for {set idx 0} {$idx < $count} {incr idx} {
+			catch { ::scidb::game::release $tmpPos }
+			::scidb::game::load $tmpPos $base $variant $idx ""
+			::scidb::game::switch $tmpPos
+			::scidb::game::strip $what
+			if {[::scidb::game::query modified?]} {
+				set tags {}
+				catch { set tags [::scidb::game::tags $tmpPos] }
+				set td [dict create Event ? Site ? Date ????.\?\?.\?\? Round ? White ? Black ? Result *]
+				foreach pair $tags {
+					if {[llength $pair] == 2} {
+						lassign $pair k v
+						dict set td $k $v
+					}
+				}
+				::scidb::game::save $base $variant $td {} {} ::application::assistant::SaveLogSink {} -replace 1
+				incr stripped
+			}
+		}
+		if {[catch { ::scidb::db::get unsaved? $base } unsaved] == 0 && $unsaved} {
+			catch { ::scidb::db::save $base ::application::assistant::SaveLogSink {} }
+		}
+	} on error {err} {
 		return "error: strip '$what' failed: $err"
+	} finally {
+		catch { ::scidb::game::release $tmpPos }
+		if {$savedPos >= 0} {
+			catch { ::scidb::game::switch $savedPos }
+		}
 	}
 	catch { ::application::database::refreshBase $base }
-	return "Stripped $what from [::util::databaseName $base no] ($count games)."
+	return "Stripped $what from [::util::databaseName $base no] ($stripped/$count games updated)."
 }
 
 

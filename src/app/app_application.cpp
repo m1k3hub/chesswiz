@@ -2043,6 +2043,7 @@ Application::endTrialMode()
 
 	EditGame& game = *m_gameMap[m_currentPosition];
 
+	stopAnalysis(game.data.game);
 	delete game.data.game;
 	game.data.game = game.data.backup;
 	game.data.game->moveTo(game.data.backup->currentKey());
@@ -3274,7 +3275,7 @@ Application::compact(Cursor& cursor, util::Progress& progress)
 			}
 			else if (g.link.databaseName == cursor.name())
 			{
-				if (map.test(g.sink.index))
+				if (g.link.index < map.size() && map.test(g.link.index))
 				{
 					g.link.index = map.count(0, g.link.index) - 1;
 				}

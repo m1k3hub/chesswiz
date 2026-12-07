@@ -21,7 +21,7 @@ src/tkchesswiz -encoding utf-8 tcl/chesswiz
 - Keep each pull request to one change, and match the style of the surrounding code.
 - `tcl/chesswiz` is a generated bundle of `tcl/*.tcl`: edit the sources and rebuild with `make -C tcl`. Never end a `.tcl` file with a top-level `return`.
 - After editing a C++ header, delete the affected `.o` files before rebuilding; the build does not track header dependencies.
-- Run the tests that cover your change (see `tests/`), headless under Xvfb.
+- Drive the live Chesswiz app headlessly under Xvfb + openbox to exercise every new feature or bug fix end-to-end, add/update an app-backed test in `tests/test_app_*.tcl`, and run `make -C tests app-tcl APP_TCL_ARGS="-file test_app_<name>.tcl"` plus `make -C tests smoke` (see `AGENTS.md`).
 
 ## Licence
 

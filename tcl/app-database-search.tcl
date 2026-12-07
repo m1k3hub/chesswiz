@@ -187,7 +187,11 @@ proc PromptSearchPresetName {parent initialName} {
 	bind $dlg <Escape> "$dlg.cancel invoke"
 
 	::widget::dialogButtons $dlg {ok cancel} -icons no
-	$dlg.cancel configure -command [list destroy $dlg]
+	set cancelCmd [list apply [list {var dlg} {
+		set $var ""
+		destroy $dlg
+	}] [namespace current]::SearchPresetPromptValue $dlg]
+	$dlg.cancel configure -command $cancelCmd
 	$dlg.ok configure -command "
 		set [namespace current]::SearchPresetPromptValue \[string trim \[$top.input get\]\]
 		destroy $dlg
@@ -195,7 +199,7 @@ proc PromptSearchPresetName {parent initialName} {
 
 	wm withdraw $dlg
 	wm transient $dlg [winfo toplevel $parent]
-	wm protocol $dlg WM_DELETE_WINDOW [list destroy $dlg]
+	wm protocol $dlg WM_DELETE_WINDOW $cancelCmd
 	wm title $dlg $mc::SaveSearchPreset
 	::util::place $dlg -parent [winfo toplevel $parent] -position center
 	wm deiconify $dlg
@@ -237,7 +241,11 @@ proc PromptWorkingSetName {parent initialName} {
 	bind $dlg <Escape> "$dlg.cancel invoke"
 
 	::widget::dialogButtons $dlg {ok cancel} -icons no
-	$dlg.cancel configure -command [list destroy $dlg]
+	set cancelCmd [list apply [list {var dlg} {
+		set $var ""
+		destroy $dlg
+	}] [namespace current]::WorkingSetPromptValue $dlg]
+	$dlg.cancel configure -command $cancelCmd
 	$dlg.ok configure -command "
 		set [namespace current]::WorkingSetPromptValue \[string trim \[$top.input get\]\]
 		destroy $dlg
@@ -245,7 +253,7 @@ proc PromptWorkingSetName {parent initialName} {
 
 	wm withdraw $dlg
 	wm transient $dlg [winfo toplevel $parent]
-	wm protocol $dlg WM_DELETE_WINDOW [list destroy $dlg]
+	wm protocol $dlg WM_DELETE_WINDOW $cancelCmd
 	wm title $dlg $mc::SaveWorkingSet
 	::util::place $dlg -parent [winfo toplevel $parent] -position center
 	wm deiconify $dlg

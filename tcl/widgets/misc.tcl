@@ -512,6 +512,7 @@ proc dialogFullscreenButtons {parent} {
 
 
 proc buttonSetText {w var args} {
+	if {![winfo exists $w]} { return }
 	set type [lindex [split $w .] end]
 
 	if {$type eq "hlp"} {
@@ -521,7 +522,9 @@ proc buttonSetText {w var args} {
 		# the binding below refreshes the tooltip.
 		set text [::mc::stripAmpersand [set $var]]
 		::tooltip::tooltip $w "$text <F1>"
-		bind $w <<LanguageChanged>> [list buttonSetText $w $var]
+		if {[llength $args] == 0} {
+			bind $w <<LanguageChanged>> [list [namespace current]::buttonSetText $w $var update]
+		}
 	} else {
 		if {[$w cget -compound] eq "left"} {
 			::tk::SetAmpText $w " [set $var]"
@@ -529,13 +532,18 @@ proc buttonSetText {w var args} {
 			::tk::SetAmpText $w [set $var]
 		}
 
-		set cmd "[namespace current]::buttonSetText $w $var"
-		trace add variable $var write $cmd
-		bind $w <Destroy> "+
-			if {\"$w\" eq \"%W\"} {
-				trace remove variable $var write \"$cmd\"
-			}
-		"
+		if {[llength $args] == 0} {
+			set cmd [list [namespace current]::buttonSetText $w $var]
+			trace add variable $var write $cmd
+			bind $w <Destroy> +[list [namespace current]::ButtonClearTrace $w %W $var $cmd]
+		}
+	}
+}
+
+
+proc ButtonClearTrace {w target var cmd} {
+	if {$w eq $target} {
+		catch { trace remove variable $var write $cmd }
 	}
 }
 

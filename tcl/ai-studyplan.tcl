@@ -213,6 +213,7 @@ proc ::ai::studyplan::run {parent args} {
 	set Priv(gameTotal) [llength $numbers]
 	set Priv(gameIndex) 0
 	set Priv(moveIndex) 0
+	set Priv(totalMoves) 0
 	set Priv(moveTotal) 0
 	set Priv(base) $base
 	set Priv(variant) $variant
@@ -331,6 +332,7 @@ proc ::ai::studyplan::NextPly {} {
 	lassign [lindex $Priv(plies) $Priv(plyIndex)] key san fen
 	incr Priv(plyIndex)
 	incr Priv(moveIndex)
+	incr Priv(totalMoves)
 	if {$Priv(plyIndex) > $Settings(maxPlies)} {
 		after 1 [namespace code NextGame]
 		return
@@ -521,9 +523,10 @@ proc ::ai::studyplan::Finish {} {
 	variable Slot
 	catch { ::scidb::game::release $Slot }
 
+	set totalMoves [expr {[info exists Priv(totalMoves)] ? $Priv(totalMoves) : $Priv(moveIndex)}]
 	set summary [expr {$cancelled
 		? [format $mc::Cancelled $Priv(gameIndex) [llength $Priv(mistakes)]]
-		: [format $mc::Done $Priv(moveIndex) $Priv(gameIndex) [llength $Priv(mistakes)]]}]
+		: [format $mc::Done $totalMoves $Priv(gameIndex) [llength $Priv(mistakes)]]}]
 
 	set plan [PlanText]
 	set html "<p><b>$mc::Title</b></p><p>[::application::ai::escape $summary]</p>"
@@ -542,7 +545,7 @@ proc ::ai::studyplan::Finish {} {
 	}
 	Report $html
 
-	if {$Priv(prose) && [llength $Priv(mistakes)]} { Summarize $summary $plan }
+	if {$Priv(prose) && [llength $Priv(mistakes)]} { Summarize $summary $plan $html }
 
 	set done $Priv(done)
 	set Priv(done) {}
@@ -558,31 +561,48 @@ proc ::ai::studyplan::Finish {} {
 # cluster numbers, audited by the claim checker (which has nothing to
 # check here but legality of any move it names -- so the facts are also
 # spelled out in the prompt).
-proc ::ai::studyplan::Summarize {summary plan} {
+proc ::ai::studyplan::Summarize {summary plan {auditHtml ""}} {
 	variable Priv
 
 	if {[llength [info commands ::ai::provider::completeAsync]] == 0} { return }
-	if {[info exists ::application::ai::Config(provider)]} {
-		::ai::provider::configure -name $::application::ai::Config(provider) \
-			-model $::application::ai::Config(model) -timeout 300000 \
-			-options [list num_predict 400]
+	set savedProvider {}
+	if {[array exists ::ai::provider::Config]} {
+		foreach key {name model endpoint timeoutMs options} {
+			if {[info exists ::ai::provider::Config($key)]} {
+				lappend savedProvider $key $::ai::provider::Config($key)
+			}
+		}
 	}
-	set prompt "A chess database audited these games with an engine and found:\n\
-		$summary\n\n$plan\n\n\
-		Write four short paragraphs for the player: what to fix first, what the pattern says, \
-		and a concrete training routine. Use only these numbers and moves; invent nothing."
-	::ai::provider::completeAsync $prompt [namespace code OnSummary] \
-		-system "You summarise a chess audit for the player. Every number and move you\
-			mention must come from the audit text. Do not invent games, moves or counts."
+	try {
+		if {[info exists ::application::ai::Config(provider)]} {
+			::ai::provider::configure -name $::application::ai::Config(provider) \
+				-model $::application::ai::Config(model) -timeout 300000 \
+				-options [list num_predict 400]
+		}
+		set prompt "A chess database audited these games with an engine and found:\n\
+			$summary\n\n$plan\n\n\
+			Write four short paragraphs for the player: what to fix first, what the pattern says, \
+			and a concrete training routine. Use only these numbers and moves; invent nothing."
+		::ai::provider::completeAsync $prompt [namespace code [list OnSummary $auditHtml]] \
+			-system "You summarise a chess audit for the player. Every number and move you\
+				mention must come from the audit text. Do not invent games, moves or counts."
+	} finally {
+		if {[llength $savedProvider]} {
+			foreach {key val} $savedProvider {
+				set ::ai::provider::Config($key) $val
+			}
+		}
+	}
 	return
 }
 
 
-proc ::ai::studyplan::OnSummary {result} {
+proc ::ai::studyplan::OnSummary {auditHtml result} {
 	if {![dict get $result ok]} { return }
 	set text [string trim [dict get $result text]]
 	if {![string length $text]} { return }
-	Report "<p><b>Study plan</b></p><p>[::application::ai::escape $text]</p>"
+	set block "<p><b>Study plan</b></p><p>[::application::ai::escape $text]</p>"
+	Report [expr {$auditHtml ne "" ? "${block}${auditHtml}" : $block}]
 	return
 }
 

@@ -1475,8 +1475,20 @@ proc BindMenuToChilds {toolbar w} {
 }
 
 
+proc OnFloatingDestroy {toolbar win target} {
+	if {$target eq $win} {
+		DockToolbar $toolbar
+	}
+}
+
+
 proc Cleanup {toolbar} {
 	variable Specs
+
+	if {[winfo exists $toolbar.floating]} {
+		bind $toolbar.floating <Destroy> {}
+		catch { destroy $toolbar.floating }
+	}
 
 	set parent [winfo parent $toolbar]
 
@@ -3454,8 +3466,7 @@ proc UndockToolbar {toolbar x y} {
 	set Specs(state:$toolbar) "float"
 
 	tk::toplevel $win -relief solid
-	bind $win <Destroy>  [namespace code [list DockToolbar $toolbar]]
-	bind $toolbar <Destroy> +[list catch [list if [list "$toolbar" eq %W] [list destroy $win]]]
+	bind $win <Destroy> [namespace code [list OnFloatingDestroy $toolbar $win %W]]
 
 	set floatingToolbar \
 		[tk::frame $win.frame -class ToolbarFloat -relief raised -borderwidth 2 -takefocus 0]

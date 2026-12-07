@@ -654,7 +654,7 @@ getCommandInfo(Tcl_Obj* cmd, Tcl_CmdInfo& info)
 	Tcl_Obj** objv;
 	int num = 0;
 
-	if (Tcl_ListObjGetElements(interp(), cmd, &num, &objv) == TCL_OK)
+	if (Tcl_ListObjGetElements(interp(), cmd, &num, &objv) == TCL_OK && num > 0)
 	{
 		if (Tcl_GetCommandInfo(interp(), asString(objv[0]), &info))
 			return true;
@@ -716,15 +716,24 @@ vinvoke(char const* callee, Tcl_Obj* cmd, va_list args)
 	{
 		Tcl_Obj*		objv[MaxArgs + 1];
 		char const*	argv[MaxArgs + 1];
-		unsigned		argc = 1;
+		Tcl_Obj**	cmdObjs;
+		unsigned		argc = getElements(cmd, cmdObjs);
+
+		if (argc > MaxArgs)
+			argc = MaxArgs;
+
+		for (unsigned i = 0; i < argc; ++i)
+		{
+			objv[i] = tcl::incrRef(cmdObjs[i]);
+			argv[i] = Tcl_GetString(cmdObjs[i]);
+		}
 
 		Tcl_Obj* arg = va_arg(args, Tcl_Obj*);
 
-		for ( ; arg; ++argc, arg = va_arg(args, Tcl_Obj*))
+		for ( ; arg && argc < MaxArgs; ++argc, arg = va_arg(args, Tcl_Obj*))
 		{
 			// Shared Tcl objects may legitimately have many references.
 			M_ASSERT(arg->refCount >= 0 && arg->refCount < 0x01000000);
-			M_ASSERT(argc < MaxArgs);
 
 			objv[argc] = tcl::incrRef(arg);
 			argv[argc] = Tcl_GetString(arg);

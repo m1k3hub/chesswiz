@@ -2881,7 +2881,10 @@ proc ::context::Command {id object} {
 		c2.annot.prefix - c2.annot.infix - c2.annot.suffix {
 			return [SelectNag $id $object]
 		}
-		c2.explain_move { ::application::pgn::ExplainMove ::application::pgn "" }
+		c2.explain_move {
+			set parent [expr {[dict exists $object parent] && [winfo exists [dict get $object parent]] ? [dict get $object parent] : ".application"}]
+			::application::pgn::ExplainMove $parent [::scidb::game::current]
+		}
 		c2.insert_diagram { ::annotation::addNag suffix 155 }
 		c2.insert_diagram_black { ::annotation::addNag suffix 156 }
 		c2.strip.moves { ::scidb::game::strip moves }

@@ -835,6 +835,7 @@ sanitize(	mstl::string const& raw,
 				}
 
 				// URI attributes: scheme check + rewrite
+				bool valueAlreadyDecoded = false;
 				if (::strcmp(aname, "href") == 0 || ::strcmp(aname, "src") == 0)
 				{
 					// entities must be decoded BEFORE the scheme check:
@@ -845,6 +846,7 @@ sanitize(	mstl::string const& raw,
 						mstl::string decoded;
 						decodeEntities(value, decoded);
 						value = decoded;
+						valueAlreadyDecoded = true;
 					}
 
 					// browsers strip leading/trailing C0 controls and space before
@@ -899,10 +901,13 @@ sanitize(	mstl::string const& raw,
 				attrs.append(aname);
 				attrs.append("=\"");
 
-				// escape value (entities decoded, quotes escaped)
+				// escape value (entities decoded once, quotes escaped)
 				{
 					mstl::string decoded;
-					decodeEntities(value, decoded);
+					if (valueAlreadyDecoded)
+						decoded = value;
+					else
+						decodeEntities(value, decoded);
 
 					for (unsigned i = 0; i < decoded.size(); ++i)
 					{

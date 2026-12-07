@@ -218,9 +218,12 @@ proc SaveData {parent url data args} {
 		-title [set [namespace current]::mc::SaveFile] \
 	]
 	if {[llength $result]} {
-		set fp [::open $result wb]
-		puts -nonewline $fp $data
-		close $fp
+		set file [lindex $result 0]
+		if {[string length $file]} {
+			set fp [::open $file wb]
+			puts -nonewline $fp $data
+			close $fp
+		}
 	}
 }
 

@@ -484,6 +484,13 @@ PgnWriter::putComment(mstl::string const& comment, char ldelim, char rdelim)
 				for ( ; s < e && *s == ' '; ++s)
 					++spaces;
 
+				if (s == e)
+				{
+					m_strm.put(insideComment() ? ' ' : rdelim);
+					++m_length;
+					break;
+				}
+
 				char const* t = s + 1;
 
 				while (t < e && *t != ' ')

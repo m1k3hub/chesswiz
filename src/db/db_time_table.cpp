@@ -114,6 +114,23 @@ TimeTable::set(unsigned index, MoveInfoSet const& moveInfoSet)
 void
 TimeTable::set(unsigned index, MoveInfoSet const& moveInfoSet, unsigned sciVersion)
 {
+	bool hasEncodable = false;
+
+	for (unsigned i = 0; i < moveInfoSet.count(); ++i)
+	{
+		MoveInfo const& info = moveInfoSet[i];
+		if (	MoveInfo::isEncodable(info.content(), sciVersion)
+				&&	info.content() != MoveInfo::CorrespondenceClock
+				&&	info.content() != MoveInfo::CorrespondenceElapsed)
+		{
+			hasEncodable = true;
+			break;
+		}
+	}
+
+	if (!hasEncodable)
+		return;
+
 	unsigned size = index + 1;
 
 	if (m_table.size() < size)

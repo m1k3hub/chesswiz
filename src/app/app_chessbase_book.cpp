@@ -96,7 +96,7 @@ struct Book::CTGSignature
 
 	void append(uint8_t bits, unsigned numBits)
 	{
-		M_ASSERT(appended + numBits <= 64);
+		M_ASSERT(appended + numBits <= sizeof(buf)*8);
 
 		int lshift = 8 - mstl::mod8(appended);
 		int rshift = numBits - lshift;
@@ -934,7 +934,7 @@ Book::moveWeight(Board const& position, Move move, uint8_t annotation, bool& rec
 
 	board.doMove(move, variant::Normal);
 
-	if (!getEntry(position, entry))
+	if (!getEntry(board, entry))
 	{
 		recommended = false;
 		return 0;
@@ -952,12 +952,12 @@ Book::moveWeight(Board const& position, Move move, uint8_t annotation, bool& rec
 
 	switch (annotation)
 	{
-		case 0x01: mstl::mul8(weight); break;								//  !
+		case 0x01: weight = mstl::mul8(weight); break;								//  !
 		case 0x02: weight = 0; recommended = false; break;				//  ?
-		case 0x03: ::mul32(weight); break;									// !!
+		case 0x03: weight = ::mul32(weight); break;									// !!
 		case 0x04: weight = 0; recommended = false; break;				// ??
-		case 0x05: mstl::div2(weight); break;								// !?
-		case 0x06: mstl::div8(weight); recommended = false; break;	// ?!
+		case 0x05: weight = mstl::div2(weight); break;								// !?
+		case 0x06: weight = mstl::div8(weight); recommended = false; break;	// ?!
 		case 0x08: weight = mstl::numeric_limits<uint64_t>::max(); break;	// Only move
 		case 0x16: break;															// Zugzwang
 	}

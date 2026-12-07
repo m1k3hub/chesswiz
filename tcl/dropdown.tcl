@@ -3113,7 +3113,7 @@ proc ::menu::Do {id} {
 		game-last { return [::application::board::LoadGame(any) .application last] }
 		menu.game.random { return [::application::board::LoadGame(any) .application random] }
 		game-replace { return [::application::board::SaveGame replace] }
-		game-replace-moves { return [::application::pgn::saveGame replace] }
+		game-replace-moves { return [::application::pgn::saveGame moves] }
 		game-save { return [::application::board::SaveGame add] }
 		menu.game.reload { return [::gamebar::ReloadCurrentGame .application] }
 		menu.game.copy {

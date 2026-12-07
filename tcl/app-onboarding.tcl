@@ -479,7 +479,14 @@ proc ::application::onboarding::runHeadless {spec doneCmd {statusCmd {}}} {
 
 	if {$Priv(running)} {
 		if {[llength $doneCmd]} {
-			{*}$doneCmd [dict create ok 0 error "setup is already running"]
+			{*}$doneCmd [dict create \
+				ok 0 \
+				cancelled 0 \
+				error "setup is already running" \
+				myGamesBase "" \
+				myGamesTotal 0 \
+				myGamesError "setup is already running" \
+				reviewGame {}]
 		}
 		return 0
 	}
@@ -880,7 +887,13 @@ proc ::application::onboarding::OnAssistantSyncDone {summary} {
 				[list "Review my last game" [list ::application::onboarding::reviewLastGame]]]
 		}
 	} else {
-		::application::assistant::Append error "Sync failed: [dict get $summary myGamesError]"
+		set errMsg ""
+		if {[dict exists $summary myGamesError]} {
+			set errMsg [dict get $summary myGamesError]
+		} elseif {[dict exists $summary error]} {
+			set errMsg [dict get $summary error]
+		}
+		::application::assistant::Append error "Sync failed: $errMsg"
 	}
 }
 
@@ -1308,10 +1321,10 @@ proc ::application::onboarding::OnWizardDone {summary} {
 	catch { $Priv(progressBar) stop }
 	$Priv(progressBar) configure -mode determinate -maximum 100 -value 100
 
-	if {[dict get $summary cancelled]} {
+	if {[dict exists $summary cancelled] && [dict get $summary cancelled]} {
 		$Priv(step3Heading) configure -text $mc::Step3CancelledHeading
 		$Priv(btnBack) configure -state normal
-	} elseif {[dict get $summary ok]} {
+	} elseif {[dict exists $summary ok] && [dict get $summary ok]} {
 		$Priv(step3Heading) configure -text $mc::Step3DoneHeading
 	} else {
 		$Priv(step3Heading) configure -text $mc::Step3PartialHeading
@@ -1319,7 +1332,7 @@ proc ::application::onboarding::OnWizardDone {summary} {
 	}
 	$Priv(btnNext) configure -text $mc::CloseBtn -state normal
 
-	set rg [dict get $summary reviewGame]
+	set rg [expr {[dict exists $summary reviewGame] ? [dict get $summary reviewGame] : {}}]
 	if {[dict size $rg]} {
 		set prefix "Latest game ready to review:"
 		if {[dict exists $rg reason] && [dict get $rg reason] eq "latest_loss"} {
@@ -1331,7 +1344,9 @@ proc ::application::onboarding::OnWizardDone {summary} {
 		$Priv(ctaGameLabel) configure -text "Your workspace is ready. Open any game or ask the Assistant anything."
 		$Priv(ctaReviewBtn) configure -state disabled
 	}
-	set hasMyDb [expr {[dict get $summary myGamesBase] ne "" && [dict get $summary myGamesTotal] > 0}]
+	set myBase [expr {[dict exists $summary myGamesBase] ? [dict get $summary myGamesBase] : ""}]
+	set myTot  [expr {[dict exists $summary myGamesTotal] ? [dict get $summary myGamesTotal] : 0}]
+	set hasMyDb [expr {$myBase ne "" && $myTot > 0}]
 	$Priv(ctaMyDbBtn) configure -state [expr {$hasMyDb ? "normal" : "disabled"}]
 	pack $Priv(ctaFrame) -fill x
 }

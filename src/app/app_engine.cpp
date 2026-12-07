@@ -331,12 +331,17 @@ Engine::Process::Process(Engine* engine, Engine::Command const& command, mstl::s
 void
 Engine::Process::readyRead()
 {
-	m_engine->readyRead();
+	Engine* engine = m_engine;
+	engine->readyRead();
+
+	// readyRead() may trigger send() -> broken pipe -> exited() -> delete this.
+	if (!engine->isConnected())
+		return;
 
 	if (!m_connected)
 	{
-		if (!m_engine->isActive())
-			m_engine->activate();
+		if (!engine->isActive())
+			engine->activate();
 
 		m_connected = true;
 	}
@@ -346,8 +351,8 @@ Engine::Process::readyRead()
 void
 Engine::Process::exited()
 {
-	m_engine->exited();
 	m_connected = false;
+	m_engine->exited();
 }
 
 
@@ -1031,7 +1036,7 @@ Engine::readyRead()
 	// verbose engine cannot keep the event loop from everything else.
 	unsigned budget = 256;
 
-	while (budget-- > 0 && m_process->gets(line) > 0)
+	while (budget-- > 0 && m_process && m_process->gets(line) > 0)
 	{
 		line.trim();
 
@@ -1498,7 +1503,7 @@ Engine::changeNumberOfVariations(unsigned n)
 			for (unsigned i = 0; i < n; ++i)
 			{
 				if (m_map[i] < n)
-					used.set(i);
+					used.set(m_map[i]);
 			}
 
 			for (unsigned i = 0; i < n; ++i)
@@ -1982,7 +1987,7 @@ Engine::setUrl(mstl::string const& address)
 	{
 		for (mstl::string::const_iterator i = url.begin(); i != url.end(); ++i)
 		{
-			if (!::isalnum(*i) && ::strchr("_/-.", *i) == 0)
+			if (!::isalnum(static_cast<unsigned char>(*i)) && ::strchr("_/-.:", *i) == 0)
 				return; // invalid character in URL
 		}
 
@@ -2013,7 +2018,7 @@ Engine::detectShortName(mstl::string const& s, bool setId)
 
 		if (setId)
 		{
-			char const* q = range.end + 1;
+			char const* q = range.end < str.end() ? range.end + 1 : range.end;
 			char const* p = ::findVersionNumber(q);
 
 			if (!p)
@@ -2045,10 +2050,10 @@ Engine::detectUrl(mstl::string const& str)
 	if (n != mstl::string::npos)
 	{
 		char const* t = str.begin() + n;
-		char const* u = str;
+		char const* u = t;
 		char const* e = str.end();
 
-		while (u < e && (::isalnum(*u) || ::strchr("_/-.", *u)))
+		while (u < e && (::isalnum(static_cast<unsigned char>(*u)) || ::strchr("_/-.:", *u)))
 			++u;
 
 		mstl::string url(m_url);

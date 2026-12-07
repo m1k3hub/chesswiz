@@ -637,7 +637,8 @@ proc closeAll {parent base variant {title ""} {detail ""}} {
 		lassign $database name _ number var
 
 		if {$base eq $name && $variant eq $var} {
-			set index [expr {[::gamebar::getIndex [::application::pgn::gamebar] $pos] + 1}]
+			set idx [::gamebar::getIndex [::application::pgn::gamebar] $pos]
+			set index [expr {$idx >= 0 ? $idx + 1 : $pos + 1}]
 			set entry [list $pos $index $time $modified $locked $number $tags]
 			if {$modified} { lappend modifiedGames $entry } else { lappend openGames $entry }
 		}
@@ -660,19 +661,19 @@ proc closeAll {parent base variant {title ""} {detail ""}} {
 			-embed [namespace code [list EmbedReleaseMessage $modifiedGames]] \
 		]
 
-		if {$reply eq "cancel"} { return 0 }
+		if {$reply ne "yes"} { return 0 }
 		set query 0
 		unset msg
 	}
 
-	if {[llength $openGames] == 0} { return 1 }
+	if {[llength $openGames] == 0 && [llength $modifiedGames] == 0} { return 1 }
 
-	set openGames [lsort -index 1 -integer $openGames]
-	set name [::util::databaseName $base]
-	append msg [format $mc::CloseAllGames $name]
-	append msg <embed>
+	if {[llength $openGames] > 0 && $query} {
+		set openGames [lsort -index 1 -integer $openGames]
+		set name [::util::databaseName $base]
+		append msg [format $mc::CloseAllGames $name]
+		append msg <embed>
 
-	if {$query} {
 		set reply [::dialog::question \
 			-parent $parent \
 			-title "$::scidb::app: $title" \
@@ -683,13 +684,13 @@ proc closeAll {parent base variant {title ""} {detail ""}} {
 			-embed [namespace code [list EmbedReleaseMessage $openGames]] \
 		]
 
-		if {$reply eq "cancel"} { return 0 }
+		if {$reply ne "yes"} { return 0 }
 	}
 
 	foreach entry [concat $openGames $modifiedGames] {
 		set pos [lindex $entry 0]
 		::application::pgn::release $pos
-		::scidb::game::release $pos	;# release scratch game
+		release $pos	;# release scratch game
 	}
 
 	::application::pgn::select
@@ -710,7 +711,8 @@ proc releaseAll {parent base {variant ""}} {
 		lassign $database name _ number var
 
 		if {$base eq $name && ([string length $variant] == 0 || $variant eq $var)} {
-			set index [expr {[::gamebar::getIndex [::application::pgn::gamebar] $pos] + 1}]
+			set idx [::gamebar::getIndex [::application::pgn::gamebar] $pos]
+			set index [expr {$idx >= 0 ? $idx + 1 : $pos + 1}]
 			set entry [list $pos $index $time $modified $locked $number $tags]
 			if {$modified} { lappend modifiedGames $entry } else { lappend openGames $entry }
 		}
@@ -807,11 +809,13 @@ proc queryCloseApplication {parent} {
 
 		if {$modified} {
 			if {![::scidb::game::query $pos empty?]} {
-				set index [expr {[::gamebar::getIndex [::application::pgn::gamebar] $pos] + 1}]
+				set idx [::gamebar::getIndex [::application::pgn::gamebar] $pos]
+				set index [expr {$idx >= 0 ? $idx + 1 : $pos + 1}]
 				lappend modifiedGames [list $pos $index $time $name $number $tags]
 			}
 		} elseif {$locked && $name ne $scratchbaseName && $name ne $clipbaseName} {
-			set index [expr {[::gamebar::getIndex [::application::pgn::gamebar] $pos] + 1}]
+			set idx [::gamebar::getIndex [::application::pgn::gamebar] $pos]
+			set index [expr {$idx >= 0 ? $idx + 1 : $pos + 1}]
 			set cursor [::scidb::game::query $pos current]
 			lappend LockedGames [list $index $time $crc $key $encoding $cursor]
 		}
@@ -845,8 +849,9 @@ proc queryCloseApplication {parent} {
 	]
 
 	switch $reply {
-		yes	{ set reply restore }
-		no		{ set reply discard }
+		yes		{ set reply restore }
+		no			{ set reply discard }
+		default	{ set reply cancel }
 	}
 
 	return $reply
@@ -920,7 +925,8 @@ proc backup {} {
 			&& ![::scidb::game::query $i empty?]} {
 			lassign [lindex $List $i] time _ _ _ key crc _ encoding
 			lassign [::scidb::game::link? $i] _ _ _ crcIndex crcMoves
-			set index [expr {[::gamebar::getIndex [::application::pgn::gamebar] $i] + 1}]
+			set idx [::gamebar::getIndex [::application::pgn::gamebar] $i]
+			set index [expr {$idx >= 0 ? $idx + 1 : $i + 1}]
 			set filename [file join $::scidb::dir::backup game-$index.pgn]
 			set cursor [::scidb::game::query $i current]
 			set comment [lindex $Header 0]

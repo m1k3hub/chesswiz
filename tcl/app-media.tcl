@@ -1881,22 +1881,13 @@ proc application::media::SyncClearAnnotations {} {
 	::board::diagram::clearMarks $brd
 
 	# remove all transient alternative arrows drawn by the sync layer
-	set canv [::board::diagram::canvas $brd]
-	if {$canv ne ""} {
-		foreach item [$canv find withtag alternative:*] {
-			$canv delete $item
-		}
-	}
+	::board::diagram::clearAlternatives $brd
 }
 
-# Convert an algebraic square ("c4") to its file-major 0-63 index.
+# Convert an algebraic square ("c4") to its rank-major 0-63 index (a1=0, b1=1, ..., h8=63).
 proc application::media::algebraic_to_index {sq} {
-	if {[string length $sq] < 2} { return -1 }
-	set file [scan [string index $sq 0] %c]
-	set file [expr {$file - [scan a %c]}]
-	set rank [scan [string index $sq 1] %d]
-	if {$file < 0 || $file > 7 || $rank < 1 || $rank > 8} { return -1 }
-	return [expr {$file * 8 + ($rank - 1)}]
+	if {![regexp {^([a-h])([1-8])$} $sq -> f r]} { return -1 }
+	return [expr {($r - 1) * 8 + ([scan $f %c] - 97)}]
 }
 
 # Resolve the active board widget identifier for ::board::diagram calls.

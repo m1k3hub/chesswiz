@@ -34,7 +34,7 @@ namespace mstl { template <typename T> class vector; }
 namespace tcl {
 namespace view {
 
-bool buildTagSet(Tcl_Interp* ti, char const* cmd, Tcl_Obj* allowedTags, ::db::tag::TagSet& tagBits);
+int buildTagSet(Tcl_Interp* ti, char const* cmd, Tcl_Obj* allowedTags, ::db::tag::TagSet& tagBits, bool& extraTags);
 
 int makeLangList(	Tcl_Interp* ti,
 						char const* cmd,

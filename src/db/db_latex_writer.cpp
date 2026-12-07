@@ -147,28 +147,54 @@ LaTeXWriter::format() const
 }
 
 
+static mstl::string
+escapeLaTeXTag(mstl::string const& text)
+{
+	mstl::string buf;
+	buf.reserve(text.size());
+	for (char const* s = text.c_str(); *s; ++s)
+	{
+		switch (*s)
+		{
+			case '\\': buf.append("\\textbackslash{}"); break;
+			case '{': buf.append("\\{"); break;
+			case '}': buf.append("\\}"); break;
+			case '%': buf.append("\\%"); break;
+			case '#': buf.append("\\#"); break;
+			case '$': buf.append("\\$"); break;
+			case '&': buf.append("\\&"); break;
+			case '_': buf.append("\\_"); break;
+			case '~': buf.append("\\textasciitilde{}"); break;
+			case '^': buf.append("\\textasciicircum{}"); break;
+			default: buf.append(*s); break;
+		}
+	}
+	return buf;
+}
+
+
 bool
 LaTeXWriter::beginGame(TagSet const& tags)
 {
-	m_env.bindMacro(m_white, 			tags.value(tag::White));
-	m_env.bindMacro(m_black, 			tags.value(tag::Black));
-	m_env.bindMacro(m_whiteCountry,	tags.value(tag::WhiteCountry));
-	m_env.bindMacro(m_blackCountry,	tags.value(tag::BlackCountry));
-	m_env.bindMacro(m_whiteTitle,		tags.value(tag::WhiteTitle));
-	m_env.bindMacro(m_blackTitle,		tags.value(tag::BlackTitle));
-	m_env.bindMacro(m_whiteElo,		tags.value(tag::WhiteElo));
-	m_env.bindMacro(m_blackElo,		tags.value(tag::BlackElo));
-	m_env.bindMacro(m_whiteIPS,		tags.value(tag::WhiteIPS));
-	m_env.bindMacro(m_blackIPS,		tags.value(tag::BlackIPS));
-	m_env.bindMacro(m_result,			tags.value(tag::Result));
-	m_env.bindMacro(m_event,			tags.value(tag::Event));
-	m_env.bindMacro(m_eventCountry,	tags.value(tag::EventCountry));
-	m_env.bindMacro(m_site,				tags.value(tag::Site));
-	m_env.bindMacro(m_date,				tags.value(tag::Date));
-	m_env.bindMacro(m_eco,				tags.value(tag::Eco));
-	m_env.bindMacro(m_idn,				tags.value(tag::Idn));
+	m_env.bindMacro(m_white, 			escapeLaTeXTag(tags.value(tag::White)));
+	m_env.bindMacro(m_black, 			escapeLaTeXTag(tags.value(tag::Black)));
+	m_env.bindMacro(m_whiteCountry,	escapeLaTeXTag(tags.value(tag::WhiteCountry)));
+	m_env.bindMacro(m_blackCountry,	escapeLaTeXTag(tags.value(tag::BlackCountry)));
+	m_env.bindMacro(m_whiteTitle,		escapeLaTeXTag(tags.value(tag::WhiteTitle)));
+	m_env.bindMacro(m_blackTitle,		escapeLaTeXTag(tags.value(tag::BlackTitle)));
+	m_env.bindMacro(m_whiteElo,		escapeLaTeXTag(tags.value(tag::WhiteElo)));
+	m_env.bindMacro(m_blackElo,		escapeLaTeXTag(tags.value(tag::BlackElo)));
+	m_env.bindMacro(m_whiteIPS,		escapeLaTeXTag(tags.value(tag::WhiteIPS)));
+	m_env.bindMacro(m_blackIPS,		escapeLaTeXTag(tags.value(tag::BlackIPS)));
+	m_env.bindMacro(m_result,			escapeLaTeXTag(tags.value(tag::Result)));
+	m_env.bindMacro(m_event,			escapeLaTeXTag(tags.value(tag::Event)));
+	m_env.bindMacro(m_eventCountry,	escapeLaTeXTag(tags.value(tag::EventCountry)));
+	m_env.bindMacro(m_site,				escapeLaTeXTag(tags.value(tag::Site)));
+	m_env.bindMacro(m_date,				escapeLaTeXTag(tags.value(tag::Date)));
+	m_env.bindMacro(m_eco,				escapeLaTeXTag(tags.value(tag::Eco)));
+	m_env.bindMacro(m_idn,				escapeLaTeXTag(tags.value(tag::Idn)));
 	m_env.bindMacro(m_fen,				tags.value(tag::Fen));
-	m_env.bindMacro(m_annotator,		tags.value(tag::Annotator));
+	m_env.bindMacro(m_annotator,		escapeLaTeXTag(tags.value(tag::Annotator)));
 
 	expandGameMacro(m_env, m_printHeader);
 

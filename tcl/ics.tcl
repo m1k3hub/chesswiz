@@ -1290,8 +1290,8 @@ proc ::ics::cleanUtf8 {line} {
 # Parse one style 12 snapshot into named fields plus FEN and absolute ply.
 proc ::ics::parseStyle12 {line} {
 	set line [cleanLine $line]
-	if {[lindex $line 0] eq "<12>"} { set line [lrange $line 1 end] }
 	set f [split $line]
+	if {[lindex $f 0] eq "<12>"} { set f [lrange $f 1 end] }
 	if {[llength $f] < 32} { return {} }
 	for {set rank 0} {$rank < 8} {incr rank} {
 		if {![regexp {^[-prnbqkPRNBQK]{8}$} [lindex $f $rank]]} { return {} }

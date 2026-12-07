@@ -958,6 +958,8 @@ proc ::application::voice::ServerStart {} {
 	if {[catch { set chan [open "|[list {*}[sttServerArgv]]" r+] } err]} { return 0 }
 	fconfigure $chan -blocking 0 -buffering line
 	set Priv(serverChan) $chan
+	set Priv(serverPid) {}
+	catch { set Priv(serverPid) [lindex [pid $chan] 0] }
 	set Priv(serverOut) ""
 	fileevent $chan readable [namespace code ServerReadable]
 	return 1
@@ -1029,6 +1031,10 @@ proc ::application::voice::ServerStop {} {
 	set Priv(serverBusy) 0
 	set Priv(serverScript) {}
 	set Priv(serverOut) ""
+	if {[info exists Priv(serverPid)] && [string length $Priv(serverPid)]} {
+		catch { ::platform::sys::kill $Priv(serverPid) }
+		set Priv(serverPid) {}
+	}
 	if {[string length $Priv(serverChan)]} {
 		catch { fileevent $Priv(serverChan) readable {} }
 		catch { close $Priv(serverChan) }
@@ -1092,8 +1098,10 @@ proc ::application::voice::Speak {text} {
 			if {[catch { ::platform::sys::speak $text $wav } err]} { return 0 }
 		}
 		default {
-			# a template: %t is the text
-			set argv [SplitTemplate $engine $text]
+			# a template: %t is the text; prevent Tcl exec redirection/pipeline tokens
+			set safeText $text
+			if {[regexp {^[<>|&]|^2>} $safeText]} { set safeText " $safeText" }
+			set argv [SplitTemplate $engine "" "" "" $safeText]
 			if {[catch { ::util::execSafe {*}$argv } err]} { return 0 }
 			return 1
 		}

@@ -360,10 +360,10 @@ proc OpenDialog {options} {
 	pack $box.cancel -side left -padx 5
 
 	set cancelCmd "$box.cancel invoke"
-	switch $::tcl_platform(platform) {
-		macintosh	{ bind $dlg <Command-period> $cancelCmd }
-		windows		{ bind $dlg <Escape> $cancelCmd }
-		x11			{ bind $dlg <Escape> $cancelCmd; bind $dlg <Control-c> $cancelCmd }
+	switch [tk windowingsystem] {
+		aqua	{ bind $dlg <Command-period> $cancelCmd; bind $dlg <Escape> $cancelCmd }
+		win32	{ bind $dlg <Escape> $cancelCmd }
+		x11		{ bind $dlg <Escape> $cancelCmd; bind $dlg <Control-c> $cancelCmd }
 	}
 	bind $dlg <Return> "focus $box.ok; event generate $box.ok <Key-space>"
 	bind $dlg <Alt-Key> [list tk::AltKeyInDialog $dlg %A]
@@ -1194,6 +1194,8 @@ proc MoveV {ydir} {
 
 proc DrawValues {} {
 	variable Vars
+
+	if {![info exists Vars(widget:v)] || ![winfo exists $Vars(widget:v)]} { return }
 
 	set ncells	[min $Vars(size) 255]
 	set step		[expr {1.0/($ncells - 1)}]

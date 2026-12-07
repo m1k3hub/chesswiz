@@ -1648,10 +1648,12 @@ proc Properties {w id popup} {
 	grid columnconfigure $f {0 2 4} -minsize $::theme::padx
 	grid rowconfigure $f [list 0 [expr {$row - 1}]] -minsize $::theme::pady
 
+	if {![::scidb::db::get open? $file]} { return }
 	set size [::scidb::db::count games $file $variant]
 	set readOnly [::scidb::db::get readonly? $file]
 
-	set descr [::scidb::db::get description $file]
+	set descr ""
+	catch { set descr [::scidb::db::get description $file] }
 	if {[string length $descr] == 0} { set descr "\u2014" }
 	grid $f.lpath $f.tpath $f.ldescr $f.tdescr
 	$f.tpath configure -text $file
@@ -1781,8 +1783,10 @@ proc PopdownProps {w} {
 proc ShowDescription {w id} {
 	variable ${w}::Vars
 
+	if {![winfo exists $w.content] || ![info exists Vars(map:$id)]} { return }
 	set file [lindex $Vars(bases) $Vars(map:$id) 2]
-	set text [::scidb::db::get description $file]
+	if {$file eq "" || ![::scidb::db::get open? $file]} { return }
+	if {[catch { ::scidb::db::get description $file } text]} { return }
 	if {[string length $text]} { ::tooltip::show $w.content $text }
 }
 

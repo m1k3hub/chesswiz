@@ -87,11 +87,15 @@ proc ::td::pair::RoundRobin {players double {colourLot white} {openings {}} {ope
 			set board 0
 			foreach row $rows {
 				lassign $row whiteNo blackNo
-				set whitePlayer [lindex $players [expr {$whiteNo - 1}]]
-				set white [dict get $whitePlayer id]
+				set isBye [expr {$whiteNo > $count || $blackNo > $count}]
 				set black {}
-				set isBye [expr {$blackNo > $count}]
-				if {!$isBye} { set black [dict get [lindex $players [expr {$blackNo - 1}]] id] }
+				if {$isBye} {
+					set realNo [expr {$whiteNo > $count ? $blackNo : $whiteNo}]
+					set white [dict get [lindex $players [expr {$realNo - 1}]] id]
+				} else {
+					set white [dict get [lindex $players [expr {$whiteNo - 1}]] id]
+					set black [dict get [lindex $players [expr {$blackNo - 1}]] id]
+				}
 				if {!$isBye && $colourLot eq "black"} { lassign [list $black $white] white black }
 				if {!$isBye && $cycle == 1} { lassign [list $black $white] white black }
 				set opening {}

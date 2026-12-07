@@ -1251,7 +1251,8 @@ proc FindKey {w attr} {
 
 proc FindRange {w key position} {
 	if {	[::scidb::game::position $position startKey] eq $key
-		|| [llength [set range [$w tag nextrange m:move $key]]] == 0} { ;# shouldn't happen, but who knows?
+		|| [catch { $w tag nextrange m:move $key } range]
+		|| [llength $range] == 0} { ;# shouldn't happen, but who knows?
 		return {end end}
 	}
 	return $range

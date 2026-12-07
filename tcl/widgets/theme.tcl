@@ -129,10 +129,10 @@ event add <<ShiftOn>>		<KeyPress-Shift_L>		<KeyPress-Shift_R>
 event add <<ShiftOff>>		<KeyRelease-Shift_L>		<KeyRelease-Shift_R>
 
 
-switch $::tcl_platform(platform) {
-	unix			{ event add <<Cancel>> <Control-c> <Escape> }
-	windows		{ event add <<Cancel>> <Escape> }
-	macintosh	{ event add <<Cancel>> <Command-period> }
+switch [tk windowingsystem] {
+	x11	{ event add <<Cancel>> <Control-c> <Escape> }
+	win32	{ event add <<Cancel>> <Escape> }
+	aqua	{ event add <<Cancel>> <Command-period> <Escape> }
 }
 
 

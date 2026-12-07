@@ -342,6 +342,7 @@ proc ::checkup::renderHtml {report} {
 	set denom [expr {max(1.0, double($tot))}]
 	set wPx [expr {$barW * $w / $denom}]
 	set dPx [expr {$barW * $d / $denom}]
+	set lX  [expr {$wPx + $dPx}]
 	set lPx [expr {$barW - $wPx - $dPx}]
 
 	set formHtml ""
@@ -421,7 +422,7 @@ proc ::checkup::renderHtml {report} {
   <svg width="100%" height="18" viewBox="0 0 420 18" preserveAspectRatio="none" role="img" aria-label="Win Draw Loss Bar">
     <rect x="0" y="0" width="$wPx" height="18" fill="#16a34a" rx="3"/>
     <rect x="$wPx" y="0" width="$dPx" height="18" fill="#94a3b8"/>
-    <rect x="[expr {$wPx + $dPx}]" y="0" width="$lPx" height="18" fill="#dc2626" rx="3"/>
+    <rect x="$lX" y="0" width="$lPx" height="18" fill="#dc2626" rx="3"/>
   </svg>
   <div style="margin-top:10px"><strong>Recent Form (newest first):</strong> $formHtml</div>
   <h2>Weekly Study Plan</h2>

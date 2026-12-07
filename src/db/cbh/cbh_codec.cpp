@@ -1230,15 +1230,22 @@ Codec::readTeamData(mstl::string const& rootname, util::Progress& progress)
 	openFile(m_teamStream, filenameJ, Readonly);
 
 	{
-		char hdr[12];
+		Byte hdr[12];
 
-		if (!m_teamStream.read(reinterpret_cast<Byte*>(hdr), sizeof(hdr)))
+		if (!m_teamStream.read(hdr, sizeof(hdr)))
 			IO_RAISE(Index, Read_Error, "unexpected end of file");
 
 		m_teamRecordSize = hdr[4];
 		m_teamRecords = mstl::bo::swapLE(*(reinterpret_cast<uint32_t*>(hdr + 8)));
 
-		unsigned expectedSize = m_teamRecords*m_teamRecordSize;
+		if (m_teamRecordSize < 4)
+		{
+			m_teamStream.close();
+			m_teamRecords = 0;
+			return;
+		}
+
+		uint64_t expectedSize = uint64_t(m_teamRecords)*m_teamRecordSize;
 		expectedSize += m_teamStream.size()%m_teamRecordSize;
 
 		if (expectedSize != m_teamStream.size())
@@ -2363,12 +2370,16 @@ Codec::decodeGuidingTextBody(GameInfo const& info, mstl::string& title, mstl::st
 
 	ByteStream bstrm(header, sizeof(header));
 
-	int size = bstrm.uint32();
+	uint32_t word = bstrm.uint32();
 
-	if ((size & 0x80000000) == 0)
+	if ((word & 0x80000000u) == 0)
 		return; // data is encoded
 
-	size = (size & 0x3fffffff) - sizeof(header);
+	uint32_t totalSize = word & 0x3fffffffu;
+	if (totalSize <= sizeof(header))
+		return;
+
+	unsigned size = totalSize - sizeof(header);
 
 	unsigned type = bstrm.get();
 
@@ -2421,6 +2432,8 @@ Codec::decodeGuidingTextBody(GameInfo const& info, mstl::string& title, mstl::st
 	}
 	else
 	{
+		if (bstrm.remaining() < 5)
+			return;
 		bstrm.get();			// language
 		bstrm.uint32LE();	// title id
 
@@ -2588,6 +2601,7 @@ Codec::startDecoding(ByteStream& gameStream,
 	{
 		if (!info.gameOffset())
 			IO_RAISE(Index, Corrupted, "no game data");
+		m_gameStream.clear();
 		if (!m_gameStream.seekg(info.gameOffset(), mstl::ios_base::beg))
 			IO_RAISE(Game, Corrupted, "unexpected end of file");
 		if (!m_gameStream.read(gameStream.base(), 4))
@@ -2644,6 +2658,7 @@ Codec::startDecoding(ByteStream& gameStream,
 		{
 			uint32_t address = i->second;
 
+			m_annotationStream.clear();
 			if (!m_annotationStream.seekg(address + 10, mstl::ios_base::beg))
 				IO_RAISE(Annotation, Corrupted, "unexpected end of file");
 
@@ -3008,11 +3023,16 @@ Codec::addGame(ByteStream& gameData, ByteStream& annotationData, TagSet const& t
 		// length field that includes the 14-byte wrapper.
 		util::ByteStream::set(recordHeader + 10, uint32_t(totalLength));
 
+		m_annotationStream.clear();
+		if (!m_annotationStream.seekp(annotOffset, mstl::ios_base::beg))
+			IO_RAISE(Game, Write_Failed, "failed to seek annotation file");
+
 		if (!m_annotationStream.write(reinterpret_cast<char const*>(recordHeader), sizeof(recordHeader)))
 			IO_RAISE(Game, Write_Failed, "failed to write annotation header");
 
 		if (!m_annotationStream.write(annotationData.data(), annotLength))
 			IO_RAISE(Game, Write_Failed, "failed to write annotation data");
+		m_annotationStream.flush();
 
 		// Store annotation offset for index entry
 		// The offset will be linked to the game via m_annotationMap in writeIndexEntry
@@ -3182,15 +3202,15 @@ Codec::sync()
 void
 Codec::setupForWriting(mstl::string const& rootname)
 {
-	// Open game file for writing
+	// Open game file for reading and writing (so newly imported games can be loaded immediately)
 	mstl::string gameFilename(rootname + ".cbg");
-	m_gameStream.open(gameFilename, mstl::fstream::out | mstl::fstream::binary | mstl::fstream::trunc);
+	m_gameStream.open(gameFilename, mstl::fstream::in | mstl::fstream::out | mstl::fstream::binary | mstl::fstream::trunc);
 	if (!m_gameStream)
 		IO_RAISE(Game, Open_Failed, "cannot create game file '%s'", gameFilename.c_str());
 
-	// Open annotation file for writing
+	// Open annotation file for reading and writing
 	mstl::string annotFilename(rootname + ".cba");
-	m_annotationStream.open(annotFilename, mstl::fstream::out | mstl::fstream::binary | mstl::fstream::trunc);
+	m_annotationStream.open(annotFilename, mstl::fstream::in | mstl::fstream::out | mstl::fstream::binary | mstl::fstream::trunc);
 	if (!m_annotationStream)
 		IO_RAISE(Game, Open_Failed, "cannot create annotation file '%s'", annotFilename.c_str());
 
@@ -3223,8 +3243,13 @@ Codec::putGame(util::ByteStream const& strm)
 	unsigned offset = m_nextGameOffset;
 	unsigned length = strm.size();
 
+	m_gameStream.clear();
+	if (!m_gameStream.seekp(offset, mstl::ios_base::beg))
+		IO_RAISE(Game, Write_Failed, "failed to seek game file");
+
 	if (!m_gameStream.write(strm.data(), length))
 		IO_RAISE(Game, Write_Failed, "failed to write game data");
+	m_gameStream.flush();
 
 	m_nextGameOffset += length;
 	return offset;

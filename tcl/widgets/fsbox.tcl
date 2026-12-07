@@ -3653,7 +3653,7 @@ proc DetailedLayout {w} {
 	grid remove $Vars(widget:xscrollbar)
 	grid $Vars(widget:yscrollbar)
 
-	catch { $t item delete 1 end }
+	$t item delete all
 	foreach col [$t column list] { $t column delete $col }
 	foreach sty [$t style names] { $t style delete $sty }
 	$t element delete {*}[$t element names]
@@ -3873,7 +3873,7 @@ proc ListLayout {w} {
 	$t configure -xscrollcommand $Vars(xscrollcmd)
 	grid remove $Vars(widget:yscrollbar)
 
-	catch { $t item delete 1 end }
+	$t item delete all
 	foreach col [$t column list] { $t column delete $col }
 	foreach sty [$t style names] { $t style delete $sty }
 	foreach elm [$t element names] { $t element delete $elm }
@@ -4028,16 +4028,17 @@ proc SortColumn {w {column ""}} {
 
 	if {[string length $column] == 0} {
 		set column $Vars(sort-column)
-		if {[$t column cget $column -arrow] eq "none"} { return }
+		if {[catch { $t column cget $column -arrow } arrow] || $arrow eq "none"} { return }
 	} else {
-		set column [lindex [$t column tag names $column] 0]
+		if {[catch { $t column tag names $column } colTags] || [llength $colTags] == 0} { return }
+		set column [lindex $colTags 0]
 		set arrow [$t column cget $column -arrow]
 		if {$column eq $Vars(sort-column) || $arrow eq "none"} {
 			if {$arrow eq "up"} { set order decreasing } else { set order increasing }
 		} else {
 			if {$arrow eq "up"} { set order increasing } else { set order decreasing }
 		}
-		$t column configure $Vars(sort-column) -arrow none
+		catch { $t column configure $Vars(sort-column) -arrow none }
 		set Vars(sort-column) $column
 		set Vars(sort-order) $order
 		switch $order {

@@ -524,19 +524,19 @@ proc alert {args} {
 		grid $button -column [incr col] -row 0 -padx {12 0} -sticky se
 	}
 
-	set n [lsearch -exact $entries abort]
-	if {$n == -1} { set n [lsearch -exact $entries cancel] }
-	if {$n == -1} { set n [lsearch -exact $entries no] }
+	set n [lsearch -exact -index 0 $entries abort]
+	if {$n == -1} { set n [lsearch -exact -index 0 $entries cancel] }
+	if {$n == -1} { set n [lsearch -exact -index 0 $entries no] }
 	if {$n == -1 && [llength $entries] == 1} { set n 0 }
 	if {$n == -1 && [llength $entries] == 0} {
 		wm protocol $w WM_DELETE_WINDOW [list set ::dialog::Reply($w) ""] }
 
 	if {$n >= 0} {
-		set escCmd [list $buttonFrame.bt-[lindex $entries $n] invoke]
-		switch $::tcl_platform(platform) {
-			macintosh	{ bind $w <Command-period> $escCmd }
-			windows		{ bind $w <Escape> $escCmd }
-			x11			{ bind $w <Escape> $escCmd; bind $w <Control-c> $escCmd }
+		set escCmd [list $buttonFrame.bt-[lindex $entries $n 0] invoke]
+		switch [tk windowingsystem] {
+			aqua	{ bind $w <Command-period> $escCmd; bind $w <Escape> $escCmd }
+			win32	{ bind $w <Escape> $escCmd }
+			x11		{ bind $w <Escape> $escCmd; bind $w <Control-c> $escCmd }
 		}
 	}
 
@@ -622,16 +622,31 @@ proc alert {args} {
 		return $w
 	}
 
-	::ttk::grabWindow $w
-	tkwait visibility $w
-	focus -force $focus
-	vwait ::dialog::Reply($w)
-	::ttk::releaseGrab $w
-	destroy $w
+	bind $w <Destroy> [list ::dialog::messagebox::OnDestroy $w %W]
+	catch { ::ttk::grabWindow $w }
+	if {[catch { tkwait visibility $w }] || ![winfo exists $w]} {
+		catch { ::ttk::releaseGrab $w }
+		if {![::info exists ::dialog::Reply($w)]} { set ::dialog::Reply($w) "" }
+		set Current ""
+		return $::dialog::Reply($w)
+	}
+	catch { focus -force $focus }
+	if {![::info exists ::dialog::Reply($w)]} {
+		vwait ::dialog::Reply($w)
+	}
+	catch { ::ttk::releaseGrab $w }
+	if {[winfo exists $w]} { destroy $w }
 #	update idletasks
 	set Current ""
 
 	return $::dialog::Reply($w)
+}
+
+
+proc messagebox::OnDestroy {w target} {
+	if {$w eq $target && ![::info exists ::dialog::Reply($w)]} {
+		set ::dialog::Reply($w) ""
+	}
 }
 
 

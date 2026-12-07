@@ -21,7 +21,7 @@ proc ::application::assistant::DoSearchTournaments {query} {
 		::application::download::searchBroadcasts $query \
 			[namespace code [list SearchTournamentsDone $token]]
 	} err]} {
-		after 0 [list Resolve $token "error: $err"]
+		after 0 [list ::application::assistant::Resolve $token "error: $err"]
 	}
 	return $token
 }
@@ -67,7 +67,7 @@ proc ::application::assistant::DoDownloadGames {source issues lichess url {site 
 			::application::download::searchBroadcasts $query \
 				[namespace code [list TournamentDownloadFound $token $base]]
 		} err]} {
-			after 0 [list Resolve $token "error: $err"]
+			after 0 [list ::application::assistant::Resolve $token "error: $err"]
 		}
 		return $token
 	}
@@ -77,7 +77,7 @@ proc ::application::assistant::DoDownloadGames {source issues lichess url {site 
 				-site $site -player $player -months $months -broadcast $broadcast] \
 			[namespace code [list DownloadGamesDone $token $base]]
 	} err]} {
-		after 0 [list Resolve $token "error: $err"]
+		after 0 [list ::application::assistant::Resolve $token "error: $err"]
 	}
 	return $token
 }
@@ -143,7 +143,7 @@ proc ::application::assistant::DoUpdatePlayerData {} {
 	if {[catch {
 		::playerdata::updateFide .application -confirm 0 -done [namespace code [list PlayerDataDone $token]]
 	} err]} {
-		after 0 [list Resolve $token "error: $err"]
+		after 0 [list ::application::assistant::Resolve $token "error: $err"]
 	}
 	return $token
 }
@@ -365,7 +365,7 @@ proc ::application::assistant::DoAnnotateGame {prose marks depth max_plies {from
 			-progress [namespace code AnnotationProgress] \
 			-done [namespace code [list AnnotateGameDone $token]]]
 	} err]} {
-		after 0 [list Resolve $token "error: $err"]
+		after 0 [list ::application::assistant::Resolve $token "error: $err"]
 		return $token
 	}
 	if {!$started} { return "error: the annotation request could not start" }
@@ -426,7 +426,7 @@ proc ::application::assistant::DoStudyPlan {player games colour depth} {
 			-colour $colour -depth $depth \
 			-done [namespace code [list StudyPlanDone $token]]]
 	} err]} {
-		after 0 [list Resolve $token "error: $err"]
+		after 0 [list ::application::assistant::Resolve $token "error: $err"]
 		return $token
 	}
 	if {!$started} { return "error: the study-plan request could not start" }

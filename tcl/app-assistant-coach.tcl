@@ -998,7 +998,7 @@ proc ::application::assistant::DoPublishCoachCard {headline summary persona note
 		set sum     $::gamereview::Priv(summary)
 		return [::application::assistant::coach::FinishPublishCard $header $plies $results $sum $coachMeta $written $mode $filename]
 	}
-	if {$run_review && ($CPriv(evalCmd) ne "" || ([llength [info commands ::ai::engine::available?]] && [::ai::engine::available?]))} {
+	if {$run_review && ($CPriv(evalCmd) ne "" || ([llength [info commands ::ai::engine::available]] && [::ai::engine::available]))} {
 		set token [Later]
 		set evalArgs [list -depth 10]
 		if {$CPriv(evalCmd) ne ""} {
@@ -1917,7 +1917,7 @@ proc ::application::assistant::coach::StageRepertoireLine {moves color title not
 
 	# Evaluate tabiya with Stockfish if available
 	set evalLine ""
-	if {$Priv(evalCmd) ne "" || ([llength [info commands ::ai::engine::available?]] && [::ai::engine::available?])} {
+	if {$Priv(evalCmd) ne "" || ([llength [info commands ::ai::engine::available]] && [::ai::engine::available])} {
 		if {![catch { EvalFen $curFen 12 2 } ev]} {
 			set evalStr [WhiteEvalStr $curFen $ev]
 			set pvLine ""
@@ -2329,7 +2329,7 @@ proc ::application::assistant::coach::OraclePosition {fen} {
 		return $tb
 	}
 	# Stockfish fallback (offline or > 7 pieces)
-	if {$Priv(evalCmd) eq "" && [llength [info commands ::ai::engine::available?]] && ![::ai::engine::available?]} {
+	if {$Priv(evalCmd) eq "" && [llength [info commands ::ai::engine::available]] && ![::ai::engine::available]} {
 		return [dict create ok 0 error "no tablebase or chess engine available"]
 	}
 	if {[catch { EvalFen $fen 14 2 } ev]} {

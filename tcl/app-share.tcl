@@ -233,7 +233,8 @@ proc ::share::renderGameCard {header plies {reviewResults {}} {reviewSummary {}}
 			set bStr [expr {$badge in {! ?! ? !? ??} ? " $badge" : ""}]
 			lappend keyPills "<button class=\"kpill\" onclick=\"go($i)\">[HtmlEscape "${mnum}${san}${bStr}"]</button>"
 		}
-		lappend jsMoves "\{san:[JsonEscape $san],fen:[JsonEscape $fenAfter],b:[JsonEscape $badge],c:[JsonEscape $col],e:[JsonEscape $evStr],cp:$cp,v:[JsonEscape $verdict],best:[JsonEscape $bestSan],note:[JsonEscape $note]\}"
+		set cpInt [expr {[string is double -strict $cp] ? int($cp) : 0}]
+		lappend jsMoves "\{san:[JsonEscape $san],fen:[JsonEscape $fenAfter],b:[JsonEscape $badge],c:[JsonEscape $col],e:[JsonEscape $evStr],cp:$cpInt,v:[JsonEscape $verdict],best:[JsonEscape $bestSan],note:[JsonEscape $note]\}"
 	}
 	set movesJson "\[[join $jsMoves ,]\]"
 
@@ -387,14 +388,30 @@ function renderGraph() {
 }
 function renderMoves() {
   const el = document.getElementById('moves');
-  let html = '';
+  el.textContent = '';
   MOVES.forEach((m, i) => {
-    if (i % 2 === 0) html += '<span class="mnum">' + (Math.floor(i/2)+1) + '.</span>';
-    const cls = 'mv' + (i === cur ? ' cur' : '') + (m.note ? ' has-note' : '');
-    const b = m.b && ['!','?!','?','!?','??'].includes(m.b) ? '<span class="badge" style="background:'+m.c+'">'+m.b+'</span>' : '';
-    html += '<span class="'+cls+'" onclick="go('+i+')">'+m.san+b+'</span> ';
+    if (i % 2 === 0) {
+      const num = document.createElement('span');
+      num.className = 'mnum';
+      num.textContent = (Math.floor(i/2)+1) + '.';
+      el.appendChild(num);
+    }
+    const sp = document.createElement('span');
+    sp.className = 'mv' + (i === cur ? ' cur' : '') + (m.note ? ' has-note' : '');
+    sp.addEventListener('click', () => go(i));
+    sp.appendChild(document.createTextNode(String(m.san || '')));
+    if (m.b && ['!','?!','?','!?','??'].includes(m.b)) {
+      const bs = document.createElement('span');
+      bs.className = 'badge';
+      if (typeof m.c === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(m.c)) {
+        bs.style.background = m.c;
+      }
+      bs.textContent = m.b;
+      sp.appendChild(bs);
+    }
+    el.appendChild(sp);
+    el.appendChild(document.createTextNode(' '));
   });
-  el.innerHTML = html;
   const nb = document.getElementById('note');
   if (cur >= 0 && MOVES[cur].note) { nb.style.display = 'block'; nb.textContent = MOVES[cur].note; }
   else { nb.style.display = 'none'; nb.textContent = ''; }

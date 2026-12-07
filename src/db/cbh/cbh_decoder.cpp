@@ -805,7 +805,7 @@ Decoder::dispatchMove(unsigned lc, unsigned decodeCount, Move& move, bool skipVa
 						unsigned color = x1 & 1;      // 1 = white, 0 = black
 						unsigned toFile = (x1 >> 1) & 7;
 						unsigned fromFile = (x2 >> 3) & 7;
-						Byte promo = Byte((x1 >> 4) + piece::Queen); // 0=Q,1=R,2=B,3=N
+						Byte promo = Byte(((x1 >> 4) & 3) + piece::Queen); // 0=Q,1=R,2=B,3=N
 
 						move = m_position.doMove(
 							Byte(fromFile * 8 + (color ? 6 : 1)),

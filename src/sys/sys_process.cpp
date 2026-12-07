@@ -445,18 +445,25 @@ Process::Process(Command const& command, mstl::string const& directory)
 	}
 	catch (::tcl::Error const&)
 	{
-		::tcl::decrRef(pidCmd);
-		::tcl::decrRef(chanName);
+		result = nullptr;
 	}
 
 	if (result == 0)
-		TCL_RAISE("tcl::invoke(\"%s %s\") failed", ::tcl::asString(pidCmd), ::tcl::asString(chanName));
+	{
+		mstl::string pidStr(::tcl::asString(pidCmd));
+		mstl::string chanStr(::tcl::asString(chanName));
+		::tcl::decrRef(pidCmd);
+		::tcl::decrRef(chanName);
+		TCL_RAISE("tcl::invoke(\"%s %s\") failed", pidStr.c_str(), chanStr.c_str());
+	}
 
 	if (Tcl_GetLongFromObj(::sys::tcl::interp(), result, &m_pid) != TCL_OK)
 	{
-		TCL_RAISE(	"%s should return long (instead of '%s')",
-						::tcl::asString(pidCmd),
-						::tcl::asString(result));
+		mstl::string pidStr(::tcl::asString(pidCmd));
+		mstl::string resStr(::tcl::asString(result));
+		::tcl::decrRef(pidCmd);
+		::tcl::decrRef(chanName);
+		TCL_RAISE("%s should return long (instead of '%s')", pidStr.c_str(), resStr.c_str());
 	}
 
 	::tcl::decrRef(pidCmd);
@@ -533,8 +540,10 @@ Process::gets(mstl::string& result)
 			return -1;
 
 		Tcl_ResetResult(::sys::tcl::interp());
-		Tcl_AppendResult(::sys::tcl::interp(), "read error occured: ");
-		Tcl_AppendResult(::sys::tcl::interp(), Tcl_PosixError(::sys::tcl::interp()));
+		Tcl_AppendResult(	::sys::tcl::interp(),
+								"read error occured: ",
+								Tcl_PosixError(::sys::tcl::interp()),
+								static_cast<char*>(nullptr));
 		Tcl_BackgroundError(::sys::tcl::interp());
 
 		DEBUG(fprintf(	stderr,
@@ -671,8 +680,10 @@ Process::write(char const* msg, int size)
 		if (isAlive())
 		{
 			Tcl_ResetResult(::sys::tcl::interp());
-			Tcl_AppendResult(::sys::tcl::interp(), "write error occured: ");
-			Tcl_AppendResult(::sys::tcl::interp(), Tcl_PosixError(::sys::tcl::interp()));
+			Tcl_AppendResult(	::sys::tcl::interp(),
+									"write error occured: ",
+									Tcl_PosixError(::sys::tcl::interp()),
+									static_cast<char*>(nullptr));
 			Tcl_BackgroundError(::sys::tcl::interp());
 
 			DEBUG(fprintf(	stderr,

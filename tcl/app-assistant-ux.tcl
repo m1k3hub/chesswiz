@@ -273,11 +273,14 @@ proc ::application::assistant::cancel {} {
 	if {[llength [info commands ::ai::provider::cancelAll]]} {
 		catch { ::ai::provider::cancelAll }
 	}
-	if {[llength [info commands ::ai::engine::stop]]} {
-		catch { ::ai::engine::stop }
+	if {[llength [info commands ::ai::engine::kill]]} {
+		catch { ::ai::engine::kill }
 	}
 	if {[llength [info commands ::application::assistant::workflow::cancel]]} {
 		catch { ::application::assistant::workflow::cancel }
+	}
+	if {[llength [info commands ::application::assistant::TreeCancel]]} {
+		catch { ::application::assistant::TreeCancel }
 	}
 	Append info $mc::Stopped
 	SetBusy 0
@@ -531,7 +534,7 @@ proc ::application::assistant::PostTurnChips {} {
 		}
 		play_moves - annotate_move - set_position {
 			lappend chips [list "Evaluate position" [list ::application::assistant::RunFollowup "evaluate this position" engine_evaluate {}]]
-			lappend chips [list "Save game" [list ::application::assistant::ClickRunAction menu.game.save]]
+			lappend chips [list "Save game" [list ::application::assistant::ClickRunAction game-save]]
 		}
 		database_summary - list_open_databases {
 			lappend chips [list "Opening trends" [list ::application::assistant::RunFollowup "opening trends" open_view {kind trend}]]
@@ -908,10 +911,10 @@ proc ::application::assistant::ShowOfflineGuidance {request} {
 	Append user $request
 	Append info $mc::OfflineHint
 	set chips [list \
-		[list $mc::ConnectModel [list ::application::ai::chooseModel .application]] \
+		[list $mc::ConnectModel [list ::application::ai::models::show .application]] \
 		[list "Best move here" [list ::application::assistant::QuickAsk "What is the best move here?"]] \
 		[list "Database summary" [list ::application::assistant::QuickAsk "database summary"]] \
-		[list "Open capabilities" [list ::application::assistant::ClickRunAction menu.help.shortcuts]]]
+		[list "Keyboard shortcuts" [list ::application::assistant::ClickRunAction menu.edit.keyboard]]]
 	AppendChips $chips
 	return
 }
@@ -922,9 +925,9 @@ proc ::application::assistant::ModelConfigured? {} {
 	if {![info exists ::application::ai::Config(provider)]} { return 0 }
 	set prov $::application::ai::Config(provider)
 	if {$prov eq "stub" || $prov eq "ollama"} { return 1 }
-	if {[llength [info commands ::ai::credentials::get]]} {
+	if {[llength [info commands ::ai::provider::apiKey]]} {
 		set key ""
-		catch { set key [::ai::credentials::get $prov] }
+		catch { set key [::ai::provider::apiKey $prov] }
 		if {$key ne ""} { return 1 }
 	}
 	if {[info exists ::ai::provider::Config(keys)] && [dict exists $::ai::provider::Config(keys) $prov]

@@ -751,7 +751,7 @@ proc GenerateTableMinSizeEvent {table} {
 	variable ${table}::
 
 	if {$(theme) ne [::theme::currentTheme]} {
-		after idle [list event generate $table <<TableLayout>>]
+		after idle [list apply {{w} { if {[winfo exists $w]} { event generate $w <<TableLayout>> } }} $table]
 		set (theme) [::theme::currentTheme]
 	}
 }
@@ -1076,7 +1076,7 @@ proc Scroll {table action args} {
 			}
 		} else {
 			if {$(scrollbar) ni [grid slaves $parent]} {
-				after idle [list grid $(scrollbar)]
+				after idle [list apply {{w} { if {[winfo exists $w]} { grid $w } }} $(scrollbar)]
 			}
 		}
 	}

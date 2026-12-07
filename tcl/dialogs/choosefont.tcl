@@ -506,6 +506,13 @@ proc resetFonts {} {
 proc Tr {tok} { return [mc [namespace current]::mc::$tok] }
 
 
+proc OnDialogDestroy {dlg target parent} {
+	if {$dlg eq $target} {
+		array unset [namespace current]::Map $parent
+	}
+}
+
+
 proc OpenDialog {font options} {
 	variable iconOk
 	variable iconCancel
@@ -525,12 +532,12 @@ proc OpenDialog {font options} {
 		tk::toplevel $dlg -padx 10 -pady 10
 	}
 	set Map($parent) $dlg
-	bind $dlg <Destroy> [list array unset [namespace current]::Map $parent]
+	bind $dlg <Destroy> [list [namespace current]::OnDialogDestroy $dlg %W $parent]
 	set cancelCmd [list $dlg.buttons.cancel invoke]
-	switch $::tcl_platform(platform) {
-		macintosh	{ bind $dlg <Command-period> $cancelCmd }
-		windows		{ bind $dlg <Escape> $cancelCmd }
-		x11			{ bind $dlg <Escape> $cancelCmd; bind $dlg <Control-c> $cancelCmd }
+	switch [tk windowingsystem] {
+		aqua	{ bind $dlg <Command-period> $cancelCmd; bind $dlg <Escape> $cancelCmd }
+		win32	{ bind $dlg <Escape> $cancelCmd }
+		x11		{ bind $dlg <Escape> $cancelCmd; bind $dlg <Control-c> $cancelCmd }
 	}
 	bind $dlg <Configure>	[list [namespace current]::RecordGeometry %W]
 	bind $dlg <Alt-Key>		[list tk::AltKeyInDialog $dlg %A]
@@ -596,7 +603,7 @@ proc OpenDialog {font options} {
 		bind $buttons.apply <Return> { event generate %W <Key-space>; break }
 		bind $buttons.reset <Return> { event generate %W <Key-space>; break }
 
-		if {[llength iconApply] && [llength iconReset]} {
+		if {[llength $iconApply] && [llength $iconReset]} {
 			$buttons.apply configure -compound left -image $iconApply
 			$buttons.reset configure -compound left -image $iconReset
 			tk::SetAmpText $buttons.apply " [Tr Apply] "
@@ -636,7 +643,13 @@ proc OpenDialog {font options} {
 	wm iconname $dlg ""
 	wm withdraw $dlg
 	update idletasks
+	set bw 1
+	set bh 1
+	set wi 1
+	set hi 1
 	scan [wm grid $dlg] "%d %d %d %d" bw bh wi hi
+	set uw $bw
+	set uh $bh
 	set w [winfo reqwidth  $dlg]
 	set h [winfo reqheight $dlg]
 	set S(width) $w
@@ -646,8 +659,6 @@ proc OpenDialog {font options} {
 	} else {
 		if {$opts(geometry) eq ""} {
 			set geometry [format "%dx%d" $bw $bh]
-			set uw $bw
-			set uh $bh
 		} else {
 			scan $opts(geometry) "%dx%d" uw uh
 			incr w [expr {($uw - $bw)*$wi}]
@@ -1204,7 +1215,7 @@ proc Reset {dlg} {
 	}
 
 	Apply $dlg
-	{*}$S(applycmd) {}
+	if {[llength $S(applycmd)]} { {*}$S(applycmd) {} }
 	Tracer $dlg
 }
 

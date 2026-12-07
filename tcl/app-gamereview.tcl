@@ -899,7 +899,7 @@ proc ::gamereview::StartLiveReview {} {
 		SetUiStatus $mc::NoGame 0
 		return
 	}
-	if {$Priv(evalCmd) eq "" && [llength [info commands ::ai::engine::available?]] && ![::ai::engine::available?]} {
+	if {$Priv(evalCmd) eq "" && [llength [info commands ::ai::engine::available]] && ![::ai::engine::available]} {
 		SetUiStatus $mc::NoEngine 0
 		return
 	}
@@ -1428,7 +1428,7 @@ proc ::gamereview::ClearRetryHint {} {
 		set Priv(retryHintTimer) {}
 	}
 	if {$Priv(retryHintSq) >= 0 && [info exists ::application::board::board]} {
-		catch { ::board::diagram::unhilite $::application::board::board $Priv(retryHintSq) suggested }
+		catch { ::board::diagram::hilite $::application::board::board $Priv(retryHintSq) off }
 		set Priv(retryHintSq) -1
 	}
 }
@@ -1472,19 +1472,31 @@ proc ::gamereview::StopRetry {} {
 proc ::gamereview::OnAnnotateGame {} {
 	variable Priv
 	if {![llength $Priv(results)]} { return }
+	set savedKey ""
+	catch { set savedKey [::scidb::game::position key] }
+	array set nagCode {! {$1} ? {$2} !! {$3} ?? {$4} !? {$5} ?! {$6}}
 	set written 0
 	foreach row $Priv(results) {
 		set cls [dict get $row classification]
 		if {![isKeyMoment $cls]} { continue }
 		set key [dict get $row key]
+		if {[catch { ::scidb::game::go key $key }]} { continue }
 		set nag [badgeSymbol $cls]
-		if {$nag in {! ?! ? ?? !?}} {
-			catch { ::scidb::game::update marks $key nag $nag }
+		set didWrite 0
+		if {[info exists nagCode($nag)]} {
+			if {![catch { ::scidb::game::update annotation $key $nagCode($nag) }]} {
+				set didWrite 1
+			}
 		}
 		if {![catch { ::scidb::game::update addcomment $key after [dict get $row verdict] }]} {
-			incr written
+			set didWrite 1
 		}
+		if {$didWrite} { incr written }
 	}
+	if {$savedKey ne ""} {
+		catch { ::scidb::game::go key $savedKey }
+	}
+	catch { ::application::pgn::refresh }
 	SetUiStatus "Annotated $written key moment(s) directly in the game notation." 100
 }
 

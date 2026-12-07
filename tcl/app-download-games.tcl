@@ -158,6 +158,7 @@ array set Priv {
 	bcBodies			{}
 	bcFile				{}
 	bcTimer			{}
+	retryTimer		{}
 	run				0
 	bcInterval			0
 	bcActive			0
@@ -191,6 +192,10 @@ proc ::application::download::Close {} {
 	variable Priv
 
 	set Priv(cancel) 1
+	if {[info exists Priv(retryTimer)] && $Priv(retryTimer) ne ""} {
+		catch { after cancel $Priv(retryTimer) }
+		set Priv(retryTimer) ""
+	}
 	if {$Priv(bcActive)} {
 		set Priv(bcActive) 0
 		set Priv(running) 0
@@ -227,6 +232,10 @@ proc ::application::download::Start {} {
 		return
 	}
 	set Priv(cancel) 0
+	if {[info exists Priv(retryTimer)] && $Priv(retryTimer) ne ""} {
+		catch { after cancel $Priv(retryTimer) }
+		set Priv(retryTimer) ""
+	}
 	incr Priv(run)
 	set Priv(fetched) {}
 	set Priv(failures) {}
@@ -424,20 +433,24 @@ proc ::application::download::FetchNext {} {
 	lassign [lindex $Priv(queue) 0] url file label
 	set Priv(queue) [lrange $Priv(queue) 1 end]
 	Status [format $mc::Fetching $label]
-	Get $url [namespace code [list OnFetched $url $file $label 0]]
+	Get $url [namespace code [list OnFetched $Priv(run) $url $file $label 0]]
 }
 
 
-proc ::application::download::OnFetched {url file label retry result} {
+proc ::application::download::OnFetched {run url file label retry result} {
 	variable Priv
 	variable Timeout
 	variable RetryDelay
 	variable mc
 
+	if {$run != $Priv(run) || $Priv(cancel)} { return }
 	set ok [dict get $result ok]
 	set code [dict get $result code]
 	if {!$ok && $retry == 0 && ($code eq "timeout" || $code eq "eof" || $code >= 500 || $code == 429 || $code == 408)} {
-		after $RetryDelay [namespace code [list Get $url [namespace code [list OnFetched $url $file $label 1]]]]
+		if {[info exists Priv(retryTimer)] && $Priv(retryTimer) ne ""} {
+			catch { after cancel $Priv(retryTimer) }
+		}
+		set Priv(retryTimer) [after $RetryDelay [namespace code [list Get $url [namespace code [list OnFetched $run $url $file $label 1]]]]]
 		return
 	}
 	if {!$ok} {
@@ -854,18 +867,10 @@ proc ::application::download::UserAgent {} {
 proc ::application::download::Get {url done} {
 	variable Timeout
 
-    if {[string match file://* $url]} {
-        if {[catch {
-            set chan [::open [string range $url 7 end] rb]
-            try { set data [read $chan] } finally { close $chan }
-        } err]} {
-            set result [dict create ok 0 error $err code 404]
-        } else {
-            set result [dict create ok 1 data $data code 200]
-        }
-        after 0 [list {*}$done $result]
-        return
-    }
+	if {![regexp -nocase {^https?://} $url]} {
+		after 0 [list {*}$done [dict create ok 0 error "only http:// and https:// URLs are supported" code 400]]
+		return
+	}
 	if {[catch { package require http 2.7 } err]} {
 		after 0 [list {*}$done [list ok 0 error $err code 0]]
 		return
@@ -1571,7 +1576,15 @@ proc ::application::download::OnBroadcastSearchReply {origQuery usedQuery isFall
 
 
 proc ::application::download::WriteOptions {chan} {
-	::options::writeItem $chan [namespace current]::Options
+	variable Options
+	# Never persist secret Lichess API tokens in plaintext options.dat.
+	set savedToken [expr {[info exists Options(lichess:token)] ? $Options(lichess:token) : ""}]
+	set Options(lichess:token) ""
+	try {
+		::options::writeItem $chan [namespace current]::Options
+	} finally {
+		set Options(lichess:token) $savedToken
+	}
 }
 
 ::options::hookWriter ::application::download::WriteOptions

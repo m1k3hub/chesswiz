@@ -568,7 +568,10 @@ proc Import {parent base files msg encoding} {
 					-detail $mc::DifferentEncodingDetails \
 					-buttons {cancel continue} \
 				]
-				if {$reply eq "cancel"} { return }
+				if {$reply eq "cancel"} {
+					::log::close
+					return
+				}
 			}
 		}
 	}
@@ -585,15 +588,17 @@ proc Import {parent base files msg encoding} {
 			set options [list -message $msg -log yes -interrupt yes -information $info]
 			set cmd [list ::scidb::db::import $base $file [namespace current]::Log log]
 			if {[IsUtf8DatabaseFile $file]} {
-				set encoding utf-8
+				set fileEnc utf-8
+			} elseif {[string length $encoding] == 0 || $encoding eq $::encoding::autoEncoding} {
+				set fileEnc auto
 			} else {
-				set encoding auto
+				set fileEnc $encoding
 			}
 			# TODO: set flag whether illegal games will be included
 			set illegal 1
 
 			set cmd [list ::progress::start $parent $cmd \
-				[list -encoding $encoding -illegal $illegal] $options 0]
+				[list -encoding $fileEnc -illegal $illegal] $options 0]
 			if {[catch { ::util::catchException $cmd result } rc opts]} {
 				::log::error $mc::AbortedDueToInternalError
 				::progress::close

@@ -171,7 +171,15 @@ Position::doMove(Byte from, Byte to, Byte promoted)
 		unsigned	number			= 0;
 
 		if (promoted)
+		{
+			if (promoted < piece::Queen || promoted > piece::Knight)
+				return Move::empty();
 			move.setPromotionPiece(piece::Type(promoted));
+		}
+		else
+		{
+			return Move::empty();
+		}
 		promoted = piece::piece(piece::Type(promoted), board.sideToMove());
 
 		while (pieces[number][promoted] != sq::Null)

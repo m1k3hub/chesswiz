@@ -117,10 +117,19 @@ Progress::Progress(Tcl_Obj* cmd, Tcl_Obj* arg)
 
 Progress::~Progress() throw()
 {
-	if (m_sendFinish)
-		sendFinish();
+	try
+	{
+		if (m_sendFinish)
+			sendFinish();
 
-	callback(__func__, m_cmd, ::m_close, m_arg, nullptr);
+		callback(__func__, m_cmd, ::m_close, m_arg, nullptr);
+	}
+	catch (...)
+	{
+		if (interp())
+			Tcl_BackgroundError(interp());
+	}
+
 	m_currentProgress = 0;
 
 	if (m_inform)
@@ -285,7 +294,16 @@ Progress::sendFinish() throw()
 {
 	Tcl_Obj* maximum = Tcl_NewWideIntObj(m_maximum);
 	Tcl_IncrRefCount(maximum);
-	int rc = callback(__func__, m_cmd, ::m_finish, m_arg, maximum, nullptr);
+	int rc = TCL_ERROR;
+	try
+	{
+		rc = callback(__func__, m_cmd, ::m_finish, m_arg, maximum, nullptr);
+	}
+	catch (...)
+	{
+		if (interp())
+			Tcl_BackgroundError(interp());
+	}
 	Tcl_DecrRefCount(maximum);
 	return rc;
 }

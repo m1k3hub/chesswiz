@@ -186,6 +186,8 @@ array set Priv {
 	recorded		0
 	status			""
 	treeIds			{}
+	seq				0
+	replyTimer		{}
 }
 
 } ;# namespace endtrainer
@@ -547,6 +549,7 @@ proc ::endtrainer::Start {id {index 0}} {
 		active		1 \
 		busy		0 \
 	]
+	incr Priv(seq)
 	::scidb::game::subscribe board $pos [namespace code Update]
 	::scidb::db::subscribe gameClose [namespace code GameClosed]
 	::scidb::db::subscribe gameSwitch [namespace code GameSwitched]
@@ -568,6 +571,11 @@ proc ::endtrainer::Start {id {index 0}} {
 proc ::endtrainer::Finish {} {
 	variable Priv
 
+	incr Priv(seq)
+	if {[info exists Priv(replyTimer)] && $Priv(replyTimer) ne ""} {
+		catch { after cancel $Priv(replyTimer) }
+		set Priv(replyTimer) {}
+	}
 	if {$Priv(active)} {
 		if {!$Priv(recorded)} { RecordAttempt 0 }
 		catch { ::scidb::game::unsubscribe board $Priv(pos) [namespace code Update] }
@@ -685,17 +693,32 @@ proc ::endtrainer::JudgeMove {fen answer} {
 	}
 	set Priv(phase) engine
 	BoardInput off
-	EngineReply $answer
+	EngineReply $answer $Priv(seq) $fen
+}
+
+
+proc ::endtrainer::OnEngineProbe {seq fen answer} {
+	EngineReply $answer $seq $fen
 }
 
 
 # The engine's turn.  A tablebase answer for its position is preferred (a
 # tablebase-best defence); without one the configured engine searches.
-proc ::endtrainer::EngineReply {answer} {
+proc ::endtrainer::EngineReply {answer {seq ""} {fen ""}} {
+	variable Priv
+
+	if {!$Priv(active) || $Priv(phase) ne "engine"} { return }
+	if {$seq ne "" && $seq != $Priv(seq)} { return }
+	if {$fen ne "" && [::scidb::pos::fen] ne $fen} { return }
 	if {[llength $answer]} {
 		set san [BestMoveSan $answer]
 		if {$san ne ""} {
-			after 0 [namespace code [list PlayEngineMove $san]]
+			if {[info exists Priv(replyTimer)] && $Priv(replyTimer) ne ""} {
+				catch { after cancel $Priv(replyTimer) }
+			}
+			set curSeq $Priv(seq)
+			set curFen [::scidb::pos::fen]
+			set Priv(replyTimer) [after 0 [namespace code [list PlayEngineMove $san $curSeq $curFen]]]
 			return
 		}
 	}
@@ -711,10 +734,14 @@ proc ::endtrainer::EngineMove {} {
 	variable Options
 	variable mc
 
+	set seq $Priv(seq)
 	set fen [::scidb::pos::fen]
 	set san ""
 	if {![catch { ::ai::engine::evaluate $fen -movetime $Options(movetime) } facts]} {
 		if {[dict exists $facts bestMove]} { set san [UciToSan [dict get $facts bestMove]] }
+	}
+	if {!$Priv(active) || $Priv(phase) ne "engine" || $seq != $Priv(seq) || [::scidb::pos::fen] ne $fen} {
+		return
 	}
 	if {$san eq ""} {
 		set Priv(phase) over
@@ -722,21 +749,27 @@ proc ::endtrainer::EngineMove {} {
 		Status $mc::EngineGone
 		return
 	}
-	PlayEngineMove $san
+	PlayEngineMove $san $seq $fen
 }
 
 
 proc ::endtrainer::RequestEngineMove {} {
-	Probe [::scidb::pos::fen] [list ::endtrainer::EngineReply]
+	variable Priv
+
+	set fen [::scidb::pos::fen]
+	Probe $fen [list ::endtrainer::OnEngineProbe $Priv(seq) $fen]
 }
 
 
 # Plays the engine's SAN, then is the user's turn (or the goal is decided).
-proc ::endtrainer::PlayEngineMove {san} {
+proc ::endtrainer::PlayEngineMove {san {seq ""} {fen ""}} {
 	variable Priv
 	variable mc
 
+	set Priv(replyTimer) {}
 	if {!$Priv(active) || $Priv(phase) ne "engine"} { return }
+	if {$seq ne "" && $seq != $Priv(seq)} { return }
+	if {$fen ne "" && [::scidb::pos::fen] ne $fen} { return }
 	set plies [::scidb::game::query length]
 	set Priv(busy) 1
 	catch { ::scidb::game::move $san; ::scidb::game::go 1 }

@@ -609,18 +609,30 @@ buildNamebaseHeader(	unsigned char* header,
 /// name) into @a q.  @a q points into a zero-filled slot, so the record's
 /// trailing eight bytes are already zero.
 void
-storeNameRecord(unsigned char* q, mstl::string const& first, mstl::string const& second)
+storeNameRecord(	unsigned char* q,
+						unsigned capacity,
+						mstl::string const& first,
+						mstl::string const& second)
 {
 	if (first.empty() && second.empty())
 		return;
 
-	storeLE32(q + 0, uint32_t(20 + first.size() + second.size()));
-	storeLE32(q + 4, uint32_t(first.size()));
-	::memcpy(q + 8, first.data(), first.size());
+	unsigned const overhead = 20;
+	if (capacity <= overhead)
+		return;
 
-	unsigned char* r = q + 8 + first.size();
-	storeLE32(r, uint32_t(second.size()));
-	::memcpy(r + 4, second.data(), second.size());
+	unsigned budget = capacity - overhead;
+	unsigned len1 = first.size() <= budget ? first.size() : budget;
+	budget -= len1;
+	unsigned len2 = second.size() <= budget ? second.size() : budget;
+
+	storeLE32(q + 0, uint32_t(overhead + len1 + len2));
+	storeLE32(q + 4, uint32_t(len1));
+	::memcpy(q + 8, first.data(), len1);
+
+	unsigned char* r = q + 8 + len1;
+	storeLE32(r, uint32_t(len2));
+	::memcpy(r + 4, second.data(), len2);
 }
 
 /// Write a team record into @a q (slot + 0xd3c).  The grammar is the one
@@ -629,16 +641,22 @@ storeNameRecord(unsigned char* q, mstl::string const& first, mstl::string const&
 ///
 ///   [u32 total = 9 + nameLen][u32 nameLen][name][u16 0][u16 year]
 void
-storeTeamRecord(unsigned char* q, mstl::string const& team, unsigned year)
+storeTeamRecord(unsigned char* q, unsigned capacity, mstl::string const& team, unsigned year)
 {
 	if (team.empty())
 		return;
 
-	storeLE32(q + 0, uint32_t(9 + team.size()));
-	storeLE32(q + 4, uint32_t(team.size()));
-	::memcpy(q + 8, team.data(), team.size());
-	storeLE16(q + 8 + team.size(), 0);
-	storeLE16(q + 10 + team.size(), uint16_t(year));
+	unsigned const overhead = 12;
+	if (capacity <= overhead)
+		return;
+
+	unsigned len = team.size() <= capacity - overhead ? team.size() : capacity - overhead;
+
+	storeLE32(q + 0, uint32_t(9 + len));
+	storeLE32(q + 4, uint32_t(len));
+	::memcpy(q + 8, team.data(), len);
+	storeLE16(q + 8 + len, 0);
+	storeLE16(q + 10 + len, uint16_t(year));
 }
 
 void
@@ -657,20 +675,25 @@ buildSlot(	unsigned char* slot,
 
 	if (!player.empty())
 	{
-		mstl::string last, first;
-		splitName(player, last, first);
+		mstl::string last, firstName;
+		splitName(player, last, firstName);
 
-		unsigned const total = 4 + 4 + last.size() + 4 + first.size() + 20;
+		unsigned const overhead = 32;
+		unsigned budget = SectionSize[0] > overhead ? SectionSize[0] - overhead : 0;
+		unsigned lastLen = last.size() <= budget ? last.size() : budget;
+		budget -= lastLen;
+		unsigned firstLen = firstName.size() <= budget ? firstName.size() : budget;
+		unsigned const total = overhead + lastLen + firstLen;
 
 		storeLE32(slot + 0, total);
-		storeLE32(slot + 4, uint32_t(last.size()));
-		::memcpy(slot + 8, last.data(), last.size());
+		storeLE32(slot + 4, uint32_t(lastLen));
+		::memcpy(slot + 8, last.data(), lastLen);
 
-		unsigned char* r = slot + 8 + last.size();
-		storeLE32(r, uint32_t(first.size()));
-		::memcpy(r + 4, first.data(), first.size());
+		unsigned char* r = slot + 8 + lastLen;
+		storeLE32(r, uint32_t(firstLen));
+		::memcpy(r + 4, firstName.data(), firstLen);
 
-		unsigned char* tail = r + 4 + first.size();
+		unsigned char* tail = r + 4 + firstLen;
 		// 8 zero bytes, then the 12-byte player-record signature
 		tail[8] = 0xff; tail[9] = 0xff; tail[10] = 0xff; tail[11] = 0xff;
 		tail[12] = 0x08; tail[13] = 0x00; tail[14] = 0x00; tail[15] = 0x00;
@@ -685,15 +708,21 @@ buildSlot(	unsigned char* slot,
 		// (site length) + 2 (padding) + site + 2 + 2 (event length + padding)
 		// + event + 4 (packed EventDate) + a 100-byte trailing area, exactly
 		// as CBase26 writes it (validated on the genuine fixtures).
-		storeLE32(q + 0, uint32_t(116 + site.size() + event.size()));
-		storeLE16(q + 4, uint16_t(site.size()));
-		::memcpy(q + 8, site.data(), site.size());
+		unsigned const overhead = 116;
+		unsigned budget = SectionSize[1] > overhead ? SectionSize[1] - overhead : 0;
+		unsigned siteLen = site.size() <= budget ? site.size() : budget;
+		budget -= siteLen;
+		unsigned eventLen = event.size() <= budget ? event.size() : budget;
 
-		unsigned char* r = q + 8 + site.size();
-		storeLE16(r, uint16_t(event.size()));
-		::memcpy(r + 4, event.data(), event.size());
+		storeLE32(q + 0, uint32_t(overhead + siteLen + eventLen));
+		storeLE16(q + 4, uint16_t(siteLen));
+		::memcpy(q + 8, site.data(), siteLen);
 
-		storeLE32(r + 4 + event.size(), eventDate);
+		unsigned char* r = q + 8 + siteLen;
+		storeLE16(r, uint16_t(eventLen));
+		::memcpy(r + 4, event.data(), eventLen);
+
+		storeLE32(r + 4 + eventLen, eventDate);
 	}
 
 	// Source section (+0x860), in the record grammar CBase26 writes for it
@@ -701,10 +730,10 @@ buildSlot(	unsigned char* slot,
 	//   [u32 total = 20 + len1 + len2][u32 len1][str1][u32 len2][str2][8 bytes]
 	// The annotator is not stored here: it is a player record, see
 	// buildIndexRecord().
-	storeNameRecord(slot + NamebaseSourceOffset, sourceTitle, source);
+	storeNameRecord(slot + NamebaseSourceOffset, SectionSize[2], sourceTitle, source);
 
 	// Team section (+0xd3c), see storeTeamRecord().
-	storeTeamRecord(slot + NamebaseTeamOffset, team, teamYear);
+	storeTeamRecord(slot + NamebaseTeamOffset, SectionSize[4], team, teamYear);
 
 	// Sixth section (game titles): CBase26 stores a single usage byte in the
 	// record of slot 0 only; that record is the one the header counts.

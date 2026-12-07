@@ -414,7 +414,12 @@ proc ::td::model::Apply {command info domain} {
 				dict set state pairings [::td::pair::RoundRobin [dict get $state players] [Double [dict get $state system]] [dg $state colour_lot white] [dg $state opening {}] [dg $state opening_name {}]]
 			}
 			dict set state status active
-			dict set state current_round [dg $domain round [dg $state current_round 1]]
+			set reqRound [dg $domain round 0]
+			if {$reqRound > 0} {
+				dict set state current_round $reqRound
+			} elseif {[dg $state current_round 0] < 1} {
+				dict set state current_round 1
+			}
 			return [list $state [dict create start 1] $target $history]
 		}
 		stop {

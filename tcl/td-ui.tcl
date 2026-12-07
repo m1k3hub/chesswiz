@@ -541,7 +541,9 @@ proc ::td::ui::OpenCrosstable {} { variable Path; ::crosstable::OpenTD .applicat
 proc ::td::ui::Breakdown {} {
 	variable Notebook
 	set tree $Notebook.standings.tree
-	set id [Selected $tree]
+	set sel [$tree selection]
+	if {![llength $sel]} { return }
+	set id [lindex $sel 0]
 	set row {}
 	foreach r [::td::score::Compute [State]] { if {[dict get $r id] eq $id} { set row $r } }
 	if {$row eq ""} { return }

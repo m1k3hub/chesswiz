@@ -170,12 +170,13 @@ static mstl::string makeSubscriberKey(mstl::string const& base, variant::Type va
 
 } // namespace
 
-bool
-tcl::view::buildTagSet(Tcl_Interp* ti, char const* cmd, Tcl_Obj* allowedTags, ::db::tag::TagSet& tagBits)
+int
+tcl::view::buildTagSet(Tcl_Interp* ti, char const* cmd, Tcl_Obj* allowedTags, ::db::tag::TagSet& tagBits, bool& extraTags)
 {
 	Tcl_Obj**	tags;
 	int			tagCount;
-	bool			extraTags	= false;
+
+	extraTags = false;
 
 	if (Tcl_ListObjGetElements(ti, allowedTags, &tagCount, &tags) != TCL_OK)
 		return error(cmd, 0, 0, "invalid tag list");
@@ -201,7 +202,7 @@ tcl::view::buildTagSet(Tcl_Interp* ti, char const* cmd, Tcl_Obj* allowedTags, ::
 		}
 	}
 
-	return extraTags;
+	return TCL_OK;
 }
 
 
@@ -218,7 +219,10 @@ tcl::view::makeLangList(Tcl_Interp* ti,
 	int			objc;
 
 	if (Tcl_ListObjGetElements(ti, languageList, &objc, &objv) != TCL_OK)
-		return error(cmd, 0, 0, "invalid language list");
+	{
+		error(cmd, 0, 0, "invalid language list");
+		return -1;
+	}
 
 	for (int i = 0; i < objc; ++i)
 	{
@@ -662,7 +666,9 @@ cmdCopy(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 	unsigned			viewNo(unsignedFromObj(objc, objv, 2));
 	mstl::string	destination(stringFromObj(objc, objv, 3));
 	variant::Type	variant(tcl::game::variantFromObj(objc, objv, 4));
-	bool				extraTags(tcl::view::buildTagSet(ti, CmdCopy, objv[5], tagBits));
+	bool extraTags = false;
+	if (tcl::view::buildTagSet(ti, CmdCopy, objv[5], tagBits, extraTags) != TCL_OK)
+		return TCL_ERROR;
 	Tcl_Obj*			progressCmd(objectFromObj(objc, objv, 6));
 	Tcl_Obj*			progressArg(objectFromObj(objc, objv, 7));
 	Tcl_Obj*			logCmd(objectFromObj(objc, objv, 8));
@@ -711,7 +717,9 @@ cmdExport(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 	View::FileMode	mode				= boolFromObj(objc, objv, 6) ? View::Append : View::Create;
 	mstl::string	encoding			= stringFromObj(objc, objv, 7);
 	bool				excludeIllegal	= boolFromObj(objc, objv, 8);
-	bool				extraTags		= tcl::view::buildTagSet(ti, CmdExport, objv[9], tagBits);
+	bool				extraTags		= false;
+	if (tcl::view::buildTagSet(ti, CmdExport, objv[9], tagBits, extraTags) != TCL_OK)
+		return TCL_ERROR;
 	Tcl_Obj*			languageList	= objectFromObj(objc, objv, 10);
 
 	Progress				progress(objv[11], objv[12]);
@@ -901,7 +909,7 @@ cmdPrint(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 		int lhs = intFromObj(2, pair, 0);
 		int rhs = intFromObj(2, pair, 1);
 
-		if (lhs >= nag::Scidb_Last || rhs >= nag::Scidb_Last)
+		if (lhs < 0 || lhs >= nag::Scidb_Last || rhs < 0 || rhs >= nag::Scidb_Last)
 			return error(CmdPrint, 0, 0, "invalid nag map values");
 
 		nagMap[lhs] = rhs;

@@ -662,9 +662,8 @@ proc FindKey {w attr} {
 
 proc FindRange {w key position} {
 	if {[::scidb::game::position $position startKey] eq $key} { return {end end} }
-	set range [$w tag nextrange m:move $key]
-	if {[llength $range] == 0} {
-		# TODO: How can this happen? But in fact it happens sometimes.
+	if {[catch { $w tag nextrange m:move $key } range] || [llength $range] == 0} {
+		# Mark may not yet exist during an asynchronous game/PGN refresh.
 		set range {end end}
 	}
 	return $range
@@ -958,8 +957,8 @@ proc See {position {key ""} {succKey ""}} {
 #	}
 # TODO: rework the whole logic, it is jumping too much
 
-	set firstLine [$w index m-start]
-	set range [$w index $key]
+	if {[catch { $w index m-start } firstLine]} { return }
+	if {[catch { $w index $key } range]} { return }
 
 	if {[llength $range]} {
 		lassign [split [lindex $range 0] .] row col

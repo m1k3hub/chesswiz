@@ -2120,7 +2120,7 @@ proc show {parent} {
 	set base [currentBase]
 
 	if {[string length $base] == 0} {
-		tk::messageBox -parent $parent -title $mc::Title \
+		tk_messageBox -parent $parent -title $mc::Title \
 			-message $mc::NoTreeData -icon warning -type ok
 		return
 	}

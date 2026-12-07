@@ -756,6 +756,8 @@ Encoder::encodeTimeTableSection(TimeTable const& timeTable)
 	if (timeTable.isEmpty())
 		return 0;
 
+	bool wroteColumn = false;
+
 	for (unsigned col = 0; col < MoveInfo::LAST; ++col)
 	{
 		// docs/formats/SCI_CORRESPONDENCE_FORMAT.md §4.3.2: correspondence durations
@@ -770,6 +772,8 @@ Encoder::encodeTimeTableSection(TimeTable const& timeTable)
 
 		if (unsigned size = timeTable.size(col))
 		{
+			wroteColumn = true;
+
 			while (size >= 255)
 			{
 				m_strm << uint8_t(255);
@@ -783,6 +787,9 @@ Encoder::encodeTimeTableSection(TimeTable const& timeTable)
 				timeTable[i][col].encode(m_strm);
 		}
 	}
+
+	if (!wroteColumn)
+		return 0;
 
 	m_strm << uint8_t(0);
 

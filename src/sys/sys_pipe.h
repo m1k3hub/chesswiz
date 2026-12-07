@@ -19,6 +19,8 @@
 #ifndef _sys_pipe_included
 #define _sys_pipe_included
 
+#include <stdint.h>
+
 extern "C" { struct Tcl_Channel_; };
 
 namespace sys {
@@ -42,8 +44,8 @@ public:
 
 private:
 
-	struct Tcl_Channel_* makeChannel(int fd);
-	int createPipe();
+	struct Tcl_Channel_* makeChannel(intptr_t fd);
+	intptr_t createPipe();
 	void closeHandles();
 
 	int m_fd[2];

@@ -744,9 +744,9 @@ Database::compact(util::Progress& progress)
 
 			unsigned chunkIndex = m_gameInfoList.chunk_index(i);
 
-			if (chunkIndex > currentChunk)
+			while (currentChunk < chunkIndex)
 			{
-				m_gameInfoList.release_chunk(chunkIndex);
+				m_gameInfoList.release_chunk(currentChunk);
 				++currentChunk;
 			}
 		}

@@ -53,8 +53,8 @@ char const* const Stylesheet =
 
 char const* const PieceGlyphs[2][6] =
 {
-	{ "\u265f", "\u265e", "\u265d", "\u265c", "\u265b", "\u265a" },	// black (fen letters k q r b n p)
-	{ "\u2659", "\u2658", "\u2657", "\u2656", "\u2655", "\u2654" },	// white (fen letters K Q R B N P)
+	{ "\u265a", "\u265b", "\u265c", "\u265d", "\u265e", "\u265f" },	// black (fen letters k q r b n p)
+	{ "\u2654", "\u2655", "\u2656", "\u2657", "\u2658", "\u2659" },	// white (fen letters K Q R B N P)
 };
 
 

@@ -4686,7 +4686,9 @@ cmdCopy(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 	::db::tag::TagSet	tagBits;
 	mstl::string		source(stringFromObj(objc, objv, 1));
 	mstl::string		destination(stringFromObj(objc, objv, 2));
-	bool					extraTags(tcl::view::buildTagSet(ti, CmdCopy, objv[3], tagBits));
+	bool					extraTags(false);
+	if (tcl::view::buildTagSet(ti, CmdCopy, objv[3], tagBits, extraTags) != TCL_OK)
+		return TCL_ERROR;
 	Tcl_Obj*				progressCmd(objectFromObj(objc, objv, 4));
 	Tcl_Obj*				progressArg(objectFromObj(objc, objv, 5));
 	Tcl_Obj*				logCmd(objectFromObj(objc, objv, 6));

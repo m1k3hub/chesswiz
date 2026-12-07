@@ -72,7 +72,7 @@ switch [tk windowingsystem] {
 			}
 			set file [$cmd {*}$native]
 			if {[string length $file] == 0} { return {} }
-			if {![string is true -strict $opts(-needencoding)]} { return $file }
+			if {![string is true -strict $opts(-needencoding)]} { return [list $file ""] }
 			set encoding $opts(-defaultencoding)
 			if {[llength $encoding] == 0} { set encoding $::encoding::mc::AutoDetect }
 			return [list $file $encoding]
@@ -418,7 +418,7 @@ proc Open {type args} {
 		}
 		catch { wm attributes $w -type dialog }
 		lappend Priv(dialogs) $w
-		bind $w <Destroy> [namespace code [list Destroyed $w]]
+		bind $w <Destroy> [namespace code [list Destroyed $w %W]]
 		bind $w <<LanguageChanged>> [namespace code [list LanguageChanged $w]]
 		set Priv(dialog) $w
 	}
@@ -554,13 +554,15 @@ proc Open {type args} {
 	wm deiconify $w
 
 	array unset Priv $type:$w:result
-	bind $w <Destroy> +[list set [namespace current]::Priv($type:$w:result) {}]
+	set Priv(active:$w) $type:$w:result
 	if {[catch { tkwait visibility $w }]} {
+		array unset Priv active:$w
 		catch { ::ttk::releaseGrab $w }
 		set Priv(dialog) {}
 		return {}
 	}
 	if {![winfo exists $w]} {
+		array unset Priv active:$w
 		catch { ::ttk::releaseGrab $w }
 		set Priv(dialog) {}
 		return {}
@@ -569,6 +571,7 @@ proc Open {type args} {
 	if {![info exists Priv($type:$w:result)]} {
 		vwait [namespace current]::Priv($type:$w:result)
 	}
+	array unset Priv active:$w
 	catch { ::ttk::releaseGrab $w }
 	if {![winfo exists $w]} {
 		set Priv(dialog) {}
@@ -597,10 +600,18 @@ proc OpenHelp {w} {
 }
 
 
-proc Destroyed {w} {
+proc Destroyed {w target} {
+	if {$w ne $target} { return }
 	variable Priv
 	set i [lsearch -exact $Priv(dialogs) $w]
 	if {$i >= 0} { set Priv(dialogs) [lreplace $Priv(dialogs) $i $i] }
+	if {[info exists Priv(active:$w)]} {
+		set key $Priv(active:$w)
+		unset Priv(active:$w)
+		if {![info exists Priv($key)]} {
+			set Priv($key) {}
+		}
+	}
 }
 
 

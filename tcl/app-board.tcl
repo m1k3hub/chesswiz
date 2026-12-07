@@ -2580,6 +2580,10 @@ proc UpdateSaveButton {} {
 	variable ::scidb::clipbaseName
 	variable Vars
 
+	if {![info exists Vars(widget:frame)] || ![winfo exists $Vars(widget:frame)]} { return }
+	if {![info exists Vars(game:replace)] || ![winfo exists $Vars(game:replace)]} { return }
+	if {![info exists Vars(game:save)] || ![winfo exists $Vars(game:save)]} { return }
+
 	set position [::scidb::game::current]
 
 	if {$position == 9} {

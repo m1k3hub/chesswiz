@@ -3324,6 +3324,24 @@ proc DoExport {parent dlg file} {
 	}
 
 	switch $Values(Type) {
+		scid - scidb - pgn - cbh - cb2 {
+			set sameTarget 0
+			if {$Info(base) ne "" && [file normalize $file] eq [file normalize $Info(base)]} {
+				set sameTarget 1
+			} elseif {$Info(base) ne "" && [file exists $file] && [file exists $Info(base)]} {
+				catch { set sameTarget [::scidb::misc::hardLinked? $file $Info(base)] }
+			}
+			if {$sameTarget} {
+				::dialog::error \
+					-parent $dlg \
+					-title $mc::Export \
+					-message "Cannot export a database onto itself. Choose a different destination file."
+				return
+			}
+		}
+	}
+
+	switch $Values(Type) {
 		scid - scidb - pgn {
 			if {[::scidb::db::get open? $file]} {
 				set reply [::dialog::question \
@@ -3556,7 +3574,9 @@ proc DoExport {parent dlg file} {
 
 				if {$useCopyOperation} {
 					set close 0
-					::scidb::db::clear $file
+					if {!$append} {
+						::scidb::db::clear $file
+					}
 					::scidb::db::set variant $file $Info(variant)
 					set cmd [list ::scidb::view::copy \
 						$Info(base) \
