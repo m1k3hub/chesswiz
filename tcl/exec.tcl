@@ -296,7 +296,7 @@ namespace eval scidb {
 	set version "1.0"
 	set releaseVersion "%RELEASE_VERSION%"
 	if {[string match "%*%" $releaseVersion] || $releaseVersion eq ""} {
-		set releaseVersion "1.0.0-beta.7"
+		set releaseVersion "1.0.0-beta.8"
 	}
 	set gitSha "unknown"
 	set commitDate "unknown"
