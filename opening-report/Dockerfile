@@ -14,12 +14,14 @@ WORKDIR /src
 COPY configure Makefile Makefile.conf Makefile.version ./
 COPY src/ ./src/
 COPY engines/stockfish/ ./engines/stockfish/
+COPY engines/bbpPairings/ ./engines/bbpPairings/
 RUN ./configure --prefix=/opt/chesswiz --exec-prefix=/opt/chesswiz
 # Split native compilation into cacheable layers; a long CQL build must not
 # invalidate the configure step or force a completed library tier to restart.
 RUN make -C src -j"$(nproc)" recursive
 RUN make -C src -j"$(nproc)" tkchesswiz
 RUN make -C engines/stockfish -j"$(nproc)" build
+RUN make -C engines/bbpPairings -j"$(nproc)" bbpPairings.exe
 
 FROM python:3.13-slim
 
@@ -46,12 +48,16 @@ COPY opening-report/data/puzzles_seed.json ./data/puzzles_seed.json
 
 COPY --from=native-builder /src/src/tkchesswiz /opt/chesswiz/bin/tkchesswiz
 COPY --from=native-builder /src/engines/stockfish/stockfish-chesswiz /opt/chesswiz/bin/stockfish
+COPY --from=native-builder /src/engines/bbpPairings/bbpPairings.exe /opt/chesswiz/bin/bbpPairings
+COPY --from=native-builder /src/engines/bbpPairings/LICENSE.txt /opt/chesswiz/share/chesswiz/licenses/bbpPairings/LICENSE.txt
+COPY --from=native-builder /src/engines/bbpPairings/Apache-2.0.txt /opt/chesswiz/share/chesswiz/licenses/bbpPairings/Apache-2.0.txt
 COPY --from=native-builder /src/src/data/eco.bin /opt/chesswiz/share/chesswiz/data/eco.bin
 
 ENV TCL_INTERP=/opt/chesswiz/bin/tkchesswiz \
     TCL_BRIDGE_PATH=/app/tcl_bridge_real.tcl \
     SCIDB_ECO_PATH=/opt/chesswiz/share/chesswiz/data/eco.bin \
     STOCKFISH_PATH=/opt/chesswiz/bin/stockfish \
+    BBP_PAIRINGS_PATH=/opt/chesswiz/bin/bbpPairings \
     SCIDB_AUTO_MIGRATE=1
 
 RUN groupadd --system --gid 10001 appuser \

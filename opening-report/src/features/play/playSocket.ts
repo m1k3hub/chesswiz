@@ -54,6 +54,8 @@ const FORWARDED_EVENT_TYPES = new Set<PlayEvent['type']>([
   'challenge.received',
   'challenge.declined',
   'match.error',
+  'tournament.paired',
+  'match.berserk',
 ]);
 
 const BASE_RECONNECT_MS = 1000;

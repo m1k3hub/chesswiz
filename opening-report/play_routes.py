@@ -37,6 +37,7 @@ from pydantic import BaseModel
 import config
 import jev_client
 import native_play
+import play_rules
 from play_service import START_FEN, play_service
 
 log = logging.getLogger(__name__)
@@ -439,7 +440,7 @@ async def join_pool(
             status_code=403,
             detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
         )
-    if body.variant not in ("standard", "chess960"):
+    if body.variant not in play_rules.VALID_VARIANTS_SET:
         raise HTTPException(status_code=400, detail="unsupported variant")
     start_fen: str | None = None
     if body.variant == "chess960":
@@ -447,6 +448,9 @@ async def join_pool(
             start_fen = await native_play.chess960_start()
         except native_play.NativeRulesUnavailable as exc:
             raise HTTPException(status_code=503, detail={"code": "native_unavailable", "message": str(exc)}) from exc
+    elif body.variant not in ("standard", "kingOfTheHill"):
+        vstart = await native_play.variant_start(body.variant)
+        start_fen = vstart.get("fen")
     try:
         return await asyncio.to_thread(
             play_service.join_pool,
@@ -515,17 +519,20 @@ async def create_challenge(
             )
         if target_user["id"] == user["id"]:
             raise HTTPException(status_code=400, detail="cannot challenge yourself")
-    if body.variant not in ("standard", "chess960"):
+    if body.variant not in play_rules.VALID_VARIANTS_SET:
         raise HTTPException(status_code=400, detail="unsupported variant")
     payload = body.model_dump()
     if body.rated and payload.get("startFen"):
-        if body.variant == "chess960" or payload["startFen"].strip() != START_FEN:
+        if body.variant == "chess960" or payload["startFen"].strip() != play_rules.start_fen_for_variant(body.variant):
             raise HTTPException(status_code=400, detail="custom startFen is not allowed for rated challenges")
     if body.variant == "chess960" and not payload.get("startFen"):
         try:
             payload["startFen"] = await native_play.chess960_start()
         except native_play.NativeRulesUnavailable as exc:
             raise HTTPException(status_code=503, detail={"code": "native_unavailable", "message": str(exc)}) from exc
+    elif body.variant not in ("standard", "kingOfTheHill") and not payload.get("startFen"):
+        vstart = await native_play.variant_start(body.variant)
+        payload["startFen"] = vstart.get("fen")
     try:
         return await asyncio.to_thread(
             play_service.create_challenge,
@@ -681,16 +688,19 @@ async def create_seek(
             detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
         )
     payload = body.model_dump()
-    if body.variant not in ("standard", "chess960"):
+    if body.variant not in play_rules.VALID_VARIANTS_SET:
         raise HTTPException(status_code=400, detail="unsupported variant")
     if body.rated and payload.get("startFen"):
-        if body.variant == "chess960" or payload["startFen"].strip() != START_FEN:
+        if body.variant == "chess960" or payload["startFen"].strip() != play_rules.start_fen_for_variant(body.variant):
             raise HTTPException(status_code=400, detail="custom startFen is not allowed for rated seeks")
     if body.variant == "chess960" and not payload.get("startFen"):
         try:
             payload["startFen"] = await native_play.chess960_start()
         except native_play.NativeRulesUnavailable as exc:
             raise HTTPException(status_code=503, detail={"code": "native_unavailable", "message": str(exc)}) from exc
+    elif body.variant not in ("standard", "kingOfTheHill") and not payload.get("startFen"):
+        vstart = await native_play.variant_start(body.variant)
+        payload["startFen"] = vstart.get("fen")
     _set_guest_header(response, user, is_guest, guest_token)
     try:
         return await asyncio.to_thread(play_service.create_seek, user, payload)
@@ -910,6 +920,34 @@ async def delete_conditional_premoves(
         raise HTTPException(status_code=404, detail="match not found")
     except PermissionError:
         raise HTTPException(status_code=403, detail="not a participant")
+
+
+@router.post("/match/{match_id}/berserk")
+async def berserk_match(
+    match_id: str,
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    try:
+        res = await asyncio.to_thread(play_service.berserk_match, user, match_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="match not found")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="not a participant")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    try:
+        import tournaments  # noqa: WPS433
+
+        if hasattr(tournaments, "tournament_service"):
+            await asyncio.to_thread(tournaments.tournament_service.record_berserk, match_id, res["side"])
+    except Exception:
+        pass
+    return res
 
 
 @router.post("/match/{match_id}/resign")

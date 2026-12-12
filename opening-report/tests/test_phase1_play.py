@@ -160,7 +160,7 @@ def test_alembic_0005_upgrade_downgrade_and_offline_sql(monkeypatch, tmp_path, c
         assert {"id", "challenger_id", "status", "payload", "expires_at", "created_at"} <= ch_cols
 
         with engine.begin() as conn:
-            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0007_phase3_puzzles"
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0008_phase4_ics"
 
         command.downgrade(cfg, "0004_billing")
         tables_after = set(sa.inspect(engine).get_table_names())

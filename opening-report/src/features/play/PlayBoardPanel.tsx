@@ -5,7 +5,13 @@ import { useWorkspaceStore } from '@/state/workspace';
 import { getSharedPlaySocket } from './playSocket';
 import { isLocalPlayer } from './playIdentity';
 import { formatTimeControlLabel, getProfileUsername, navigateToRoute } from './playRouting';
-import type { PlayRatingChange, PlayUser } from '@/types';
+import {
+  NATIVE_SERVER_VARIANTS,
+  formatChessVariant,
+  type PlayRatingChange,
+  type PlayReportCategory,
+  type PlayUser,
+} from '@/types';
 import ClockWidget from './ClockWidget';
 import MatchControls from './MatchControls';
 import MatchChat from './MatchChat';
@@ -19,9 +25,17 @@ export interface PlayBoardPanelProps {
 
 const UCI_MOVE_RE = /^[a-h][1-8][a-h][1-8][qrbn]?$/i;
 
+const REPORT_CATEGORIES: ReadonlyArray<{ value: PlayReportCategory; label: string }> = [
+  { value: 'cheat', label: 'Engine / Fair-play' },
+  { value: 'abuse', label: 'Harassment / Abuse' },
+  { value: 'sandbagging', label: 'Sandbagging' },
+  { value: 'stall', label: 'Stalling / Leaving game' },
+];
+
 function formatPerfName(perf: string): string {
   if (!perf) return 'Rating';
-  if (perf === 'chess960') return 'Chess960';
+  const variantLabel = formatChessVariant(perf);
+  if (variantLabel !== perf) return variantLabel;
   return perf.charAt(0).toUpperCase() + perf.slice(1);
 }
 
@@ -91,6 +105,12 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
   const [replyUciInput, setReplyUciInput] = useState('');
   const [condBusy, setCondBusy] = useState(false);
   const [condError, setCondError] = useState<string | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportTargetSide, setReportTargetSide] = useState<'w' | 'b'>('b');
+  const [reportCategory, setReportCategory] = useState<PlayReportCategory>('cheat');
+  const [reportNote, setReportNote] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportStatus, setReportStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const submittedRef = useRef(0);
   const lastTakebackVersionRef = useRef(takebackVersion);
@@ -120,6 +140,9 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
     setCondError(null);
     setOppUciInput('');
     setReplyUciInput('');
+    setReportOpen(false);
+    setReportNote('');
+    setReportStatus(null);
     prevPlyRef.current = activeMatchRef.current?.ply ?? 0;
   }, [activeMatchId]);
 
@@ -251,6 +274,77 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
     }
   }, []);
 
+  const handleNativePlayMove = useCallback((uci: string) => {
+    const match = activeMatchRef.current;
+    if (!match || match.status !== 'playing') return;
+    if (!NATIVE_SERVER_VARIANTS.has(match.variant)) return;
+    if (!isLocalPlayer(match.white.id) && !isLocalPlayer(match.black.id)) return;
+    const matchId = match.id;
+    api
+      .submitMove(matchId, uci)
+      .then((res) => {
+        if (activeMatchRef.current?.id !== matchId || !res) return;
+        const store = useWorkspaceStore.getState();
+        if (res.move && !store.activeMatchMoves.some((m) => m.ply === res.move.ply)) {
+          store.appendActiveMatchMove(res.move);
+        }
+        if (res.match) {
+          store.patchMatch({
+            ply: res.match.ply,
+            clocks: res.match.clocks,
+            clockUpdatedAt: res.match.clockUpdatedAt,
+            status: res.match.status,
+            result: res.match.result,
+            ...(res.match.variantState !== undefined ? { variantState: res.match.variantState } : {}),
+          });
+        }
+      })
+      .catch((e) => {
+        if (activeMatchRef.current?.id !== matchId) return;
+        window.ScidbWorkspace?.toast?.(
+          `Move rejected: ${e instanceof Error ? e.message : String(e)}`,
+          'warning',
+        );
+      });
+  }, []);
+
+  const handleSubmitReport = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const match = activeMatchRef.current;
+      if (!match || reportBusy) return;
+      const targetUser = isSpectator
+        ? (reportTargetSide === 'w' ? match.white : match.black)
+        : (myColor === 'w' ? match.black : match.white);
+      const targetUsername = getProfileUsername(targetUser) || targetUser.username || targetUser.name;
+      if (!targetUsername) {
+        setReportStatus({ kind: 'err', text: 'Cannot determine player username to report.' });
+        return;
+      }
+      setReportBusy(true);
+      setReportStatus(null);
+      try {
+        await api.submitReport({
+          targetUsername,
+          matchId: match.id,
+          category: reportCategory,
+          ...(reportNote.trim() ? { note: reportNote.trim() } : {}),
+        });
+        setReportStatus({ kind: 'ok', text: `Report submitted for ${targetUsername}.` });
+        setReportNote('');
+        window.ScidbWorkspace?.toast?.('Fair-play report submitted for moderator review', 'accent');
+      } catch (err) {
+        setReportStatus({
+          kind: 'err',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setReportBusy(false);
+      }
+    },
+    [isSpectator, myColor, reportBusy, reportCategory, reportNote, reportTargetSide],
+  );
+
   const handleSelectPly = useCallback((ply: number) => {
     setViewPly(ply);
     boardRef.current?.jumpToPly?.(ply);
@@ -359,9 +453,14 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
 
   const opponent = myColor === 'w' ? activeMatch.black : activeMatch.white;
   const selfPlayer = myColor === 'w' ? activeMatch.white : activeMatch.black;
+  const oppBerserk = myColor === 'w' ? Boolean(activeMatch.blackBerserk) : Boolean(activeMatch.whiteBerserk);
+  const selfBerserk = myColor === 'w' ? Boolean(activeMatch.whiteBerserk) : Boolean(activeMatch.blackBerserk);
   const selfRatingChange = myColor === 'w' ? activeMatch.ratingChanges?.white : activeMatch.ratingChanges?.black;
   const oppRatingChange = myColor === 'w' ? activeMatch.ratingChanges?.black : activeMatch.ratingChanges?.white;
   const condEntries = Object.entries(conditions);
+  const canReportMatch = isSpectator
+    ? (!activeMatch.white.isAi || !activeMatch.black.isAi)
+    : !opponent.isAi;
 
   const resultText = (() => {
     if (!finished || !activeMatch.result) return null;
@@ -369,6 +468,18 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
     if (r.kind === 'mate') return `Checkmate — ${r.winner === 'w' ? 'White' : 'Black'} wins`;
     if (r.kind === 'resign') return `${r.winner === 'w' ? 'White' : 'Black'} wins by resignation`;
     if (r.kind === 'timeout') return `${r.winner === 'w' ? 'White' : 'Black'} wins on time`;
+    if (r.kind === 'variant') {
+      const winner = r.winner === 'w' ? 'White' : 'Black';
+      const labels: Record<string, string> = {
+        king_of_the_hill: 'King of the Hill',
+        three_check: 'Three-Check',
+        antichess: 'Antichess',
+        losers: 'Losers',
+        crazyhouse: 'Crazyhouse',
+      };
+      const reason = r.reason ? (labels[r.reason] ?? r.reason.replace(/_/g, ' ')) : 'Variant';
+      return `${reason} — ${winner} wins`;
+    }
     if (r.kind === 'draw') return `Draw — ${r.reason}`;
     if (r.kind === 'aborted') return 'Game aborted';
     return 'Game finished';
@@ -384,9 +495,11 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
           myColor={myColor}
           startFen={activeMatch.startFen}
           variant={activeMatch.variant}
+          variantState={activeMatch.variantState}
           readOnly={finished || isSpectator}
           syncGlobalState={false}
           onPositionChange={handlePositionChange}
+          onPlayMove={handleNativePlayMove}
           canPremove={!finished && !isSpectator}
           viewPly={viewPly}
           onViewPlyChange={setViewPly}
@@ -398,12 +511,28 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
       <div className="play-board-aside">
         <div className="play-match-meta-bar">
           <span className="match-tc-badge">{formatTimeControlLabel(activeMatch.timeControl)}</span>
-          {activeMatch.variant === 'chess960' && <span className="variant-pill">Chess960</span>}
+          {activeMatch.variant !== 'standard' && (
+            <span className="variant-pill">{formatChessVariant(activeMatch.variant)}</span>
+          )}
           <span className="match-mode-pill">{activeMatch.rated ? 'Rated' : 'Casual'}</span>
           {isSpectator && <span className="spectating-pill">Spectating</span>}
           <span className="spectator-badge" title="Live spectators">
             👁 {spectatorCount}
           </span>
+          {canReportMatch && !zenMode && (
+            <button
+              type="button"
+              className="ghost-btn small-action report-match-btn"
+              aria-expanded={reportOpen}
+              title="Report fair-play or conduct issue"
+              onClick={() => {
+                setReportOpen((o) => !o);
+                setReportStatus(null);
+              }}
+            >
+              🚩 Report
+            </button>
+          )}
           {zenMode && (
             <button
               type="button"
@@ -415,6 +544,80 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
           )}
         </div>
 
+        {reportOpen && canReportMatch && !zenMode && (
+          <form
+            className="match-report-popover"
+            aria-label="Report player"
+            onSubmit={(e) => void handleSubmitReport(e)}
+          >
+            <div className="match-report-head">
+              <strong>Report {isSpectator ? 'player' : opponent.name}</strong>
+              <button
+                type="button"
+                className="ghost-btn small-action"
+                aria-label="Close report form"
+                onClick={() => setReportOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+            {isSpectator && (
+              <label className="match-report-field">
+                <span>Player</span>
+                <select
+                  aria-label="Player to report"
+                  value={reportTargetSide}
+                  onChange={(e) => setReportTargetSide(e.target.value as 'w' | 'b')}
+                >
+                  <option value="w">{activeMatch.white.name} (White)</option>
+                  <option value="b">{activeMatch.black.name} (Black)</option>
+                </select>
+              </label>
+            )}
+            <label className="match-report-field">
+              <span>Category</span>
+              <select
+                aria-label="Report category"
+                value={reportCategory}
+                onChange={(e) => setReportCategory(e.target.value as PlayReportCategory)}
+              >
+                {REPORT_CATEGORIES.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="match-report-field">
+              <span>Note (optional)</span>
+              <textarea
+                aria-label="Report note"
+                rows={2}
+                maxLength={500}
+                placeholder="Briefly describe what happened…"
+                value={reportNote}
+                onChange={(e) => setReportNote(e.target.value)}
+              />
+            </label>
+            {reportStatus && (
+              <div
+                className={reportStatus.kind === 'err' ? 'play-inline-error' : 'match-report-ok'}
+                role={reportStatus.kind === 'err' ? 'alert' : 'status'}
+              >
+                {reportStatus.text}
+              </div>
+            )}
+            <div className="match-report-actions">
+              <button type="button" className="ghost-btn small-action" onClick={() => setReportOpen(false)}>
+                Cancel
+              </button>
+              <button type="submit" className="primary-btn small-action" disabled={reportBusy}>
+                {reportBusy ? 'Submitting…' : 'Submit Report'}
+              </button>
+            </div>
+          </form>
+        )}
+
         <ClockWidget match={activeMatch} myColor={myColor} />
 
         {!zenMode && (
@@ -422,6 +625,11 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
             <div className="play-opponent">
               <span className="play-player-name-cell">
                 {myColor === 'w' ? '♚' : '♔'} {renderPlayerName(opponent)}
+                {oppBerserk && (
+                  <span className="berserk-badge" title="Berserk active">
+                    🔥⚡ Berserk
+                  </span>
+                )}
               </span>
               <small className="play-player-rating-cell">
                 {opponent.isAi ? '🤖 AI' : ''} {oppRatingChange ? oppRatingChange.after : opponent.rating}{' '}
@@ -436,6 +644,11 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
             <div className="play-self">
               <span className="play-player-name-cell">
                 {myColor === 'w' ? '♔' : '♚'} {renderPlayerName(selfPlayer)}
+                {selfBerserk && (
+                  <span className="berserk-badge" title="Berserk active">
+                    🔥⚡ Berserk
+                  </span>
+                )}
               </span>
               <small className="play-player-rating-cell">
                 {selfRatingChange ? selfRatingChange.after : selfPlayer.rating}{' '}

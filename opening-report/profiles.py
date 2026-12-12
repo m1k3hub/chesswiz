@@ -51,12 +51,27 @@ VALID_PERFS: tuple[str, ...] = (
     "classical",
     "correspondence",
     "chess960",
+    "threeCheck",
+    "kingOfTheHill",
+    "crazyhouse",
+    "antichess",
+    "losers",
     "puzzle",
 )
 PERF_ORDER: tuple[str, ...] = VALID_PERFS
 _VALID_PERFS_SET = frozenset(VALID_PERFS)
+_PERF_CANONICAL_MAP: dict[str, str] = {p.lower(): p for p in VALID_PERFS}
 VALID_OUTCOMES = frozenset({"win", "loss", "draw"})
-VALID_VARIANTS = frozenset({"standard", "chess960"})
+VALID_VARIANTS = frozenset({
+    "standard",
+    "chess960",
+    "threeCheck",
+    "kingOfTheHill",
+    "crazyhouse",
+    "antichess",
+    "losers",
+})
+_VARIANT_CANONICAL_MAP: dict[str, str] = {v.lower(): v for v in VALID_VARIANTS}
 
 PROVISIONAL_GAMES_THRESHOLD = 5
 _DEFAULT_RATING = 1500
@@ -323,8 +338,8 @@ def _parse_game_filters(
 ) -> tuple[str | None, bool | None, str | None, str | None]:
     perf_val: str | None = None
     if perf is not None and perf.strip() != "":
-        cand = perf.strip().lower()
-        if cand not in _VALID_PERFS_SET:
+        cand = _PERF_CANONICAL_MAP.get(perf.strip().lower())
+        if cand is None:
             raise HTTPException(
                 status_code=400,
                 detail=f"Invalid perf filter: {perf}",
@@ -356,8 +371,8 @@ def _parse_game_filters(
 
     variant_val: str | None = None
     if variant is not None and variant.strip() != "":
-        cand = variant.strip().lower()
-        if cand not in VALID_VARIANTS:
+        cand = _VARIANT_CANONICAL_MAP.get(variant.strip().lower())
+        if cand is None:
             raise HTTPException(
                 status_code=400,
                 detail=f"Invalid variant filter: {variant}",
@@ -368,8 +383,8 @@ def _parse_game_filters(
 
 
 def _validate_perf_param(perf: str) -> str:
-    cand = (perf or "").strip().lower()
-    if cand not in _VALID_PERFS_SET:
+    cand = _PERF_CANONICAL_MAP.get((perf or "").strip().lower())
+    if cand is None:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid perf category: {perf}",

@@ -91,6 +91,21 @@ try:
     import tablebase  # type: ignore
 except ImportError:
     tablebase = None  # type: ignore[assignment]
+
+try:
+    import tournaments  # type: ignore
+except ImportError:
+    tournaments = None  # type: ignore[assignment]
+
+try:
+    import community  # type: ignore
+except ImportError:
+    community = None  # type: ignore[assignment]
+
+try:
+    import moderation  # type: ignore
+except ImportError:
+    moderation = None  # type: ignore[assignment]
 import security
 from cache import cache_key, get_cache, hash_payload
 from engines.engine_pool import EnginePool, get_engine_pool, reset_engine_pool, _max_concurrent_from_env
@@ -641,6 +656,27 @@ def _attach_phase1_play_services() -> None:
                 else None
             ),
         )
+    shared_sf = getattr(accounts.account_service, "_session_factory", None) or getattr(
+        play_service.store, "session_factory", None
+    )
+    if tournaments is not None and hasattr(tournaments, "attach_tournament_services"):
+        tournaments.attach_tournament_services(
+            play_service=play_service,
+            account_service=accounts.account_service,
+            session_factory=shared_sf,
+        )
+    if community is not None and hasattr(community, "attach_community_services"):
+        community.attach_community_services(
+            play_service=play_service,
+            account_service=accounts.account_service,
+            session_factory=shared_sf,
+        )
+    if moderation is not None and hasattr(moderation, "attach_moderation_services"):
+        moderation.attach_moderation_services(
+            play_service=play_service,
+            account_service=accounts.account_service,
+            session_factory=shared_sf,
+        )
 
 
 @asynccontextmanager
@@ -699,6 +735,12 @@ if puzzles is not None and hasattr(puzzles, "router"):
     app.include_router(puzzles.router)
 if tablebase is not None and hasattr(tablebase, "router"):
     app.include_router(tablebase.router)
+if tournaments is not None and hasattr(tournaments, "router"):
+    app.include_router(tournaments.router)
+if community is not None and hasattr(community, "router"):
+    app.include_router(community.router)
+if moderation is not None and hasattr(moderation, "router"):
+    app.include_router(moderation.router)
 app.include_router(play_ws_router)
 _attach_phase1_play_services()
 
@@ -766,6 +808,9 @@ def _is_public_beta_allowed(method: str, path: str) -> bool:
             return True
         if path == "/api/puzzles" or path.startswith("/api/puzzles/"):
             return True
+        for prefix in ("/api/tournaments", "/api/studies", "/api/teams", "/api/simuls", "/api/broadcasts"):
+            if path == prefix or path.startswith(prefix + "/"):
+                return True
         return False
     if m == "POST":
         if path in ("/api/explorer", "/api/explorer/elo", "/api/explorer/historical"):

@@ -94,8 +94,10 @@ export function usePlaySocket(): {
         case 'seek.cancelled':
           store.removeSeek(event.seekId);
           break;
+        case 'tournament.paired':
         case 'match.paired': {
           const m = event.match;
+          const isTournamentPairing = event.type === 'tournament.paired';
           if (m && (isLocalPlayer(m.white.id) || isLocalPlayer(m.black.id))) {
             store.setPoolSearch(null);
             store.setActiveChallenge(null);
@@ -104,7 +106,11 @@ export function usePlaySocket(): {
             } else {
               store.patchMatch(m);
             }
-            if (store.activePlayMode === 'play') {
+            if (isTournamentPairing) {
+              // Arena / Swiss auto-pairing: always enter the freshly paired tournament game.
+              navigateToRoute({ kind: 'game', matchId: m.id });
+              window.ScidbWorkspace?.toast?.('Tournament game started — good luck!', 'accent');
+            } else if (store.activePlayMode === 'play') {
               navigateToRoute({ kind: 'game', matchId: m.id });
             }
             const targetMatchId = m.id;
@@ -153,6 +159,7 @@ export function usePlaySocket(): {
               clocks: event.clocks,
               clockUpdatedAt: event.clockUpdatedAt,
               takebackOfferSide: null,
+              ...(event.variantState !== undefined ? { variantState: event.variantState } : {}),
             });
           }
           break;
@@ -279,6 +286,21 @@ export function usePlaySocket(): {
               cur.setActiveChallenge({ ...cur.activeChallenge, status: 'declined' });
             }
             window.ScidbWorkspace?.toast?.('Challenge was declined', 'neutral');
+          }
+          break;
+        }
+        case 'match.berserk': {
+          const current = useWorkspaceStore.getState();
+          if (event.matchId === current.activeMatchId && (event.side === 'w' || event.side === 'b')) {
+            current.patchMatch({
+              ...(event.side === 'w' ? { whiteBerserk: true } : { blackBerserk: true }),
+              ...(event.clocks
+                ? { clocks: event.clocks, clockUpdatedAt: event.clockUpdatedAt ?? Date.now() }
+                : {}),
+            });
+            const m = current.activeMatch;
+            const who = m ? (event.side === 'w' ? m.white.name : m.black.name) : event.side === 'w' ? 'White' : 'Black';
+            window.ScidbWorkspace?.toast?.(`🔥 ${who} went berserk!`, 'accent');
           }
           break;
         }

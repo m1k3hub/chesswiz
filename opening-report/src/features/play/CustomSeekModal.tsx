@@ -4,7 +4,7 @@ import { isAuthEnabled } from '@/config';
 import { useAuth } from '@/features/auth/AuthProvider';
 import { useAccount } from '@/features/auth/AccountProvider';
 import { useWorkspaceStore } from '@/state/workspace';
-import type { PlayChallenge, PlayTimeControl, PlayVariant } from '@/types';
+import { CHESS_VARIANT_OPTIONS, type PlayChallenge, type PlayTimeControl, type PlayVariant } from '@/types';
 import { classifyTimeControlKind, navigateToRoute } from './playRouting';
 
 const api = createApiClient();
@@ -259,8 +259,11 @@ export default function CustomSeekModal({
               value={variant}
               onChange={(e) => setVariant(e.target.value as PlayVariant)}
             >
-              <option value="standard">Standard</option>
-              <option value="chess960">Chess960</option>
+              {CHESS_VARIANT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 

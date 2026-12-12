@@ -23,7 +23,7 @@ import {
 import { Chess, type Square } from 'chess.js';
 import { useWorkspaceStore } from '@/state/workspace';
 import { isValidFen } from '@/lib/validation';
-import type { PlayMode } from '@/types';
+import { NATIVE_SERVER_VARIANTS, type ChessVariant, type PlayMode, type PocketPiece, type VariantState } from '@/types';
 import PromotionPicker, { type PromoPiece } from './PromotionPicker';
 import BoardPreferencesPopover from './BoardPreferencesPopover';
 import {
@@ -97,8 +97,12 @@ export interface ChessBoardProps {
   myColor?: 'w' | 'b';
   /** Optional start position seed (FEN). Respected at mount only. */
   startFen?: string;
-  /** Native play variant. Chess960 enables king-to-own-rook castling intents. */
-  variant?: 'standard' | 'chess960';
+  /** Play variant. Chess960 enables king-to-own-rook castling intents; native
+   *  server variants (threeCheck, crazyhouse, antichess, losers) submit candidate
+   *  moves to the authoritative server instead of applying chess.js legality. */
+  variant?: ChessVariant;
+  /** Server-authoritative extras: Three-Check counters and Crazyhouse pockets. */
+  variantState?: VariantState | null;
   /** Disables making new moves (used for finished matches, spectators, and lobby preview). */
   readOnly?: boolean;
   /** Sync FEN and __scidbGameMoves to the global analysis workspace store.
@@ -190,7 +194,10 @@ const PIECE_NAME: Record<string, string> = {
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
 const RANKS = [8, 7, 6, 5, 4, 3, 2, 1] as const;
 const VALID_SQUARE_RE = /^[a-h][1-8]$/;
-const VALID_UCI_RE = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
+const VALID_UCI_RE = /^[a-h][1-8][a-h][1-8][qrbnk]?$/;
+const VALID_DROP_RE = /^[PNBRQ]@[a-h][1-8]$/;
+const POCKET_ORDER: readonly PocketPiece[] = ['P', 'N', 'B', 'R', 'Q'];
+const KOTH_CENTER = new Set(['d4', 'e4', 'd5', 'e5']);
 
 /* ---------- FEN / Chess960 / Premove / Geometry helpers ---------- */
 
@@ -207,13 +214,35 @@ function expandFenRank(rankStr: string): string[] {
 }
 
 /**
+ * Strip variant-only FEN decorations that chess.js cannot parse: Crazyhouse
+ * pockets (`.../RNBQKBNR[Pp]` or a 9th pocket "rank"), promoted-piece `~`
+ * markers, and Three-Check counters (`3+3` / `+1+0`). Standard FENs are
+ * returned unchanged.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function stripVariantFenDecorations(fen: string): string {
+  const trimmed = fen.trim();
+  if (!/[[\]~+]/.test(trimmed) && trimmed.split('/').length <= 8) return trimmed;
+  const parts = trimmed.split(/\s+/);
+  let placement = parts[0] || '';
+  placement = placement.replace(/\[[^\]]*\]$/, '');
+  const ranks = placement.split('/');
+  if (ranks.length === 9 && /^[PNBRQKpnbrqk]*$/.test(ranks[8])) {
+    placement = ranks.slice(0, 8).join('/');
+  }
+  placement = placement.replace(/~/g, '');
+  const rest = parts.slice(1).filter((tok) => !/^\+?\d+\+\d+$/.test(tok));
+  return [placement, ...rest].slice(0, 6).join(' ');
+}
+
+/**
  * Convert Shredder-FEN castling rook-file letters (e.g. `HAha`, `CGcg`) into
  * X-FEN `KQkq` flags so `chess.js` can parse the position without throwing,
  * while returning the original `rawRights` string for exact Chess960 validation.
  */
 // eslint-disable-next-line react-refresh/only-export-components
 export function normalizeFenForChessJs(fen: string): { normalizedFen: string; rawRights: string } {
-  const trimmed = fen.trim();
+  const trimmed = stripVariantFenDecorations(fen);
   const parts = trimmed.split(/\s+/);
   if (parts.length < 4) {
     return { normalizedFen: trimmed, rawRights: '-' };
@@ -259,13 +288,31 @@ export function normalizeFenForChessJs(fen: string): { normalizedFen: string; ra
   return { normalizedFen: parts.join(' '), rawRights };
 }
 
-function createChessSafe(fen?: string): { chess: Chess; rawRights: string } {
+/** Load a (normalized) FEN; lenient mode accepts king-less / variant positions. */
+function loadChessFen(normalizedFen: string, lenient = false): Chess {
+  try {
+    return new Chess(normalizedFen);
+  } catch (err) {
+    if (!lenient) throw err;
+    return new Chess(normalizedFen, { skipValidation: true });
+  }
+}
+
+function safeIsCheck(chess: Chess): boolean {
+  try {
+    return chess.isCheck();
+  } catch {
+    return false;
+  }
+}
+
+function createChessSafe(fen?: string, lenient = false): { chess: Chess; rawRights: string } {
   if (!fen) {
     return { chess: new Chess(), rawRights: 'KQkq' };
   }
   const { normalizedFen, rawRights } = normalizeFenForChessJs(fen);
   try {
-    return { chess: new Chess(normalizedFen), rawRights };
+    return { chess: loadChessFen(normalizedFen, lenient), rawRights };
   } catch {
     return { chess: new Chess(), rawRights: 'KQkq' };
   }
@@ -574,6 +621,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
       myColor,
       startFen,
       variant = 'standard',
+      variantState,
       readOnly = false,
       syncGlobalState,
       canPremove = false,
@@ -590,10 +638,14 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
     const prefsRef = useRef(prefs);
     prefsRef.current = prefs;
 
+    /** Native server variants: no client-side chess.js legality gate in play mode. */
+    const isNativeVariant = NATIVE_SERVER_VARIANTS.has(variant);
+    const legalityVariant: 'standard' | 'chess960' = variant === 'chess960' ? 'chess960' : 'standard';
+
     const chessRef = useRef<Chess | null>(null);
     const rawRightsRef = useRef<string>('KQkq');
     if (chessRef.current === null) {
-      const init = createChessSafe(startFen);
+      const init = createChessSafe(startFen, isNativeVariant);
       chessRef.current = init.chess;
       rawRightsRef.current = init.rawRights;
     }
@@ -616,8 +668,11 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
     const [dragGhost, setDragGhost] = useState<DragGhostState | null>(null);
     const [failedPieces, setFailedPieces] = useState<Record<string, boolean>>({});
     const [localZen, setLocalZen] = useState<boolean>(zenMode ?? prefs.zenMode);
+    const [selectedDrop, setSelectedDrop] = useState<PocketPiece | null>(null);
 
     const isPlay = mode === 'play';
+    /** In play mode, native variants submit candidate moves and wait for the server. */
+    const submitsToServer = isPlay && isNativeVariant;
     const shouldSyncGlobal = syncGlobalState ?? !isPlay;
 
     const setCurrentFen = useWorkspaceStore((s) => s.setCurrentFen);
@@ -654,6 +709,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         setPendingPromotion(null);
         setPendingConfirm(null);
         setDragGhost(null);
+        setSelectedDrop(null);
       }
     }, [readOnly]);
 
@@ -694,15 +750,21 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
 
     const isViewingPast = isPlay && displayedPly < gameHistory.length;
     const canPremoveEffective =
-      Boolean(canPremove) && isPlay && !readOnly && Boolean(myColor) && prefs.premoveEnabled && !isViewingPast;
+      Boolean(canPremove) &&
+      isPlay &&
+      !readOnly &&
+      Boolean(myColor) &&
+      prefs.premoveEnabled &&
+      !isViewingPast &&
+      !isNativeVariant;
 
     const displayedChess = useMemo(() => {
       if (!isPlay || !isViewingPast) {
         return chessRef.current!;
       }
       const target = displayedPly === 0 ? null : gameHistory[displayedPly - 1];
-      return createChessSafe(target ? target.fen : startFen).chess;
-    }, [isPlay, isViewingPast, displayedPly, gameHistory, startFen]);
+      return createChessSafe(target ? target.fen : startFen, isNativeVariant).chess;
+    }, [isPlay, isViewingPast, displayedPly, gameHistory, startFen, isNativeVariant]);
 
     const clearAnnotations = useCallback(() => {
       setHighlights((prev) => (prev.length > 0 ? [] : prev));
@@ -735,7 +797,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
           const wasAtLiveTip = prevRawView === null || prevRawView >= prevLen;
 
           const { normalizedFen, rawRights } = normalizeFenForChessJs(fen);
-          const next = new Chess(normalizedFen);
+          const next = loadChessFen(normalizedFen, isNativeVariant);
           if (!isPlay && currentPlyRef.current < gameHistoryRef.current.length) {
             gameHistoryRef.current = gameHistoryRef.current.slice(0, currentPlyRef.current);
           }
@@ -767,7 +829,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
             classifyMoveSound({
               san: entry.san,
               isCastle: entry.san.startsWith('O-O'),
-              isCheck: next.isCheck(),
+              isCheck: safeIsCheck(next),
               isPromotion: entry.uci.length >= 5,
             }),
             prefsRef.current.soundEnabled,
@@ -782,7 +844,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
           return false;
         }
       },
-      [isPlay, syncPosition, clearAnnotations],
+      [isPlay, syncPosition, clearAnnotations, isNativeVariant],
     );
 
     const chess960Castle = useCallback(
@@ -941,7 +1003,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
       (ply: number) => {
         const clamped = Math.max(0, Math.min(ply, gameHistoryRef.current.length));
         const target = clamped === 0 ? null : gameHistoryRef.current[clamped - 1];
-        const { chess, rawRights } = createChessSafe(target ? target.fen : startFen);
+        const { chess, rawRights } = createChessSafe(target ? target.fen : startFen, isNativeVariant);
         chessRef.current = chess;
         rawRightsRef.current = target?.rawCastling ?? rawRights;
         currentPlyRef.current = clamped;
@@ -954,7 +1016,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         onViewPlyChangeRef.current?.(clamped);
         syncPosition(chess.fen());
       },
-      [syncPosition, startFen, clearAnnotations],
+      [syncPosition, startFen, clearAnnotations, isNativeVariant],
     );
 
     const jumpToPly = useCallback(
@@ -1028,7 +1090,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
           if (gameHistoryRef.current.length === 0) return false;
           try {
             const { normalizedFen, rawRights } = normalizeFenForChessJs(fen);
-            const next = new Chess(normalizedFen);
+            const next = loadChessFen(normalizedFen, isNativeVariant);
             const prev = gameHistoryRef.current[gameHistoryRef.current.length - 1];
             const updated: GameMove = {
               san: san || prev.san || uci,
@@ -1056,7 +1118,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
           const previousFen = previousEntry ? previousEntry.fen : (startFen || new Chess().fen());
           try {
             const { normalizedFen, rawRights } = normalizeFenForChessJs(previousFen);
-            chessRef.current = new Chess(normalizedFen);
+            chessRef.current = loadChessFen(normalizedFen, isNativeVariant);
             rawRightsRef.current = previousEntry?.rawCastling ?? rawRights;
             gameHistoryRef.current = history;
             currentPlyRef.current = history.length;
@@ -1081,7 +1143,17 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         jumpToPly,
         toggleFlip,
       }),
-      [isPlay, applyMoveWithFen, makeMove, syncPosition, startFen, jumpToPly, toggleFlip, clearAnnotations],
+      [
+        isPlay,
+        applyMoveWithFen,
+        makeMove,
+        syncPosition,
+        startFen,
+        jumpToPly,
+        toggleFlip,
+        clearAnnotations,
+        isNativeVariant,
+      ],
     );
 
     useImperativeHandle(ref, () => boardApi, [boardApi]);
@@ -1170,6 +1242,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
           setPendingPromotion(null);
           setPendingConfirm(null);
           setDragGhost(null);
+          setSelectedDrop(null);
           clearAnnotations();
           return;
         }
@@ -1201,7 +1274,12 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         const chess = chessRef.current!;
         const piece = chess.get(square as Square);
         if (!piece) return new Set();
-        const moves = chess.moves({ square: square as Square, verbose: true });
+        let moves: Array<{ to: string }> = [];
+        try {
+          moves = chess.moves({ square: square as Square, verbose: true });
+        } catch {
+          moves = [];
+        }
         const targets = new Set(moves.map((m) => m.to));
         if (variant === 'chess960') {
           for (const row of chess.board()) {
@@ -1221,9 +1299,72 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
       [variant, chess960Castle],
     );
 
+    /** Native server variants: hand the candidate UCI (incl. drops `P@e4`) to the server. */
+    const submitCandidate = useCallback(
+      (uci: string): boolean => {
+        setSelectedSquare(null);
+        setValidTargets(new Set());
+        setSelectedDrop(null);
+        clearAnnotations();
+        onPlayMoveRef.current?.(uci);
+        return true;
+      },
+      [clearAnnotations],
+    );
+
+    /** Commit a from/to move: authoritative-server candidate for native variants, local otherwise. */
+    const commitMove = useCallback(
+      (from: string, to: string, promotion: PromoPiece = 'q'): boolean => {
+        if (submitsToServer) {
+          const chess = chessRef.current!;
+          const piece = chess.get(from as Square);
+          const isPromo =
+            piece?.type === 'p' &&
+            ((piece.color === 'w' && to[1] === '8') || (piece.color === 'b' && to[1] === '1'));
+          return submitCandidate(from + to + (isPromo ? promotion : ''));
+        }
+        return makeMove(from, to, promotion);
+      },
+      [submitsToServer, submitCandidate, makeMove],
+    );
+
+    /** Whether `to` is a plausible native-variant destination for the piece on `from`. */
+    const isNativeCandidate = useCallback(
+      (from: string, to: string): boolean => {
+        if (!submitsToServer || from === to) return false;
+        if (!VALID_SQUARE_RE.test(from) || !VALID_SQUARE_RE.test(to)) return false;
+        const chess = chessRef.current!;
+        const piece = chess.get(from as Square);
+        if (!piece) return false;
+        const target = chess.get(to as Square);
+        return !target || target.color !== piece.color;
+      },
+      [submitsToServer],
+    );
+
     const attemptLocalMove = useCallback(
       (from: string, to: string): boolean => {
         const chess = chessRef.current!;
+        if (submitsToServer) {
+          if (!isNativeCandidate(from, to)) return false;
+          const piece = chess.get(from as Square);
+          const isPromo =
+            piece?.type === 'p' &&
+            ((piece.color === 'w' && to[1] === '8') || (piece.color === 'b' && to[1] === '1'));
+          if (isPromo) {
+            setPendingPromotion({ from, to });
+            setSelectedSquare(null);
+            setValidTargets(new Set());
+            return true;
+          }
+          if (prefsRef.current.confirmMove) {
+            setPendingConfirm({ from, to, label: `${from}-${to}` });
+            setSelectedSquare(null);
+            setValidTargets(new Set());
+            return true;
+          }
+          return submitCandidate(from + to);
+        }
         const legal = computeLegalTargets(from);
         if (!legal.has(to)) return false;
 
@@ -1251,7 +1392,56 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         setValidTargets(new Set());
         return ok;
       },
-      [computeLegalTargets, isPlay, makeMove],
+      [computeLegalTargets, isPlay, makeMove, submitsToServer, isNativeCandidate, submitCandidate],
+    );
+
+    /* ----- Crazyhouse pocket drops ----- */
+
+    const pockets = variant === 'crazyhouse' ? variantState?.pockets ?? null : null;
+
+    const canDropFor = useCallback(
+      (color: 'w' | 'b'): boolean => {
+        if (variant !== 'crazyhouse' || readOnly || isViewingPast) return false;
+        const chess = chessRef.current!;
+        if (chess.turn() !== color) return false;
+        if (isPlay && myColor && myColor !== color) return false;
+        return true;
+      },
+      [variant, readOnly, isViewingPast, isPlay, myColor],
+    );
+
+    const computeDropTargets = useCallback((piece: PocketPiece): Set<string> => {
+      const chess = chessRef.current!;
+      const targets = new Set<string>();
+      for (const file of FILES) {
+        for (const rank of RANKS) {
+          if (piece === 'P' && (rank === 1 || rank === 8)) continue;
+          const sq = `${file}${rank}`;
+          if (!chess.get(sq as Square)) targets.add(sq);
+        }
+      }
+      return targets;
+    }, []);
+
+    const handlePocketClick = useCallback(
+      (color: 'w' | 'b', piece: PocketPiece) => {
+        unlockBoardAudio();
+        if (!canDropFor(color)) return;
+        const count = pockets?.[color]?.[piece] ?? 0;
+        if (count <= 0) return;
+        clearAnnotations();
+        setPremoveTargets(new Set());
+        setQueuedPremove(null);
+        setSelectedSquare(null);
+        if (selectedDrop === piece) {
+          setSelectedDrop(null);
+          setValidTargets(new Set());
+          return;
+        }
+        setSelectedDrop(piece);
+        setValidTargets(computeDropTargets(piece));
+      },
+      [canDropFor, pockets, selectedDrop, computeDropTargets, clearAnnotations],
     );
 
     const attemptQueuePremove = useCallback(
@@ -1260,7 +1450,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         const chess = chessRef.current!;
         const piece = chess.get(from as Square);
         if (!piece || piece.color !== myColor) return false;
-        const targets = computePremoveTargets(from, piece.type, myColor, variant, chess);
+        const targets = computePremoveTargets(from, piece.type, myColor, legalityVariant, chess);
         if (!targets.has(to)) return false;
         setQueuedPremove({ from, to });
         setSelectedSquare(null);
@@ -1268,7 +1458,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         playBoardSound('premove', prefsRef.current.soundEnabled);
         return true;
       },
-      [canPremoveEffective, myColor, variant],
+      [canPremoveEffective, myColor, legalityVariant],
     );
 
     /* ----- click interaction ----- */
@@ -1288,8 +1478,20 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         if (readOnly || isViewingPast) return;
         const chess = chessRef.current!;
 
-        // 1. Attempt a normal legal move if a piece is selected and target is valid.
-        if (selectedSquare && validTargets.has(square)) {
+        // 0. Crazyhouse: drop the selected pocket piece onto a valid empty square.
+        if (selectedDrop) {
+          if (validTargets.has(square)) {
+            const dropUci = `${selectedDrop}@${square}`;
+            if (VALID_DROP_RE.test(dropUci)) submitCandidate(dropUci);
+            return;
+          }
+          setSelectedDrop(null);
+          setValidTargets(new Set());
+        }
+
+        // 1. Attempt a normal legal move if a piece is selected and target is valid
+        //    (native server variants accept any non-own destination as a candidate).
+        if (selectedSquare && (validTargets.has(square) || isNativeCandidate(selectedSquare, square))) {
           attemptLocalMove(selectedSquare, square);
           return;
         }
@@ -1317,6 +1519,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         ) {
           setQueuedPremove(null);
           setPremoveTargets(new Set());
+          setSelectedDrop(null);
           setSelectedSquare(square);
           setValidTargets(computeLegalTargets(square));
           return;
@@ -1332,7 +1535,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         ) {
           setSelectedSquare(square);
           setValidTargets(new Set());
-          setPremoveTargets(computePremoveTargets(square, piece.type, myColor, variant, chess));
+          setPremoveTargets(computePremoveTargets(square, piece.type, myColor, legalityVariant, chess));
           return;
         }
 
@@ -1355,7 +1558,10 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         isPlay,
         myColor,
         computeLegalTargets,
-        variant,
+        legalityVariant,
+        selectedDrop,
+        submitCandidate,
+        isNativeCandidate,
       ],
     );
 
@@ -1586,6 +1792,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
 
         const wasAlreadySelected = selectedSquare === square;
         if (!wasAlreadySelected) {
+          setSelectedDrop(null);
           selectedOnPointerDownRef.current = square;
           setSelectedSquare(square);
           if (isNormalTurnPiece) {
@@ -1594,7 +1801,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
             setValidTargets(computeLegalTargets(square));
           } else {
             setValidTargets(new Set());
-            setPremoveTargets(computePremoveTargets(square, piece.type, myColor!, variant, chess));
+            setPremoveTargets(computePremoveTargets(square, piece.type, myColor!, legalityVariant, chess));
           }
         }
 
@@ -1629,7 +1836,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         myColor,
         canPremoveEffective,
         computeLegalTargets,
-        variant,
+        legalityVariant,
       ],
     );
 
@@ -1718,11 +1925,13 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
     const lastTo =
       displayedMove && VALID_UCI_RE.test(displayedMove.uci)
         ? displayedMove.uci.slice(2, 4)
-        : null;
+        : displayedMove && VALID_DROP_RE.test(displayedMove.uci)
+          ? displayedMove.uci.slice(2, 4)
+          : null;
 
     // King-in-check square.
     let checkSquare: string | null = null;
-    if (displayedChess.isCheck()) {
+    if (safeIsCheck(displayedChess)) {
       const turnColor = displayedChess.turn();
       for (let br = 0; br < 8; br++) {
         for (let bc = 0; bc < 8; bc++) {
@@ -1781,6 +1990,8 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         const pieceCode = hasPiece ? `${piece.color}${piece.type.toUpperCase()}` : '';
         const pieceImgKey = `${prefs.pieceSet}:${pieceCode}`;
         const showReviewBadge = reviewBadgeInfo !== null && reviewBadgeSquare === square;
+        const isKothCenter = variant === 'kingOfTheHill' && KOTH_CENTER.has(square);
+        const isDropTarget = selectedDrop !== null && isValidTarget;
 
         squares.push(
           <div
@@ -1798,6 +2009,8 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
               isPremoveTarget ? 'premove-target' : '',
               isInCheck ? 'in-check' : '',
               isDragOver ? 'drag-over' : '',
+              isKothCenter ? 'koth-center' : '',
+              isDropTarget ? 'drop-target' : '',
             ]
               .filter(Boolean)
               .join(' ')}
@@ -1807,6 +2020,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
             data-in-check={isInCheck ? 'true' : undefined}
             data-last-move={isLastMove ? 'true' : undefined}
             data-premove={isPremoveFrom ? 'from' : isPremoveTo ? 'to' : undefined}
+            data-koth={isKothCenter ? 'true' : undefined}
           >
             {prefs.showCoordinates && c === 0 && (
               <span className="scidb-coord rank-coord">{rank}</span>
@@ -1906,6 +2120,73 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         )
       : null;
 
+    /* ----- variant chrome: Crazyhouse pockets & Three-Check counters ----- */
+
+    const topColor: 'w' | 'b' = flipped ? 'w' : 'b';
+    const bottomColor: 'w' | 'b' = flipped ? 'b' : 'w';
+
+    const renderPocket = (color: 'w' | 'b', position: 'top' | 'bottom') => {
+      if (!pockets) return null;
+      const interactive = canDropFor(color);
+      const side = color === 'w' ? 'White' : 'Black';
+      return (
+        <div
+          className={`scidb-pocket scidb-pocket-${position}${interactive ? ' interactive' : ''}`}
+          data-pocket-color={color}
+          role="group"
+          aria-label={`${side} pocket`}
+        >
+          {POCKET_ORDER.map((p) => {
+            const count = Math.max(0, Number(pockets[color]?.[p] ?? 0) || 0);
+            const isSel = interactive && selectedDrop === p;
+            const pieceType = p.toLowerCase();
+            return (
+              <button
+                key={p}
+                type="button"
+                className={`scidb-pocket-piece${count === 0 ? ' empty' : ''}${isSel ? ' selected' : ''}`}
+                data-pocket-piece={p}
+                data-count={count}
+                aria-pressed={isSel}
+                aria-label={`${side} ${PIECE_NAME[pieceType]} in pocket: ${count}`}
+                disabled={!interactive || count === 0}
+                onClick={() => handlePocketClick(color, p)}
+              >
+                <img
+                  className="scidb-pocket-img"
+                  src={getPieceSvgUrl(prefs.pieceSet, color, pieceType)}
+                  alt=""
+                  draggable={false}
+                />
+                {count > 0 && <span className="scidb-pocket-count">{count}</span>}
+              </button>
+            );
+          })}
+        </div>
+      );
+    };
+
+    const threeCheck = variant === 'threeCheck'
+      ? { w: Math.max(0, Math.min(3, variantState?.checks?.w ?? 0)), b: Math.max(0, Math.min(3, variantState?.checks?.b ?? 0)) }
+      : null;
+
+    const renderCheckBadge = (color: 'w' | 'b') => {
+      if (!threeCheck) return null;
+      const n = threeCheck[color];
+      return (
+        <span
+          className={`scidb-check-badge${n >= 2 ? ' hot' : ''}`}
+          data-check-color={color}
+          data-checks={n}
+          title={`${color === 'w' ? 'White' : 'Black'} has given ${n} of 3 checks`}
+        >
+          <span className="scidb-check-side">{color === 'w' ? 'White' : 'Black'}</span>
+          <span className="scidb-check-pluses" aria-hidden="true">{n > 0 ? '+'.repeat(n) : '·'}</span>
+          <span className="scidb-check-count">Checks: {n}/3</span>
+        </span>
+      );
+    };
+
     /* ----- render ----- */
 
     return (
@@ -1940,7 +2221,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
                   onClick={() => {
                     const { from, to, promotion } = pendingConfirm;
                     setPendingConfirm(null);
-                    makeMove(from, to, promotion ?? 'q');
+                    commitMove(from, to, promotion ?? 'q');
                   }}
                 >
                   Confirm
@@ -1956,8 +2237,18 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
             </div>
           )}
 
+          {threeCheck && (
+            <div className="scidb-variant-hud scidb-three-check" data-testid="three-check-hud">
+              {renderCheckBadge(topColor)}
+              {renderCheckBadge(bottomColor)}
+            </div>
+          )}
+
+          {renderPocket(topColor, 'top')}
+
           <div
             className="scidb-board-stage"
+            data-variant={variant !== 'standard' ? variant : undefined}
             onContextMenu={(e) => e.preventDefault()}
           >
             <div
@@ -2020,6 +2311,8 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
               })}
             </svg>
           </div>
+
+          {renderPocket(bottomColor, 'bottom')}
         </div>
 
         <div className="scidb-controls">
@@ -2120,7 +2413,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
             onSelect={(piece) => {
               const { from, to } = pendingPromotion;
               setPendingPromotion(null);
-              makeMove(from, to, piece);
+              commitMove(from, to, piece);
             }}
             onCancel={() => {
               setPendingPromotion(null);

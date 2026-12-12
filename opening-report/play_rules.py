@@ -21,11 +21,34 @@ are 0-7 (file 0 = 'a', rank 0 = '1'). Pieces are one of 'PNBRQK' (white) /
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
+from typing import Any
 
 FILES = "abcdefgh"
 
 WHITE = "w"
 BLACK = "b"
+
+VALID_VARIANTS: tuple[str, ...] = (
+    "standard",
+    "chess960",
+    "threeCheck",
+    "kingOfTheHill",
+    "crazyhouse",
+    "antichess",
+    "losers",
+)
+VALID_VARIANTS_SET: frozenset[str] = frozenset(VALID_VARIANTS)
+
+KOTH_CENTER_SQUARES: frozenset[tuple[int, int]] = frozenset({
+    (3, 3),  # d4
+    (4, 3),  # e4
+    (3, 4),  # d5
+    (4, 4),  # e5
+})
+_POCKET_PIECES: tuple[str, ...] = ("P", "N", "B", "R", "Q")
+_DROP_UCI_RE = re.compile(r"^([PNBRQ])@([a-h][1-8])$")
+_CHECKS_FIELD_RE = re.compile(r"^\+(\d+)\+(\d+)$")
 
 
 def sq(file: int, rank: int) -> str:
@@ -397,6 +420,92 @@ class MoveResult:
     checkmate: bool = False
     stalemate: bool = False
     draw: str | None = None  # 'insufficient' | 'threefold' | 'fifty' | None
+    winner: str | None = None  # 'w' | 'b' | None
+    termination: str | None = None
+    variant_status: str | None = None
+    variant_state: dict[str, Any] | None = None
+
+
+def empty_pockets() -> dict[str, dict[str, int]]:
+    return {
+        "w": {p: 0 for p in _POCKET_PIECES},
+        "b": {p: 0 for p in _POCKET_PIECES},
+    }
+
+
+def parse_crazyhouse_pockets(fen: str) -> dict[str, dict[str, int]]:
+    """Extract Crazyhouse pockets from either Scidb `/Pp` 9th rank or Lichess `[Pp]` syntax."""
+    pockets = empty_pockets()
+    parts = fen.strip().split()
+    if not parts:
+        return pockets
+    placement = parts[0]
+    pocket_str = ""
+    bracket_match = re.search(r"\[([PNBRQpnbrq]*)\]$", placement)
+    if bracket_match:
+        pocket_str = bracket_match.group(1)
+    else:
+        ranks = placement.split("/")
+        if len(ranks) >= 9:
+            pocket_str = ranks[8]
+    for ch in pocket_str:
+        upper = ch.upper()
+        if upper in _POCKET_PIECES:
+            side = "w" if ch.isupper() else "b"
+            pockets[side][upper] += 1
+    return pockets
+
+
+def format_crazyhouse_pocket(pockets: dict[str, dict[str, int]]) -> str:
+    out: list[str] = []
+    for p in ("Q", "R", "B", "N", "P"):
+        out.append(p * max(0, int(pockets.get("w", {}).get(p, 0))))
+    for p in ("Q", "R", "B", "N", "P"):
+        out.append(p.lower() * max(0, int(pockets.get("b", {}).get(p, 0))))
+    return "".join(out)
+
+
+def parse_three_check_counts(fen: str) -> dict[str, int]:
+    """Parse Three-Check `+w+b` suffix from FEN (defaults to `{w: 0, b: 0}`)."""
+    for tok in reversed(fen.strip().split()):
+        m = _CHECKS_FIELD_RE.match(tok)
+        if m:
+            return {"w": int(m.group(1)), "b": int(m.group(2))}
+    return {"w": 0, "b": 0}
+
+
+def strip_variant_fen(fen: str) -> str:
+    """Return a clean 6-field standard FEN with Crazyhouse pockets/`~` and `+w+b` removed."""
+    parts = fen.strip().split()
+    if not parts:
+        return fen
+    placement = re.sub(r"\[[^\]]*\]$", "", parts[0])
+    ranks = placement.split("/")[:8]
+    placement_clean = "/".join(r.replace("~", "") for r in ranks)
+    rest = [p for p in parts[1:] if not _CHECKS_FIELD_RE.match(p)]
+    return " ".join([placement_clean, *rest[:5]])
+
+
+def initial_variant_state(variant: str) -> dict[str, Any] | None:
+    if variant == "threeCheck":
+        return {"checks": {"w": 0, "b": 0}}
+    if variant == "crazyhouse":
+        return {"pockets": empty_pockets()}
+    return None
+
+
+def extract_variant_state(variant: str, fen: str) -> dict[str, Any] | None:
+    if variant == "threeCheck":
+        return {"checks": parse_three_check_counts(fen)}
+    if variant == "crazyhouse":
+        return {"pockets": parse_crazyhouse_pockets(fen)}
+    return None
+
+
+def start_fen_for_variant(variant: str) -> str:
+    if variant == "antichess":
+        return "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1"
+    return START_FEN
 
 
 def _insufficient_material(pos: Position) -> bool:
@@ -489,3 +598,384 @@ def make_move(fen: str, uci: str) -> MoveResult:
 
 
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+
+def make_koth_move(fen: str, uci: str) -> MoveResult:
+    """King of the Hill: standard chess legality + moving King to d4/e4/d5/e5 wins immediately."""
+    base = make_move(fen, uci)
+    if not base.legal:
+        return base
+    pos = parse_fen(fen)
+    ff, fr = parse_square(uci[0:2])
+    tf, tr = parse_square(uci[2:4])
+    moved_piece = pos.board.get((ff, fr), "")
+    if moved_piece.lower() == "k" and (tf, tr) in KOTH_CENTER_SQUARES:
+        return MoveResult(
+            legal=True,
+            san=base.san,
+            fen=base.fen,
+            checkmate=False,
+            stalemate=False,
+            draw=None,
+            winner=pos.turn,
+            termination="king_of_the_hill",
+            variant_status="king_of_the_hill",
+            variant_state=None,
+        )
+    if base.checkmate:
+        base.winner = pos.turn
+        base.termination = "checkmate"
+        base.variant_status = "checkmate"
+    elif base.stalemate:
+        base.termination = "stalemate"
+        base.variant_status = "stalemate"
+    elif base.draw:
+        base.termination = base.draw
+        base.variant_status = "draw"
+    else:
+        base.variant_status = "playing"
+    return base
+
+
+def _pseudo_moves_antichess(pos: Position, *, allow_castling: bool = False) -> list[Move]:
+    """Pseudo-legal moves for Antichess (king is a normal capturable piece, pawns may promote to king)."""
+    color = pos.turn
+    moves: list[Move] = []
+    for (f, r), p in list(pos.board.items()):
+        if _color(p) != color:
+            continue
+        pt = p.lower()
+        if pt == "p":
+            direction = 1 if color == WHITE else -1
+            start_rank = 1 if color == WHITE else 6
+            promo_rank = 7 if color == WHITE else 0
+            promos = ("q", "r", "b", "n") if allow_castling else ("q", "r", "b", "n", "k")
+            if _on_board(f, r + direction) and (f, r + direction) not in pos.board:
+                if r + direction == promo_rank:
+                    for pr in promos:
+                        moves.append(Move((f, r), (f, r + direction), promo=pr))
+                else:
+                    moves.append(Move((f, r), (f, r + direction)))
+                if r == start_rank and (f, r + 2 * direction) not in pos.board:
+                    moves.append(Move((f, r), (f, r + 2 * direction)))
+            for cf in (f - 1, f + 1):
+                if _on_board(cf, r + direction):
+                    target = (cf, r + direction)
+                    enemy = pos.board.get(target)
+                    if enemy is not None and _color(enemy) == _opposite(color):
+                        if r + direction == promo_rank:
+                            for pr in promos:
+                                moves.append(Move((f, r), target, promo=pr))
+                        else:
+                            moves.append(Move((f, r), target))
+                    elif pos.ep == target:
+                        moves.append(Move((f, r), target, is_ep=True))
+        elif pt == "n":
+            for df, dr in KNIGHT_DELTAS:
+                tf, tr = f + df, r + dr
+                if _on_board(tf, tr):
+                    enemy = pos.board.get((tf, tr))
+                    if enemy is None or _color(enemy) == _opposite(color):
+                        moves.append(Move((f, r), (tf, tr)))
+        elif pt == "k":
+            for df, dr in KING_DELTAS:
+                tf, tr = f + df, r + dr
+                if _on_board(tf, tr):
+                    enemy = pos.board.get((tf, tr))
+                    if enemy is None or _color(enemy) == _opposite(color):
+                        moves.append(Move((f, r), (tf, tr)))
+            if allow_castling:
+                home_rank = 0 if color == WHITE else 7
+                if r == home_rank and f == 4:
+                    right = "K" if color == WHITE else "k"
+                    if right in pos.castling and pos.board.get((5, home_rank)) is None and pos.board.get((6, home_rank)) is None:
+                        if not _attacked_by(pos, 4, home_rank, _opposite(color)) and not _attacked_by(pos, 5, home_rank, _opposite(color)) and not _attacked_by(pos, 6, home_rank, _opposite(color)):
+                            moves.append(Move((4, home_rank), (6, home_rank), is_castle="K"))
+                    right = "Q" if color == WHITE else "q"
+                    if right in pos.castling and pos.board.get((3, home_rank)) is None and pos.board.get((2, home_rank)) is None and pos.board.get((1, home_rank)) is None:
+                        if not _attacked_by(pos, 4, home_rank, _opposite(color)) and not _attacked_by(pos, 3, home_rank, _opposite(color)) and not _attacked_by(pos, 2, home_rank, _opposite(color)):
+                            moves.append(Move((4, home_rank), (2, home_rank), is_castle="Q"))
+        else:
+            dirs = {"b": BISHOP_DIRS, "r": ROOK_DIRS, "q": QUEEN_DIRS}[pt]
+            for df, dr in dirs:
+                tf, tr = f + df, r + dr
+                while _on_board(tf, tr):
+                    enemy = pos.board.get((tf, tr))
+                    if enemy is None:
+                        moves.append(Move((f, r), (tf, tr)))
+                    else:
+                        if _color(enemy) == _opposite(color):
+                            moves.append(Move((f, r), (tf, tr)))
+                        break
+                    tf, tr = tf + df, tr + dr
+    return moves
+
+
+def _legal_moves_antichess(pos: Position, *, losers: bool = False) -> list[Move]:
+    pseudo = _pseudo_moves_antichess(pos, allow_castling=losers)
+    if losers:
+        legal = [mv for mv in pseudo if not _in_check(_make_move(pos, mv), pos.turn)]
+    else:
+        legal = pseudo
+    captures = [mv for mv in legal if mv.is_ep or mv.to_sq in pos.board]
+    return captures if captures else legal
+
+
+def _make_three_check_fallback(fen: str, uci: str) -> MoveResult:
+    checks = parse_three_check_counts(fen)
+    clean_fen = strip_variant_fen(fen)
+    base = make_move(clean_fen, uci)
+    if not base.legal or not base.fen:
+        return MoveResult(legal=False)
+    pos_before = parse_fen(clean_fen)
+    mover = pos_before.turn
+    new_pos = parse_fen(base.fen)
+    opp = new_pos.turn
+    if _in_check(new_pos, opp):
+        checks[mover] = checks.get(mover, 0) + 1
+    next_fen = base.fen
+    if checks["w"] or checks["b"]:
+        next_fen = f"{base.fen} +{checks['w']}+{checks['b']}"
+    vstate = {"checks": dict(checks)}
+    if checks[mover] >= 3:
+        return MoveResult(
+            legal=True,
+            san=base.san,
+            fen=next_fen,
+            checkmate=False,
+            stalemate=False,
+            draw=None,
+            winner=mover,
+            termination="three_check",
+            variant_status="three_check",
+            variant_state=vstate,
+        )
+    if base.checkmate:
+        return MoveResult(
+            legal=True, san=base.san, fen=next_fen, checkmate=True,
+            winner=mover, termination="checkmate", variant_status="checkmate", variant_state=vstate,
+        )
+    if base.stalemate:
+        return MoveResult(
+            legal=True, san=base.san, fen=next_fen, stalemate=True, draw="stalemate",
+            termination="stalemate", variant_status="stalemate", variant_state=vstate,
+        )
+    return MoveResult(
+        legal=True, san=base.san, fen=next_fen, draw=base.draw,
+        termination=base.draw, variant_status="draw" if base.draw else "playing", variant_state=vstate,
+    )
+
+
+def _make_crazyhouse_fallback(fen: str, uci: str) -> MoveResult:
+    pockets = parse_crazyhouse_pockets(fen)
+    clean_fen = strip_variant_fen(fen)
+    try:
+        pos = parse_fen(clean_fen)
+    except Exception:
+        return MoveResult(legal=False)
+
+    drop_m = _DROP_UCI_RE.match(uci.strip())
+    if drop_m:
+        piece_letter = drop_m.group(1)
+        tf, tr = parse_square(drop_m.group(2))
+        if (tf, tr) in pos.board:
+            return MoveResult(legal=False)
+        if piece_letter == "P" and tr in (0, 7):
+            return MoveResult(legal=False)
+        if pockets[pos.turn].get(piece_letter, 0) <= 0:
+            return MoveResult(legal=False)
+        new_board = dict(pos.board)
+        new_board[(tf, tr)] = piece_letter if pos.turn == WHITE else piece_letter.lower()
+        new_pos = Position(
+            board=new_board,
+            turn=_opposite(pos.turn),
+            castling=set(pos.castling),
+            ep=None,
+            halfmove=0 if piece_letter == "P" else pos.halfmove + 1,
+            fullmove=pos.fullmove + (1 if pos.turn == BLACK else 0),
+        )
+        if _in_check(new_pos, pos.turn):
+            return MoveResult(legal=False)
+        pockets[pos.turn][piece_letter] -= 1
+        opp = new_pos.turn
+        opp_in_check = _in_check(new_pos, opp)
+        opp_has_moves = len(legal_moves(new_pos)) > 0 or _crazyhouse_has_legal_drop(new_pos, pockets)
+        checkmate = opp_in_check and not opp_has_moves
+        stalemate = (not opp_in_check) and not opp_has_moves
+        san = f"{piece_letter}@{sq(tf, tr)}" + ("#" if checkmate else ("+" if opp_in_check else ""))
+        out_fen = _attach_crazyhouse_pocket(to_fen(new_pos), pockets)
+        vstate = {"pockets": pockets}
+        return MoveResult(
+            legal=True,
+            san=san,
+            fen=out_fen,
+            checkmate=checkmate,
+            stalemate=stalemate,
+            draw="stalemate" if stalemate else None,
+            winner=pos.turn if checkmate else None,
+            termination="checkmate" if checkmate else ("stalemate" if stalemate else None),
+            variant_status="checkmate" if checkmate else ("stalemate" if stalemate else "playing"),
+            variant_state=vstate,
+        )
+
+    base = make_move(clean_fen, uci)
+    if not base.legal or not base.fen:
+        return MoveResult(legal=False)
+    ff, fr = parse_square(uci[0:2])
+    tf, tr = parse_square(uci[2:4])
+    captured = pos.board.get((tf, tr))
+    if captured is None and pos.board.get((ff, fr), "").lower() == "p" and pos.ep == (tf, tr):
+        captured = "p" if pos.turn == WHITE else "P"
+    if captured is not None:
+        cap_type = captured.upper()
+        if cap_type in _POCKET_PIECES:
+            pockets[pos.turn][cap_type] += 1
+    new_pos = parse_fen(base.fen)
+    opp = new_pos.turn
+    opp_in_check = _in_check(new_pos, opp)
+    opp_has_moves = len(legal_moves(new_pos)) > 0 or _crazyhouse_has_legal_drop(new_pos, pockets)
+    checkmate = opp_in_check and not opp_has_moves
+    stalemate = (not opp_in_check) and not opp_has_moves
+    out_fen = _attach_crazyhouse_pocket(base.fen, pockets)
+    vstate = {"pockets": pockets}
+    return MoveResult(
+        legal=True,
+        san=base.san,
+        fen=out_fen,
+        checkmate=checkmate,
+        stalemate=stalemate,
+        draw="stalemate" if stalemate else None,
+        winner=pos.turn if checkmate else None,
+        termination="checkmate" if checkmate else ("stalemate" if stalemate else None),
+        variant_status="checkmate" if checkmate else ("stalemate" if stalemate else "playing"),
+        variant_state=vstate,
+    )
+
+
+def _attach_crazyhouse_pocket(fen: str, pockets: dict[str, dict[str, int]]) -> str:
+    p_str = format_crazyhouse_pocket(pockets)
+    parts = fen.split()
+    if p_str:
+        parts[0] = f"{parts[0]}/{p_str}"
+    return " ".join(parts)
+
+
+def _crazyhouse_has_legal_drop(pos: Position, pockets: dict[str, dict[str, int]]) -> bool:
+    hand = pockets.get(pos.turn, {})
+    available = [p for p in _POCKET_PIECES if hand.get(p, 0) > 0]
+    if not available:
+        return False
+    for f in range(8):
+        for r in range(8):
+            if (f, r) in pos.board:
+                continue
+            for p in available:
+                if p == "P" and r in (0, 7):
+                    continue
+                nb = dict(pos.board)
+                nb[(f, r)] = p if pos.turn == WHITE else p.lower()
+                if not _in_check(Position(nb, pos.turn, pos.castling, None, pos.halfmove, pos.fullmove), pos.turn):
+                    return True
+    return False
+
+
+def _make_antichess_fallback(fen: str, uci: str, *, losers: bool = False) -> MoveResult:
+    clean_fen = strip_variant_fen(fen)
+    try:
+        pos = parse_fen(clean_fen)
+    except Exception:
+        return MoveResult(legal=False)
+    u = uci.strip()
+    if losers and u in ("O-O", "O-O-O"):
+        home_rank = 0 if pos.turn == WHITE else 7
+        u = f"e{home_rank + 1}{'g' if u == 'O-O' else 'c'}{home_rank + 1}"
+    if len(u) < 4:
+        return MoveResult(legal=False)
+    try:
+        ff, fr = parse_square(u[0:2])
+        tf, tr = parse_square(u[2:4])
+    except Exception:
+        return MoveResult(legal=False)
+    valid_promos = "qrbn" if losers else "qrbnk"
+    promo = u[4].lower() if len(u) >= 5 and u[4].lower() in valid_promos else None
+    legal = _legal_moves_antichess(pos, losers=losers)
+    target = None
+    for mv in legal:
+        if mv.from_sq == (ff, fr) and mv.to_sq == (tf, tr):
+            if promo is None and mv.promo is None:
+                target = mv
+                break
+            if promo is not None and mv.promo == promo:
+                target = mv
+                break
+            if promo is None and mv.promo == "q":
+                target = mv
+                break
+    if target is None:
+        return MoveResult(legal=False)
+    new_pos = _make_move(pos, target)
+    if not losers:
+        new_pos.castling = set()
+    opp = new_pos.turn
+    opp_pieces = [p for p in new_pos.board.values() if _color(p) == opp]
+    opp_legal = _legal_moves_antichess(new_pos, losers=losers)
+    if losers:
+        opp_won = len(opp_pieces) <= 1 or len(opp_legal) == 0
+        term = "losers"
+    else:
+        opp_won = len(opp_pieces) == 0 or len(opp_legal) == 0
+        term = "antichess"
+    piece = pos.board[target.from_sq]
+    is_cap = target.to_sq in pos.board or target.is_ep
+    if target.is_castle == "K":
+        san = "O-O"
+    elif target.is_castle == "Q":
+        san = "O-O-O"
+    elif piece.lower() == "p":
+        san = (FILES[target.from_sq[0]] + "x" if is_cap else "") + sq(*target.to_sq) + (f"={target.promo.upper()}" if target.promo else "")
+    else:
+        san = piece.upper() + ("x" if is_cap else "") + sq(*target.to_sq)
+    return MoveResult(
+        legal=True,
+        san=san,
+        fen=to_fen(new_pos),
+        checkmate=False,
+        stalemate=False,
+        draw=None,
+        winner=opp if opp_won else None,
+        termination=term if opp_won else None,
+        variant_status=term if opp_won else "playing",
+        variant_state=None,
+    )
+
+
+def make_variant_move(variant: str, fen: str, uci: str) -> MoveResult:
+    """Pure-Python variant move validator (authoritative for standard & KOTH; fallback for native variants)."""
+    if variant == "standard":
+        res = make_move(fen, uci)
+        if res.legal:
+            pos = parse_fen(fen)
+            if res.checkmate:
+                res.winner = pos.turn
+                res.termination = "checkmate"
+                res.variant_status = "checkmate"
+            elif res.stalemate:
+                res.termination = "stalemate"
+                res.variant_status = "stalemate"
+            elif res.draw:
+                res.termination = res.draw
+                res.variant_status = "draw"
+            else:
+                res.variant_status = "playing"
+        return res
+    if variant == "kingOfTheHill":
+        return make_koth_move(fen, uci)
+    if variant == "threeCheck":
+        return _make_three_check_fallback(fen, uci)
+    if variant == "crazyhouse":
+        return _make_crazyhouse_fallback(fen, uci)
+    if variant == "antichess":
+        return _make_antichess_fallback(fen, uci, losers=False)
+    if variant == "losers":
+        return _make_antichess_fallback(fen, uci, losers=True)
+    raise ValueError(f"unsupported variant: {variant}")

@@ -12,6 +12,11 @@ Follows ~/.config/jev-kb/JEV-REQUIRED-READING.md strictly:
       2. `pick_key_moments(summary, candidates, max_moments=3)`: select the
          most instructive coaching turning points from Stockfish-computed
          mistake/blunder candidates.
+      3. `triage_fair_play(stats)`: ADVISORY prioritisation of a fair-play
+         report for human moderators from bounded numeric signals only
+         (`likely_clean | review_low | review_high_engine | sandbagging`).
+         Never receives FEN/PGN/moves/usernames and never triggers any
+         automatic sanction.
   - Every call uses bounded state, explicit criteria, a confidence threshold
     (>= 0.70 by default), strict response validation, and a deterministic
     fallback whenever `$TYPESAFE_API_KEY` is unset, Jev abstains, errors, or
@@ -160,6 +165,188 @@ async def evaluate(
     except Exception as exc:
         log.warning("jev cloud request failed (%s); falling back to rules", type(exc).__name__)
         return None
+
+
+# ---------------------------------------------------------------------------
+# Fair-play report triage (advisory only; NEVER auto-bans)
+# ---------------------------------------------------------------------------
+
+FAIR_PLAY_VERDICTS = ("likely_clean", "review_low", "review_high_engine", "sandbagging")
+FAIR_PLAY_SEVERITY: dict[str, int] = {
+    "review_high_engine": 3,
+    "sandbagging": 2,
+    "review_low": 1,
+    "likely_clean": 0,
+}
+FAIR_PLAY_CATEGORIES = ("cheat", "abuse", "sandbagging", "stall")
+
+# Whitelisted numeric signals: key -> (min, max, is_integer).
+_FAIR_PLAY_NUMERIC_FIELDS: dict[str, tuple[float, float, bool]] = {
+    "acpl": (0.0, 1000.0, False),
+    "accuracy": (0.0, 100.0, False),
+    "instantMoves": (0.0, 500.0, True),
+    "blurCount": (0.0, 500.0, True),
+    "moveTimeStdMs": (0.0, 86_400_000.0, False),
+    "movesCount": (0.0, 1000.0, True),
+    "earlyResigns": (0.0, 100.0, True),
+}
+
+
+def sanitize_fair_play_stats(stats: Any) -> dict[str, Any]:
+    """Reduce arbitrary input to the bounded numeric whitelist + category label.
+
+    Any non-whitelisted key (FEN, PGN, moves, usernames, free text...) is
+    dropped. Numeric values are clamped; non-finite / non-numeric become None.
+    """
+    src = stats if isinstance(stats, dict) else {}
+    out: dict[str, Any] = {}
+    for key, (lo, hi, is_int) in _FAIR_PLAY_NUMERIC_FIELDS.items():
+        raw = src.get(key)
+        val: float | None = None
+        if raw is not None and not isinstance(raw, bool):
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                val = None
+        if val is None or not math.isfinite(val):
+            out[key] = None
+            continue
+        val = min(hi, max(lo, val))
+        out[key] = int(round(val)) if is_int else round(val, 1)
+    category = str(src.get("category") or "").strip().lower()
+    out["category"] = category if category in FAIR_PLAY_CATEGORIES else "other"
+    return out
+
+
+def _fmt_signal(value: Any) -> str:
+    return "unknown" if value is None else str(value)
+
+
+def _deterministic_fair_play(clean: dict[str, Any]) -> tuple[str, list[str]]:
+    """Explainable threshold rules used whenever Jev is unavailable or abstains."""
+    acc = clean.get("accuracy")
+    acpl = clean.get("acpl")
+    moves = clean.get("movesCount") or 0
+    instant = clean.get("instantMoves") or 0
+    blur = clean.get("blurCount") or 0
+    early_resigns = clean.get("earlyResigns") or 0
+    category = clean.get("category")
+
+    reasons: list[str] = []
+    engine_like = acc is not None and acpl is not None and acc >= 96 and acpl <= 15 and moves >= 15
+    timing_like = instant >= 8 and blur >= 3
+    if engine_like:
+        reasons.append(
+            f"Engine-like precision: {acc}% accuracy with {acpl} average centipawn loss over {moves} moves"
+        )
+    if timing_like:
+        reasons.append(f"Suspicious timing: {instant} instant moves combined with {blur} tab-blur events")
+    if engine_like or timing_like:
+        return "review_high_engine", reasons
+
+    if category == "sandbagging" or early_resigns >= 3:
+        if category == "sandbagging":
+            reasons.append("Reported as sandbagging (deliberate rating manipulation)")
+        if early_resigns >= 3:
+            reasons.append(f"Rapid resign pattern: {early_resigns} early resignations in recent games")
+        return "sandbagging", reasons
+
+    if blur >= 3 or instant >= 5:
+        if blur >= 3:
+            reasons.append(f"{blur} tab-blur events during opponent's turn")
+        if instant >= 5:
+            reasons.append(f"{instant} instant moves (<200 ms)")
+        return "review_low", reasons
+
+    reasons.append("No strong fair-play signals in the available statistics")
+    return "likely_clean", reasons
+
+
+def _fair_play_state(clean: dict[str, Any]) -> str:
+    lines = [
+        "Online chess fair-play report. Advisory triage to prioritise a human moderator queue; "
+        "no automatic action is ever taken.",
+        f"report_category={clean['category']}",
+        f"moves_by_reported_player={_fmt_signal(clean.get('movesCount'))}",
+        f"average_centipawn_loss={_fmt_signal(clean.get('acpl'))}",
+        f"accuracy_percent={_fmt_signal(clean.get('accuracy'))}",
+        f"instant_moves_under_200ms={_fmt_signal(clean.get('instantMoves'))}",
+        f"tab_blur_events_on_opponent_turn={_fmt_signal(clean.get('blurCount'))}",
+        f"move_time_std_dev_ms={_fmt_signal(clean.get('moveTimeStdMs'))}",
+        f"early_resignations_recent_games={_fmt_signal(clean.get('earlyResigns'))}",
+    ]
+    return "\n".join(lines)[:MAX_STATE_CHARS]
+
+
+async def triage_fair_play(
+    stats: dict[str, Any],
+    *,
+    min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+    http_post: HttpPostFn | None = None,
+) -> dict[str, Any]:
+    """Advisory fair-play triage for the human moderator queue.
+
+    Input is reduced to bounded numeric signals (`acpl`, `accuracy`,
+    `instantMoves`, `blurCount`, `moveTimeStdMs`, `movesCount`,
+    `earlyResigns`) plus the report `category`; FEN/PGN/moves/usernames are
+    never forwarded. Uses cloud Jev (`jev-latest`) when `$TYPESAFE_API_KEY`
+    is configured (or `http_post` is injected in tests), accepting the answer
+    only at confidence >= `min_confidence` (0.70). Otherwise falls back to
+    deterministic threshold rules. The result is ADVISORY ONLY: this function
+    never bans, warns, or otherwise sanctions anyone.
+    """
+    clean = sanitize_fair_play_stats(stats)
+    rule_verdict, rule_reasons = _deterministic_fair_play(clean)
+    base: dict[str, Any] = {
+        "ruleVerdict": rule_verdict,
+        "advisoryOnly": True,
+        "autoAction": None,
+        "signals": {k: v for k, v in clean.items()},
+    }
+
+    if http_post is not None or _api_key():
+        questions = {
+            "triage": {
+                "type": "choice",
+                "instructions": (
+                    "Prioritise this player fair-play report for a human moderator using only the "
+                    "numeric signals. This is advisory triage, not a verdict."
+                ),
+                "criteria": {
+                    "likely_clean": "Signals look like normal human play; low priority.",
+                    "review_low": "Some weak or ambiguous signals (a few instant moves or tab blurs); routine review.",
+                    "review_high_engine": (
+                        "Strong signs of engine assistance: near-perfect accuracy with very low centipawn loss "
+                        "over many moves, or many instant moves combined with repeated tab blurs; urgent review."
+                    ),
+                    "sandbagging": "Signs of deliberate losing or rating manipulation, e.g. repeated early resignations.",
+                },
+            }
+        }
+        answers = await evaluate(_fair_play_state(clean), questions, timeout=3.0, http_post=http_post)
+        if answers is not None:
+            parsed = _extract_valid_choice(answers.get("triage"), set(FAIR_PLAY_VERDICTS), min_confidence)
+            if parsed is not None:
+                choice, conf, probs = parsed
+                reasons = [f"Jev triage: {choice.replace('_', ' ')} ({conf * 100:.0f}% confidence)"]
+                reasons.extend(r for r in rule_reasons if r not in reasons)
+                return {
+                    **base,
+                    "verdict": choice,
+                    "confidence": round(conf, 4),
+                    "source": "jev",
+                    "reasons": reasons,
+                    "probabilities": probs,
+                }
+
+    return {
+        **base,
+        "verdict": rule_verdict,
+        "confidence": None,
+        "source": "fallback",
+        "reasons": rule_reasons,
+        "probabilities": {},
+    }
 
 
 def _deterministic_moderate_chat(text: str) -> dict[str, Any]:

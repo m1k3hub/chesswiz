@@ -18,22 +18,35 @@ import type { PlayChallenge } from '@/types';
 
 const api = createApiClient();
 
+export type HeaderPhase4Section =
+  | 'tournaments'
+  | 'studies'
+  | 'teams'
+  | 'simuls'
+  | 'broadcasts'
+  | 'mod';
+
 export interface HeaderProps {
   onOpenAuth?: (tab: AuthModalTab) => void;
   puzzlesActive?: boolean;
   onNavigatePuzzles?: () => void;
   onLeavePuzzles?: () => void;
+  activePhase4Section?: HeaderPhase4Section | null;
+  onNavigatePath?: (path: string) => void;
 }
 
 /**
  * Header — Lichess-inspired top navigation bar for Chesswiz Play, Puzzles,
- * Profiles, Leaderboards, Friends, Incoming Challenges, Account Auth, and Analysis.
+ * Tournaments, Studies, Community (Teams/Simuls/Broadcasts/Players/TV),
+ * Profiles, Friends, Incoming Challenges, Moderation, Account Auth, and Analysis.
  */
 export default function Header({
   onOpenAuth,
   puzzlesActive = false,
   onNavigatePuzzles,
   onLeavePuzzles,
+  activePhase4Section = null,
+  onNavigatePath,
 }: HeaderProps) {
   const { isAuthenticated } = useAuth();
   const account = useAccount();
@@ -49,9 +62,11 @@ export default function Header({
 
   const [challengesOpen, setChallengesOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [communityOpen, setCommunityOpen] = useState(false);
   const [challengeBusyId, setChallengeBusyId] = useState<string | null>(null);
   const challengesRef = useRef<HTMLDivElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
+  const communityRef = useRef<HTMLDivElement>(null);
 
   const [theme, setTheme] = useState(() => {
     if (typeof document === 'undefined') return 'dark';
@@ -93,7 +108,7 @@ export default function Header({
 
   // Close popovers on outside click or Escape.
   useEffect(() => {
-    if (!challengesOpen && !accountMenuOpen) return;
+    if (!challengesOpen && !accountMenuOpen && !communityOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (challengesOpen && challengesRef.current && target && !challengesRef.current.contains(target)) {
@@ -102,11 +117,15 @@ export default function Header({
       if (accountMenuOpen && accountMenuRef.current && target && !accountMenuRef.current.contains(target)) {
         setAccountMenuOpen(false);
       }
+      if (communityOpen && communityRef.current && target && !communityRef.current.contains(target)) {
+        setCommunityOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setChallengesOpen(false);
         setAccountMenuOpen(false);
+        setCommunityOpen(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -115,7 +134,7 @@ export default function Header({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [challengesOpen, accountMenuOpen]);
+  }, [challengesOpen, accountMenuOpen, communityOpen]);
 
   const isPlayingMyGame =
     Boolean(activeMatch) &&
@@ -132,11 +151,13 @@ export default function Header({
   };
 
   const handleOpenPlay = () => {
+    setCommunityOpen(false);
     onLeavePuzzles?.();
     const store = useWorkspaceStore.getState();
     // If temporarily away while in an active game, jump straight back to it.
     if (
       (puzzlesActive ||
+        activePhase4Section !== null ||
         appRoute.kind === 'analysis' ||
         appRoute.kind === 'tv' ||
         appRoute.kind === 'players' ||
@@ -154,6 +175,23 @@ export default function Header({
       store.setWatchedMatchId(null);
     }
     navigateToRoute({ kind: 'play' });
+  };
+
+  const navigatePhase4Path = (path: string) => {
+    setCommunityOpen(false);
+    setAccountMenuOpen(false);
+    if (onNavigatePath) {
+      onNavigatePath(path);
+      return;
+    }
+    if (typeof window !== 'undefined' && window.history) {
+      try {
+        window.history.pushState({ path }, '', path);
+      } catch {
+        // Ignore history restrictions in non-HTTP test environments.
+      }
+    }
+    window.dispatchEvent(new CustomEvent('scidb:navigate-path', { detail: { path } }));
   };
 
   const handleOpenPuzzles = () => {
@@ -217,17 +255,26 @@ export default function Header({
     toast('Signed out', 'neutral');
   };
 
+  const noOverlay = !puzzlesActive && activePhase4Section === null;
   const playNavActive =
-    !puzzlesActive &&
+    noOverlay &&
     activePlayMode === 'play' &&
     (appRoute.kind === 'play' || appRoute.kind === 'game' || appRoute.kind === 'challenge');
   const puzzlesNavActive = puzzlesActive;
-  const tvNavActive = !puzzlesActive && appRoute.kind === 'tv';
-  const playersNavActive = !puzzlesActive && appRoute.kind === 'players';
-  const friendsNavActive = !puzzlesActive && appRoute.kind === 'friends';
-  const analysisNavActive = !puzzlesActive && activePlayMode === 'analysis';
-  const showZenToggle =
+  const tournamentsNavActive = !puzzlesActive && activePhase4Section === 'tournaments';
+  const studiesNavActive = !puzzlesActive && activePhase4Section === 'studies';
+  const communityNavActive =
     !puzzlesActive &&
+    (activePhase4Section === 'teams' ||
+      activePhase4Section === 'simuls' ||
+      activePhase4Section === 'broadcasts');
+  const tvNavActive = noOverlay && appRoute.kind === 'tv';
+  const playersNavActive = noOverlay && appRoute.kind === 'players';
+  const friendsNavActive = noOverlay && appRoute.kind === 'friends';
+  const analysisNavActive = noOverlay && activePlayMode === 'analysis';
+  const isModUser = Boolean(account.user && (account.user.title || '').toUpperCase() === 'MOD');
+  const showZenToggle =
+    noOverlay &&
     activePlayMode === 'play' &&
     (appRoute.kind === 'play' || appRoute.kind === 'game' || appRoute.kind === 'tv') &&
     Boolean(activeMatch);
@@ -240,6 +287,7 @@ export default function Header({
         className="header-left header-brand-btn"
         onClick={handleOpenPlay}
         title="Chesswiz Play Lobby"
+        aria-label="Chesswiz Play Lobby"
       >
         <span className="brand-mark">♞</span>
         <div>
@@ -265,9 +313,30 @@ export default function Header({
           className={`top-nav-item ${puzzlesNavActive ? 'active' : ''}`}
           aria-current={puzzlesNavActive ? 'page' : undefined}
           title="Tactical Puzzles, Daily, Streak & Storm"
-          onClick={handleOpenPuzzles}
+          onClick={() => {
+            setCommunityOpen(false);
+            handleOpenPuzzles();
+          }}
         >
           Puzzles
+        </button>
+        <button
+          type="button"
+          className={`top-nav-item ${tournamentsNavActive ? 'active' : ''}`}
+          aria-current={tournamentsNavActive ? 'page' : undefined}
+          title="Arena & Swiss Tournaments"
+          onClick={() => navigatePhase4Path('/tournaments')}
+        >
+          Tournaments
+        </button>
+        <button
+          type="button"
+          className={`top-nav-item ${studiesNavActive ? 'active' : ''}`}
+          aria-current={studiesNavActive ? 'page' : undefined}
+          title="Collaborative Studies & Annotations"
+          onClick={() => navigatePhase4Path('/studies')}
+        >
+          Studies
         </button>
         <button
           type="button"
@@ -275,6 +344,7 @@ export default function Header({
           aria-current={tvNavActive ? 'page' : undefined}
           title="Featured Live Games & TV"
           onClick={() => {
+            setCommunityOpen(false);
             onLeavePuzzles?.();
             navigateToRoute({ kind: 'tv' });
           }}
@@ -287,6 +357,7 @@ export default function Header({
           aria-current={playersNavActive ? 'page' : undefined}
           title="Leaderboards & Player Search"
           onClick={() => {
+            setCommunityOpen(false);
             onLeavePuzzles?.();
             navigateToRoute({ kind: 'players' });
           }}
@@ -300,6 +371,7 @@ export default function Header({
             aria-current={friendsNavActive ? 'page' : undefined}
             title="Friends & Following"
             onClick={() => {
+              setCommunityOpen(false);
               onLeavePuzzles?.();
               navigateToRoute({ kind: 'friends' });
             }}
@@ -313,6 +385,7 @@ export default function Header({
           aria-current={analysisNavActive ? 'page' : undefined}
           title="Analysis Board, Opening Explorer, Tablebase & Databases"
           onClick={() => {
+            setCommunityOpen(false);
             onLeavePuzzles?.();
             navigateToRoute({ kind: 'analysis' });
           }}
@@ -320,6 +393,67 @@ export default function Header({
           Analysis
         </button>
       </nav>
+      <div className="header-popover-wrap header-community-wrap" ref={communityRef}>
+        <button
+          type="button"
+          className={`top-nav-item header-community-btn ${communityNavActive ? 'active' : ''}`}
+          aria-expanded={communityOpen}
+          aria-haspopup="menu"
+          title="Teams, Simuls & Live Broadcasts"
+          onClick={() => {
+            setCommunityOpen((open) => !open);
+            setChallengesOpen(false);
+            setAccountMenuOpen(false);
+          }}
+        >
+          Community <span aria-hidden="true">▾</span>
+        </button>
+        {communityOpen && (
+          <div className="header-popover community-menu-popover" role="menu" aria-label="Community menu">
+            <button
+              type="button"
+              role="menuitem"
+              className="header-menu-item"
+              onClick={() => navigatePhase4Path('/teams')}
+            >
+              Teams
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="header-menu-item"
+              onClick={() => navigatePhase4Path('/simuls')}
+            >
+              Simuls
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="header-menu-item"
+              onClick={() => navigatePhase4Path('/broadcasts')}
+            >
+              Broadcasts
+            </button>
+            <div className="header-menu-divider" />
+            <button
+              type="button"
+              role="menuitem"
+              className="header-menu-item"
+              onClick={() => navigatePhase4Path('/studies')}
+            >
+              Studies
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="header-menu-item"
+              onClick={() => navigatePhase4Path('/tournaments')}
+            >
+              Tournaments
+            </button>
+          </div>
+        )}
+      </div>
       <div className="header-right">
         <span className="sync-status" title={connected ? 'Play WebSocket connected' : 'Connecting…'}>
           <i className={connected ? 'sync-on' : 'sync-idle'}></i>{' '}
@@ -338,6 +472,7 @@ export default function Header({
               onClick={() => {
                 setChallengesOpen((open) => !open);
                 setAccountMenuOpen(false);
+                setCommunityOpen(false);
               }}
             >
               <span aria-hidden="true">⚔</span>
@@ -445,6 +580,7 @@ export default function Header({
               onClick={() => {
                 setAccountMenuOpen((open) => !open);
                 setChallengesOpen(false);
+                setCommunityOpen(false);
               }}
             >
               <span className="header-user-dot" aria-hidden="true" />
@@ -477,6 +613,16 @@ export default function Header({
                 >
                   Friends
                 </button>
+                {isModUser && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="header-menu-item"
+                    onClick={() => navigatePhase4Path('/mod')}
+                  >
+                    Moderation
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"

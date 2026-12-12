@@ -380,3 +380,199 @@ class IcsPuzzleRun(Base):
     __table_args__ = (
         Index("ix_ics_puzzle_runs_mode_score", "mode", "score"),
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 (migration 0008_phase4_ics): tournaments, studies, teams, simuls,
+# broadcasts, and the fair-play moderation queue. All ids are String(64)
+# (uuid4 hex) and all *_at timestamps are BigInteger epoch-milliseconds.
+# ---------------------------------------------------------------------------
+
+
+class IcsTournament(Base):
+    __tablename__ = "ics_tournaments"
+
+    id = Column(String(64), primary_key=True)
+    name = Column(String(128), nullable=False)
+    system = Column(String(16), nullable=False)  # arena | swiss
+    variant = Column(String(24), nullable=False, default="standard")
+    time_control_json = Column(Text, nullable=False, default="{}")
+    rated = Column(Boolean, nullable=False, default=True)
+    duration_minutes = Column(Integer, nullable=True)
+    nb_rounds = Column(Integer, nullable=True)
+    current_round = Column(Integer, nullable=False, default=0)
+    status = Column(String(16), nullable=False, default="created", index=True)  # created|started|finished
+    berserkable = Column(Boolean, nullable=False, default=True)
+    created_by = Column(String(64), nullable=False, index=True)
+    starts_at = Column(BigInteger, nullable=True)
+    ends_at = Column(BigInteger, nullable=True)
+    created_at = Column(BigInteger, nullable=False)
+
+
+class IcsTournamentPlayer(Base):
+    __tablename__ = "ics_tournament_players"
+
+    tournament_id = Column(
+        String(64), ForeignKey("ics_tournaments.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id = Column(String(64), primary_key=True)
+    username = Column(String(64), nullable=False)
+    rating = Column(Integer, nullable=False, default=1500)
+    score = Column(Float, nullable=False, default=0.0)
+    performance = Column(Integer, nullable=True)
+    streak = Column(Integer, nullable=False, default=0)
+    games_played = Column(Integer, nullable=False, default=0)
+    wins = Column(Integer, nullable=False, default=0)
+    draws = Column(Integer, nullable=False, default=0)
+    losses = Column(Integer, nullable=False, default=0)
+    berserk_count = Column(Integer, nullable=False, default=0)
+    tiebreak_buchholz = Column(Float, nullable=False, default=0.0)
+    tiebreak_sb = Column(Float, nullable=False, default=0.0)
+    withdrawn = Column(Boolean, nullable=False, default=False)
+    joined_at = Column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        Index("ix_ics_tournament_players_user_id", "user_id"),
+    )
+
+
+class IcsTournamentPairing(Base):
+    __tablename__ = "ics_tournament_pairings"
+
+    id = Column(String(64), primary_key=True)
+    tournament_id = Column(
+        String(64), ForeignKey("ics_tournaments.id", ondelete="CASCADE"), nullable=False
+    )
+    round_number = Column(Integer, nullable=False, default=0)
+    match_id = Column(String(64), nullable=True, index=True)
+    white_id = Column(String(64), nullable=False)
+    black_id = Column(String(64), nullable=True)  # NULL => bye
+    white_berserk = Column(Boolean, nullable=False, default=False)
+    black_berserk = Column(Boolean, nullable=False, default=False)
+    result = Column(String(16), nullable=True)  # 1-0 | 0-1 | 1/2-1/2 | bye | NULL (ongoing)
+    created_at = Column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        Index("ix_ics_tournament_pairings_tournament_round", "tournament_id", "round_number"),
+    )
+
+
+class IcsStudy(Base):
+    __tablename__ = "ics_studies"
+
+    id = Column(String(64), primary_key=True)
+    name = Column(String(128), nullable=False)
+    description = Column(Text, nullable=False, default="")
+    owner_id = Column(String(64), nullable=False, index=True)
+    owner_username = Column(String(64), nullable=False)
+    visibility = Column(String(16), nullable=False, default="public")
+    created_at = Column(BigInteger, nullable=False)
+    updated_at = Column(BigInteger, nullable=False)
+
+
+class IcsStudyChapter(Base):
+    __tablename__ = "ics_study_chapters"
+
+    id = Column(String(64), primary_key=True)
+    study_id = Column(
+        String(64), ForeignKey("ics_studies.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    order_index = Column(Integer, nullable=False, default=0)
+    name = Column(String(128), nullable=False)
+    initial_fen = Column(Text, nullable=True)
+    orientation = Column(String(8), nullable=False, default="white")
+    pgn = Column(Text, nullable=False, default="")
+    nodes_json = Column(Text, nullable=False, default="[]")
+    updated_at = Column(BigInteger, nullable=False)
+
+
+class IcsTeam(Base):
+    __tablename__ = "ics_teams"
+
+    id = Column(String(64), primary_key=True)
+    slug = Column(String(64), nullable=False, unique=True, index=True)
+    name = Column(String(128), nullable=False)
+    description = Column(Text, nullable=False, default="")
+    leader_id = Column(String(64), nullable=False)
+    leader_username = Column(String(64), nullable=False)
+    member_count = Column(Integer, nullable=False, default=0)
+    created_at = Column(BigInteger, nullable=False)
+
+
+class IcsTeamMember(Base):
+    __tablename__ = "ics_team_members"
+
+    team_id = Column(String(64), ForeignKey("ics_teams.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(String(64), primary_key=True)
+    username = Column(String(64), nullable=False)
+    role = Column(String(16), nullable=False, default="member")
+    joined_at = Column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        Index("ix_ics_team_members_user_id", "user_id"),
+    )
+
+
+class IcsSimul(Base):
+    __tablename__ = "ics_simuls"
+
+    id = Column(String(64), primary_key=True)
+    name = Column(String(128), nullable=False)
+    host_id = Column(String(64), nullable=False, index=True)
+    host_username = Column(String(64), nullable=False)
+    variant = Column(String(24), nullable=False, default="standard")
+    time_control_json = Column(Text, nullable=False, default="{}")
+    clock_extra_minutes = Column(Integer, nullable=False, default=0)
+    status = Column(String(16), nullable=False, default="open", index=True)
+    created_at = Column(BigInteger, nullable=False)
+
+
+class IcsSimulApplicant(Base):
+    __tablename__ = "ics_simul_applicants"
+
+    simul_id = Column(String(64), ForeignKey("ics_simuls.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(String(64), primary_key=True)
+    username = Column(String(64), nullable=False)
+    rating = Column(Integer, nullable=False, default=1500)
+    status = Column(String(16), nullable=False, default="pending")
+    match_id = Column(String(64), nullable=True)
+    created_at = Column(BigInteger, nullable=False)
+
+
+class IcsBroadcast(Base):
+    __tablename__ = "ics_broadcasts"
+
+    id = Column(String(64), primary_key=True)
+    name = Column(String(128), nullable=False)
+    description = Column(Text, nullable=False, default="")
+    owner_id = Column(String(64), nullable=False, index=True)
+    owner_username = Column(String(64), nullable=False)
+    status = Column(String(16), nullable=False, default="created")
+    pgn = Column(Text, nullable=False, default="")
+    games_json = Column(Text, nullable=False, default="[]")
+    created_at = Column(BigInteger, nullable=False)
+    updated_at = Column(BigInteger, nullable=False)
+
+
+class IcsModReport(Base):
+    __tablename__ = "ics_mod_reports"
+
+    id = Column(String(64), primary_key=True)
+    reporter_id = Column(String(64), nullable=False, index=True)
+    reporter_username = Column(String(64), nullable=False)
+    target_user_id = Column(String(64), nullable=False, index=True)
+    target_username = Column(String(64), nullable=False)
+    match_id = Column(String(64), nullable=True)
+    category = Column(String(24), nullable=False)
+    note = Column(Text, nullable=False, default="")
+    status = Column(String(16), nullable=False, default="open", index=True)  # open | resolved
+    triage_verdict = Column(String(32), nullable=True)
+    triage_confidence = Column(Float, nullable=True)
+    triage_source = Column(String(32), nullable=True)
+    triage_reasons_json = Column(Text, nullable=True)
+    stats_json = Column(Text, nullable=True)
+    decision = Column(String(32), nullable=True)
+    moderator_id = Column(String(64), nullable=True)
+    moderator_note = Column(Text, nullable=True)
+    created_at = Column(BigInteger, nullable=False, index=True)
+    resolved_at = Column(BigInteger, nullable=True)

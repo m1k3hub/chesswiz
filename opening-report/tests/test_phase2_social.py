@@ -717,7 +717,7 @@ class TestUserGames:
         assert client.get("/api/users/Alice/games?perf=ultrabullet").status_code == 400
         assert client.get("/api/users/Alice/games?rated=maybe").status_code == 400
         assert client.get("/api/users/Alice/games?outcome=aborted").status_code == 400
-        assert client.get("/api/users/Alice/games?variant=crazyhouse").status_code == 400
+        assert client.get("/api/users/Alice/games?variant=racingkings").status_code == 400
         assert client.get("/api/users/unknown/games").status_code == 404
 
 
@@ -1196,7 +1196,7 @@ class TestLeaderboards:
 
         # Invalid perf returns 400
         assert client.get("/api/leaderboard/ultrabullet").status_code == 400
-        assert client.get("/api/leaderboard/crazyhouse").status_code == 400
+        assert client.get("/api/leaderboard/racingkings").status_code == 400
 
 
 # ---------------------------------------------------------------------------

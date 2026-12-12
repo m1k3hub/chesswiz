@@ -681,6 +681,216 @@
   opacity: 1;
 }
 
+/* ===== Phase 4 variants: King of the Hill, Crazyhouse pockets, Three-Check ===== */
+
+/* King of the Hill: subtle gold inner border on d4/e4/d5/e5 */
+.scidb-square.koth-center {
+  box-shadow: inset 0 0 0 3px rgba(212, 175, 55, 0.72);
+}
+
+.scidb-square.koth-center.selected {
+  box-shadow:
+    inset 0 0 0 3px rgba(212, 175, 55, 0.72),
+    inset 0 0 0 999px var(--cb-selected);
+}
+
+.scidb-square.koth-center.drag-over {
+  box-shadow:
+    inset 0 0 0 3px rgba(212, 175, 55, 0.72),
+    inset 0 0 0 6px rgba(255, 255, 255, 0.78);
+}
+
+/* Crazyhouse drop target: slightly larger, warmer dot */
+.scidb-square.drop-target::after {
+  width: 32%;
+  height: 32%;
+  background: rgba(46, 160, 67, 0.55);
+}
+
+.scidb-pocket {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: min(100%, 540px);
+  min-height: 44px;
+  padding: 3px 6px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid #2b3036;
+  border-radius: 6px;
+}
+
+.scidb-pocket.interactive {
+  border-color: rgba(46, 160, 67, 0.45);
+}
+
+.scidb-pocket-piece {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  padding: 2px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.scidb-pocket-piece:disabled {
+  cursor: default;
+}
+
+.scidb-pocket-piece.empty .scidb-pocket-img {
+  opacity: 0.18;
+  filter: grayscale(1);
+}
+
+.scidb-pocket.interactive .scidb-pocket-piece:not(:disabled):hover {
+  background: rgba(46, 160, 67, 0.16);
+  border-color: rgba(46, 160, 67, 0.5);
+}
+
+.scidb-pocket-piece.selected {
+  background: var(--cb-selected);
+  border-color: rgba(46, 160, 67, 0.85);
+}
+
+.scidb-pocket-img {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.scidb-pocket-count {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  color: #fff;
+  background: #d9480f;
+  border-radius: 8px;
+  pointer-events: none;
+}
+
+.scidb-variant-hud {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: min(100%, 540px);
+  font-size: 12px;
+}
+
+.scidb-check-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  color: #cfd6dd;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid #2b3036;
+  border-radius: 999px;
+}
+
+.scidb-check-badge.hot {
+  color: #ffd8a8;
+  border-color: rgba(217, 72, 15, 0.6);
+}
+
+.scidb-check-pluses {
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: #ff6b6b;
+}
+
+.scidb-check-count {
+  opacity: 0.8;
+}
+
+/* ===== Berserk & Fair-Play Report accents in PlayBoardPanel / MatchControls ===== */
+
+.berserk-btn {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.berserk-btn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: #fbbf24;
+}
+
+.berserk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffd8a8;
+  background: rgba(217, 72, 15, 0.25);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  border-radius: 999px;
+}
+
+.report-match-btn {
+  margin-left: auto;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+
+.match-report-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-card, #1d2024);
+  border: 1px solid var(--border, #2c3035);
+  border-radius: var(--radius, 6px);
+  font-size: 12px;
+}
+
+.match-report-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.match-report-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-dim, #8e949b);
+}
+
+.match-report-field select,
+.match-report-field textarea {
+  background: var(--bg-panel, #17191c);
+  color: var(--text, #ece9e1);
+  border: 1px solid var(--border, #2c3035);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font: inherit;
+}
+
+.match-report-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.match-report-ok {
+  color: var(--accent-green, #4ade80);
+  font-size: 12px;
+}
+
 /* ===== Promotion picker (play mode) ===== */
 
 .promotion-picker-overlay {

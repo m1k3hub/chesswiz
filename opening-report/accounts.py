@@ -94,6 +94,7 @@ _AUTH_ME_PATCH_RATE_KEY = "/api/auth/me"
 
 ACCOUNT_PERFS: tuple[str, ...] = (*rating.PERFS, "puzzle")
 VALID_ACCOUNT_PERFS: frozenset[str] = frozenset(ACCOUNT_PERFS)
+_ACCOUNT_PERF_CANONICAL: dict[str, str] = {p.lower(): p for p in ACCOUNT_PERFS}
 
 
 def _now_ms() -> int:
@@ -841,11 +842,12 @@ class AccountService:
     # ---- Per-speed & puzzle Glicko-2 ratings, history, leaderboards, game archive ----
 
     def get_perf_rating_value(self, user_id: str, perf: str) -> int:
-        if not user_id or perf not in VALID_ACCOUNT_PERFS:
+        canon = _ACCOUNT_PERF_CANONICAL.get(str(perf or "").strip().lower())
+        if not user_id or canon is None:
             return 1500
         assert self._session_factory is not None
         with self._session_factory() as session:
-            row = session.get(PlayPerfRating, (user_id, perf))
+            row = session.get(PlayPerfRating, (user_id, canon))
             return int(round(float(row.rating))) if row is not None else 1500
 
     def get_perf_ratings(self, user_id: str) -> dict[str, dict[str, Any]]:
@@ -1114,8 +1116,10 @@ class AccountService:
         return history
 
     def get_leaderboard(self, perf: str, limit: int = 50) -> list[dict[str, Any]]:
-        if perf not in VALID_ACCOUNT_PERFS:
+        canon = _ACCOUNT_PERF_CANONICAL.get(str(perf or "").strip().lower())
+        if canon is None:
             raise ValueError(f"invalid perf: {perf}")
+        perf = canon
         cap = max(1, min(int(limit), 100))
         assert self._session_factory is not None
         with self._session_factory() as session:

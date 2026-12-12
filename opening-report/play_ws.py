@@ -165,13 +165,19 @@ def _schedule_send(loop: asyncio.AbstractEventLoop, ws: WebSocket, event: dict[s
 
 
 def start_clock_loop() -> None:
-    """Start the background clock-timeout monitor (idempotent)."""
+    """Start the background clock-timeout & Arena-expiry monitor (idempotent)."""
     global _clock_task
     if _clock_task is None or _clock_task.done():
         async def loop():
+            tick = 0
             while True:
                 try:
                     await asyncio.to_thread(play_service.check_timeouts)
+                    tick += 1
+                    if tick % 5 == 0:
+                        import tournaments  # noqa: WPS433
+
+                        await asyncio.to_thread(tournaments.tournament_service.check_expiries)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -202,6 +208,7 @@ _PUBLIC_MATCH_EVENT_TYPES = frozenset({
     "match.move",
     "match.finish",
     "match.clock",
+    "match.berserk",
     "match.takeback",
     "match.chat",
     "match.spectators",
@@ -254,7 +261,7 @@ def _dispatch_play_event(
     elif etype == "challenge.declined":
         if event.get("challengerId") == uid:
             _schedule_send(loop, websocket, {"type": "challenge.declined", "challengeId": event.get("challengeId")})
-    elif etype == "match.paired":
+    elif etype in ("match.paired", "tournament.paired"):
         m = event.get("match")
         if isinstance(m, dict) and uid in (m["white"]["id"], m["black"]["id"]):
             _bind_match_socket(active, m["id"], websocket)
@@ -355,7 +362,7 @@ async def ws_play(
             elif etype == "challenge.declined":
                 if event.get("challengerId") != uid:
                     return
-            elif etype == "match.paired":
+            elif etype in ("match.paired", "tournament.paired"):
                 m = event.get("match")
                 if not isinstance(m, dict) or uid not in (m["white"]["id"], m["black"]["id"]):
                     return
@@ -375,12 +382,15 @@ async def ws_play(
             match = await asyncio.to_thread(play_service.get_match, active["id"])
             moves = await asyncio.to_thread(play_service.get_match_moves, active["id"])
             if match:
-                await _send(websocket, {
+                resync_evt: dict[str, Any] = {
                     "type": "match.resync",
                     "match": match,
                     "moves": moves,
                     "spectators": get_spectator_count(active["id"]),
-                })
+                }
+                if match.get("variantState") is not None:
+                    resync_evt["variantState"] = match["variantState"]
+                await _send(websocket, resync_evt)
 
         msg_times: deque[float] = deque()
         while True:
@@ -491,12 +501,15 @@ async def ws_play(
                 else:
                     added_count = _add_spectator(match_id, websocket)
                 spec_count = get_spectator_count(match_id)
-                await _send(websocket, {
+                resync_watch_evt: dict[str, Any] = {
                     "type": "match.resync",
                     "match": match,
                     "moves": moves,
                     "spectators": spec_count,
-                })
+                }
+                if match.get("variantState") is not None:
+                    resync_watch_evt["variantState"] = match["variantState"]
+                await _send(websocket, resync_watch_evt)
                 if added_count is not None:
                     play_service.emit_external_event({
                         "type": "match.spectators",

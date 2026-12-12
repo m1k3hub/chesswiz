@@ -653,7 +653,12 @@ export type PlayPerf =
   | 'rapid'
   | 'classical'
   | 'correspondence'
-  | 'chess960';
+  | 'chess960'
+  | 'threeCheck'
+  | 'kingOfTheHill'
+  | 'crazyhouse'
+  | 'antichess'
+  | 'losers';
 
 export interface PlayRatingChange {
   perf: PlayPerf | string;
@@ -675,7 +680,26 @@ export interface BillingStatus {
   cancelAtPeriodEnd: boolean;
 }
 
-export type PlayVariant = 'standard' | 'chess960';
+/** Every chess variant accepted across seeks, challenges, tournaments, simuls & matches. */
+export type ChessVariant =
+  | 'standard'
+  | 'chess960'
+  | 'threeCheck'
+  | 'kingOfTheHill'
+  | 'crazyhouse'
+  | 'antichess'
+  | 'losers';
+
+export type PlayVariant = ChessVariant;
+
+/** Crazyhouse pocket piece letters (uppercase, side-independent). */
+export type PocketPiece = 'P' | 'N' | 'B' | 'R' | 'Q';
+
+/** Server-authoritative variant extras (Three-Check counters, Crazyhouse pockets). */
+export interface VariantState {
+  checks?: { w: number; b: number };
+  pockets?: { w: Record<string, number>; b: Record<string, number> };
+}
 
 export type PlayTimeControlKind =
   | 'unlimited'
@@ -723,7 +747,9 @@ export type PlayResult =
   | { kind: 'timeout'; winner: 'w' | 'b' }
   | { kind: 'draw'; reason: 'agreement' | 'stalemate' | 'insufficient' | 'threefold' | 'fifty' | 'timeout-both' }
   | { kind: 'aborted' }      // no rated effect, too few plies
-  | { kind: 'adjourned' };
+  | { kind: 'adjourned' }
+  /** Variant-specific win (King of the Hill, Three-Check, Antichess, Losers...). */
+  | { kind: 'variant'; winner: 'w' | 'b'; reason?: string };
 
 export interface PlayMatch {
   id: string;
@@ -748,6 +774,14 @@ export interface PlayMatch {
   /** Mock-only: the tab that arbitrates clocks/timeout. Not part of the wire
    *  contract; the real server handles this server-side. */
   arbiterId?: string;
+  /** Three-Check counters / Crazyhouse pockets for native variants. */
+  variantState?: VariantState | null;
+  /** Arena / Swiss tournament this match belongs to (if any). */
+  tournamentId?: string | null;
+  /** Arena tournament match where players may berserk before their first move. */
+  berserkable?: boolean;
+  whiteBerserk?: boolean;
+  blackBerserk?: boolean;
 }
 
 export interface PlayMove {
@@ -923,7 +957,7 @@ export type PlayEvent =
   | { type: 'seek.cancelled'; seekId: string }
   | { type: 'match.paired'; match: PlayMatch }
   | { type: 'match.resync'; match: PlayMatch; moves: PlayMove[]; spectators?: number }
-  | { type: 'match.move'; matchId: string; move: PlayMove; clocks: PlayMatch['clocks']; clockUpdatedAt: number }
+  | { type: 'match.move'; matchId: string; move: PlayMove; clocks: PlayMatch['clocks']; clockUpdatedAt: number; variantState?: VariantState | null }
   | { type: 'match.finish'; matchId: string; result: PlayResult; clocks: PlayMatch['clocks']; ratingChanges?: PlayRatingChanges | null }
   | { type: 'match.clock'; matchId: string; clocks: PlayMatch['clocks']; clockUpdatedAt?: number; addedBy?: 'w' | 'b'; addedMs?: number }
   | { type: 'match.takeback'; matchId: string; match: PlayMatch; moves: PlayMove[] }
@@ -935,4 +969,117 @@ export type PlayEvent =
   | { type: 'match.review.done'; matchId: string; review: GameReviewResult }
   | { type: 'challenge.received'; challenge: PlayChallenge }
   | { type: 'challenge.declined'; challengeId: string }
-  | { type: 'match.error'; code: string; message: string };
+  | { type: 'match.error'; code: string; message: string }
+  | { type: 'tournament.paired'; tournamentId: string; match: PlayMatch }
+  | { type: 'match.berserk'; matchId: string; side: 'w' | 'b'; clocks?: PlayMatch['clocks']; clockUpdatedAt?: number };
+
+/* ---------- Phase 4: Arena & Swiss tournaments ---------- */
+
+export type TournamentSystem = 'arena' | 'swiss';
+export type TournamentStatus = 'created' | 'started' | 'finished';
+
+export interface TournamentSummary {
+  id: string;
+  name: string;
+  system: TournamentSystem;
+  variant: ChessVariant;
+  timeControl: PlayTimeControl;
+  rated: boolean;
+  durationMinutes?: number | null;
+  nbRounds?: number | null;
+  currentRound?: number | null;
+  status: TournamentStatus;
+  berserkable?: boolean;
+  createdBy?: string | null;
+  createdByUsername?: string | null;
+  startsAt?: number | null;
+  endsAt?: number | null;
+  createdAt?: number | null;
+  nbPlayers?: number;
+}
+
+export interface TournamentStanding {
+  userId: string;
+  username: string;
+  rating: number;
+  score: number;
+  performance?: number | null;
+  streak?: number;
+  gamesPlayed?: number;
+  wins?: number;
+  draws?: number;
+  losses?: number;
+  berserkCount?: number;
+  tiebreakBuchholz?: number | null;
+  tiebreakSb?: number | null;
+  withdrawn?: boolean;
+  rank?: number;
+}
+
+export interface TournamentPairing {
+  id: string;
+  roundNumber: number;
+  matchId: string | null;
+  whiteId: string;
+  blackId: string | null;
+  whiteUsername?: string | null;
+  blackUsername?: string | null;
+  whiteBerserk?: boolean;
+  blackBerserk?: boolean;
+  /** `null` while playing; otherwise '1-0' | '0-1' | '1/2-1/2' | 'bye' (server-defined). */
+  result?: string | null;
+  createdAt?: number | null;
+}
+
+export interface TournamentDetailResponse {
+  tournament: TournamentSummary;
+  standings: TournamentStanding[];
+  pairings: TournamentPairing[];
+  myJoined: boolean;
+}
+
+export interface TournamentCreatePayload {
+  name: string;
+  system: TournamentSystem;
+  variant?: ChessVariant;
+  timeControl: PlayTimeControl;
+  rated?: boolean;
+  durationMinutes?: number;
+  nbRounds?: number;
+  berserkable?: boolean;
+}
+
+/* ---------- Phase 4: fair-play reports ---------- */
+
+export type PlayReportCategory = 'cheat' | 'abuse' | 'sandbagging' | 'stall';
+
+export interface PlayReportPayload {
+  targetUsername: string;
+  matchId?: string;
+  category: PlayReportCategory;
+  note?: string;
+}
+
+export interface PlayReportResponse {
+  report: { id: string; status?: string; category?: PlayReportCategory; [key: string]: unknown };
+}
+
+/* ---------- Phase 4: variant display helpers (runtime constants) ---------- */
+
+export const CHESS_VARIANT_OPTIONS: ReadonlyArray<{ value: ChessVariant; label: string }> = [
+  { value: 'standard', label: 'Standard' },
+  { value: 'chess960', label: 'Chess960' },
+  { value: 'threeCheck', label: 'Three-Check' },
+  { value: 'kingOfTheHill', label: 'King of the Hill' },
+  { value: 'crazyhouse', label: 'Crazyhouse' },
+  { value: 'antichess', label: 'Antichess' },
+  { value: 'losers', label: 'Losers' },
+];
+
+/** Native tkchesswiz variants validated server-side (client must not pre-reject moves). */
+export const NATIVE_SERVER_VARIANTS: ReadonlySet<string> = new Set(['threeCheck', 'crazyhouse', 'antichess', 'losers']);
+
+export function formatChessVariant(variant: string | null | undefined): string {
+  const hit = CHESS_VARIANT_OPTIONS.find((o) => o.value === variant);
+  return hit ? hit.label : variant ? String(variant) : 'Standard';
+}

@@ -21,7 +21,20 @@ import time
 from typing import Any, Callable
 import weakref
 
-from play_rules import FILES, MoveResult, make_move, parse_fen, parse_square
+from play_rules import (
+    FILES,
+    START_FEN,
+    VALID_VARIANTS_SET,
+    MoveResult,
+    extract_variant_state,
+    initial_variant_state,
+    make_koth_move,
+    make_move,
+    make_variant_move,
+    parse_fen,
+    parse_square,
+    start_fen_for_variant,
+)
 from tcl_bridge import TclBridge
 
 
@@ -356,23 +369,182 @@ def _native_uci(fen: str, uci: str) -> str:
     return "O-O" if kingside else "O-O-O"
 
 
+_NATIVE_EXTRA_VARIANTS = frozenset({"threeCheck", "crazyhouse", "antichess", "losers"})
+
+
+def _tcl_bridge_configured() -> bool:
+    interp = os.environ.get("TCL_INTERP", "").strip()
+    script = os.environ.get("TCL_BRIDGE_PATH", "").strip()
+    return bool(interp and script and os.path.isfile(interp) and os.path.isfile(script))
+
+
+def _move_result_to_variant_dict(res: MoveResult) -> dict[str, Any]:
+    if not res.legal:
+        return {
+            "ok": False,
+            "fen": None,
+            "san": None,
+            "status": "illegal",
+            "winner": None,
+            "termination": None,
+            "variantState": None,
+        }
+    status = res.variant_status
+    if not status:
+        if res.checkmate:
+            status = "checkmate"
+        elif res.stalemate:
+            status = "stalemate"
+        elif res.draw:
+            status = "draw"
+        else:
+            status = "playing"
+    return {
+        "ok": True,
+        "fen": res.fen,
+        "san": res.san,
+        "status": status,
+        "winner": res.winner,
+        "termination": res.termination or (res.draw if res.draw else None),
+        "variantState": res.variant_state,
+    }
+
+
+async def variant_start(variant: str = "standard", idn: int | None = None) -> dict[str, Any]:
+    """Return initial position and variantState for any supported Chesswiz variant."""
+    if variant not in VALID_VARIANTS_SET:
+        raise ValueError(f"unsupported variant: {variant}")
+    if variant == "standard":
+        return {"ok": True, "variant": "standard", "fen": START_FEN, "variantState": None}
+    if variant == "kingOfTheHill":
+        return {"ok": True, "variant": "kingOfTheHill", "fen": START_FEN, "variantState": None}
+    if variant == "chess960":
+        fen = await chess960_start(idn)
+        return {"ok": True, "variant": "chess960", "fen": fen, "variantState": None}
+
+    # Native tkchesswiz variants (threeCheck, crazyhouse, antichess, losers)
+    if _tcl_bridge_configured():
+        try:
+            payload: dict[str, Any] = {"variant": variant}
+            if idn is not None:
+                payload["idn"] = idn
+            async with get_bridge_pool().acquire() as bridge:
+                result = await bridge._call("POST", "/api/position/variant-start", payload)
+            if isinstance(result, dict) and result.get("fen"):
+                return {
+                    "ok": True,
+                    "variant": variant,
+                    "fen": result["fen"],
+                    "variantState": result.get("variantState") or initial_variant_state(variant),
+                }
+        except Exception:
+            pass
+
+    # Pure-Python fallback when tkchesswiz bridge is unavailable (e.g. non-TCL unit tests).
+    fen = start_fen_for_variant(variant)
+    return {
+        "ok": True,
+        "variant": variant,
+        "fen": fen,
+        "variantState": initial_variant_state(variant),
+    }
+
+
+async def variant_validate_move(
+    variant: str,
+    fen: str,
+    uci: str,
+    moves_so_far: list[str] | None = None,
+) -> dict[str, Any]:
+    """Validate and apply a move for any variant, returning the Phase 4 `#147` §1 payload."""
+    if variant not in VALID_VARIANTS_SET:
+        raise ValueError(f"unsupported variant: {variant}")
+    if variant == "standard":
+        return _move_result_to_variant_dict(make_variant_move("standard", fen, uci))
+    if variant == "kingOfTheHill":
+        return _move_result_to_variant_dict(make_koth_move(fen, uci))
+    if variant == "chess960":
+        res = await validate_move(fen, uci, "chess960")
+        return _move_result_to_variant_dict(res)
+
+    if _tcl_bridge_configured():
+        try:
+            payload: dict[str, Any] = {
+                "variant": variant,
+                "fen": fen,
+                "uci": uci,
+                "history": list(moves_so_far or []),
+            }
+            async with get_bridge_pool().acquire() as bridge:
+                result = await bridge._call("POST", "/api/position/variant-move", payload)
+            if isinstance(result, dict) and ("ok" in result or "legal" in result):
+                ok = bool(result.get("ok", result.get("legal")))
+                if not ok:
+                    return {
+                        "ok": False,
+                        "fen": None,
+                        "san": None,
+                        "status": "illegal",
+                        "winner": None,
+                        "termination": None,
+                        "variantState": None,
+                    }
+                next_fen = result.get("fen") or None
+                vstate = result.get("variantState")
+                if vstate is None and next_fen:
+                    vstate = extract_variant_state(variant, next_fen)
+                return {
+                    "ok": True,
+                    "fen": next_fen,
+                    "san": result.get("san") or None,
+                    "status": result.get("status") or "playing",
+                    "winner": result.get("winner") or None,
+                    "termination": result.get("termination") or None,
+                    "variantState": vstate,
+                }
+        except Exception:
+            pass
+
+    return _move_result_to_variant_dict(make_variant_move(variant, fen, uci))
+
+
 async def validate_move(fen: str, uci: str, variant: str) -> MoveResult:
     if variant == "standard":
         return make_move(fen, uci)
-    if variant != "chess960":
-        raise ValueError(f"unsupported variant: {variant}")
-    try:
-        async with get_bridge_pool().acquire() as bridge:
-            result = await bridge.position_legal({"fen": fen, "uci": _native_uci(fen, uci), "variant": variant})
-    except Exception as exc:
-        raise NativeRulesUnavailable(f"native Chess960 validation failed: {exc}") from exc
-    if result is None:
-        raise NativeRulesUnavailable("native Chess960 validation is unavailable")
-    return MoveResult(
-        legal=bool(result.get("legal")),
-        san=result.get("san") or None,
-        fen=result.get("fen") or None,
-        checkmate=bool(result.get("checkmate")),
-        stalemate=bool(result.get("stalemate")),
-        draw=(result.get("termination") or "rule") if result.get("draw") else None,
-    )
+    if variant == "kingOfTheHill":
+        return make_koth_move(fen, uci)
+    if variant == "chess960":
+        try:
+            async with get_bridge_pool().acquire() as bridge:
+                result = await bridge.position_legal({"fen": fen, "uci": _native_uci(fen, uci), "variant": variant})
+        except Exception as exc:
+            raise NativeRulesUnavailable(f"native Chess960 validation failed: {exc}") from exc
+        if result is None:
+            raise NativeRulesUnavailable("native Chess960 validation is unavailable")
+        return MoveResult(
+            legal=bool(result.get("legal")),
+            san=result.get("san") or None,
+            fen=result.get("fen") or None,
+            checkmate=bool(result.get("checkmate")),
+            stalemate=bool(result.get("stalemate")),
+            draw=(result.get("termination") or "rule") if result.get("draw") else None,
+        )
+    if variant in _NATIVE_EXTRA_VARIANTS:
+        res = await variant_validate_move(variant, fen, uci)
+        if not res.get("ok"):
+            return MoveResult(legal=False)
+        status = str(res.get("status") or "playing")
+        term = res.get("termination")
+        return MoveResult(
+            legal=True,
+            san=res.get("san") or None,
+            fen=res.get("fen") or None,
+            checkmate=(status == "checkmate"),
+            stalemate=(status == "stalemate"),
+            draw=(term or "draw") if status in ("stalemate", "draw") else None,
+            winner=res.get("winner") or None,
+            termination=term,
+            variant_status=status,
+            variant_state=res.get("variantState"),
+        )
+    raise ValueError(f"unsupported variant: {variant}")

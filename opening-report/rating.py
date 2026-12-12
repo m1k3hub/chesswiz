@@ -29,15 +29,33 @@ PERFS: tuple[str, ...] = (
     "classical",
     "correspondence",
     "chess960",
+    "threeCheck",
+    "kingOfTheHill",
+    "crazyhouse",
+    "antichess",
+    "losers",
 )
 VALID_PERFS: frozenset[str] = frozenset(PERFS)
+
+_VARIANT_PERF_MAP: dict[str, str] = {
+    "chess960": "chess960",
+    "threecheck": "threeCheck",
+    "three_check": "threeCheck",
+    "kingofthehill": "kingOfTheHill",
+    "king_of_the_hill": "kingOfTheHill",
+    "crazyhouse": "crazyhouse",
+    "antichess": "antichess",
+    "losers": "losers",
+}
 
 
 def perf_for_match(variant: str | None, time_control: dict[str, Any] | None) -> str:
     """Deterministic Lichess-style perf category for a match.
 
     Rules:
-      - ``variant == "chess960"`` -> ``"chess960"``
+      - Non-standard variants map directly to their variant perf
+        (``"chess960"``, ``"threeCheck"``, ``"kingOfTheHill"``, ``"crazyhouse"``,
+        ``"antichess"``, ``"losers"``).
       - ``timeControl.kind == "correspondence"`` (or ``daysPerMove`` set) -> ``"correspondence"``
       - Estimated seconds ``baseSeconds + 40 * incrementSeconds``:
         ``< 180`` -> ``"bullet"``,
@@ -46,8 +64,8 @@ def perf_for_match(variant: str | None, time_control: dict[str, Any] | None) -> 
         ``>= 1500`` -> ``"classical"``.
     """
     norm_variant = str(variant or "standard").strip().lower()
-    if norm_variant == "chess960":
-        return "chess960"
+    if norm_variant in _VARIANT_PERF_MAP:
+        return _VARIANT_PERF_MAP[norm_variant]
 
     tc = time_control if isinstance(time_control, dict) else {}
     kind = str(tc.get("kind") or "").strip().lower()

@@ -463,7 +463,7 @@ def test_migrations_percent_encoded_url_and_multi_db(tmp_path, monkeypatch, caps
     eng_b = sa.create_engine(db_b)
     try:
         with eng_b.begin() as conn:
-            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0007_phase3_puzzles"
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0008_phase4_ics"
     finally:
         eng_b.dispose()
 

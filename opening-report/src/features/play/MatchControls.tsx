@@ -52,6 +52,15 @@ export default function MatchControls({
   const isTimed = match.timeControl.baseSeconds > 0;
   const canTakeback = !finished && !isSpectator && !match.rated && match.ply >= 1;
   const canAbort = !finished && !isSpectator && match.ply < 2;
+  const beforeMyFirstMove = color === 'w' ? match.ply === 0 : match.ply <= 1;
+  const myBerserk = color === 'w' ? Boolean(match.whiteBerserk) : Boolean(match.blackBerserk);
+  const canBerserk =
+    !finished &&
+    !isSpectator &&
+    Boolean(match.berserkable) &&
+    isTimed &&
+    beforeMyFirstMove &&
+    !myBerserk;
 
   // Opponent's pending offer (the side != mine).
   const oppTakeback = !finished && match.takebackOfferSide && match.takebackOfferSide !== color ? 'takeback' : null;
@@ -128,6 +137,18 @@ export default function MatchControls({
         });
       }
     }, '+15s given to opponent');
+  };
+
+  const handleBerserk = () => {
+    void run(async () => {
+      const res = await api.berserkMatch(match.id);
+      const patchSide = res?.side ?? color;
+      useWorkspaceStore.getState().patchMatch({
+        ...(res?.match ?? {}),
+        ...(patchSide === 'w' ? { whiteBerserk: true } : { blackBerserk: true }),
+        ...(res?.clocks ? { clocks: res.clocks, clockUpdatedAt: Date.now() } : {}),
+      });
+    }, '🔥 Berserk activated — half clock, +1 bonus point on win!');
   };
 
   const handleAbort = () => {
@@ -301,6 +322,17 @@ export default function MatchControls({
       ) : (
         <>
           <div className="match-controls-row">
+            {canBerserk && (
+              <button
+                type="button"
+                className="ghost-btn berserk-btn"
+                onClick={handleBerserk}
+                disabled={busy}
+                title="Halve your clock and drop increment for +1 bonus point on win"
+              >
+                ⚡ Berserk
+              </button>
+            )}
             {!match.rated && (
               <button
                 type="button"

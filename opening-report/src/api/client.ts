@@ -64,6 +64,8 @@ import type {
   AccountMeResponse,
   AccountAuthResponse,
   AccountProfilePatch,
+  PlayReportPayload,
+  PlayReportResponse,
 } from '@/types';
 import { authHeaders } from './auth';
 import { Chess } from 'chess.js';
@@ -143,6 +145,10 @@ export interface ScidbApiClient {
   respondOffer(matchId: string, accept: boolean, kind?: 'draw' | 'rematch' | 'takeback'): Promise<void>;
   abortMatch(matchId: string): Promise<PlayResult>;
   addTime(matchId: string): Promise<{ clocks: PlayMatch['clocks']; addedMs?: number }>;
+  /** Phase 4 Arena Berserk: halves own base clock and drops increment before the first move. */
+  berserkMatch(matchId: string): Promise<{ match?: PlayMatch; clocks?: PlayMatch['clocks']; side?: 'w' | 'b' } | null>;
+  /** Phase 4 fair-play report (`POST /api/reports`). */
+  submitReport(payload: PlayReportPayload): Promise<PlayReportResponse>;
   chatMatch(matchId: string, text: string): Promise<{ side?: 'w' | 'b'; from?: string; name?: string; text: string; ts?: number }>;
   archiveMatch(matchId: string, databaseId: string): Promise<{ jobId: string }>;
   joinPool(payload: PlayPoolJoinPayload): Promise<PlayPoolJoinResponse>;
@@ -663,6 +669,15 @@ export class HttpScidbApiClient implements ScidbApiClient {
       `/play/match/${encodeURIComponent(matchId)}/add-time`,
       { method: 'POST' },
     );
+  }
+  berserkMatch(matchId: string): Promise<{ match?: PlayMatch; clocks?: PlayMatch['clocks']; side?: 'w' | 'b' } | null> {
+    return httpRequest(this.baseUrl, `/play/match/${encodeURIComponent(matchId)}/berserk`, { method: 'POST' });
+  }
+  submitReport(payload: PlayReportPayload): Promise<PlayReportResponse> {
+    return httpRequest<PlayReportResponse>(this.baseUrl, '/reports', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   }
   chatMatch(matchId: string, text: string): Promise<{ side?: 'w' | 'b'; from?: string; name?: string; text: string; ts?: number }> {
     return httpRequest(this.baseUrl, `/play/match/${encodeURIComponent(matchId)}/chat`, {
@@ -1682,6 +1697,12 @@ export class MockScidbApiClient implements ScidbApiClient {
   async addTime(matchId: string): Promise<{ clocks: PlayMatch['clocks']; addedMs?: number }> {
     return mockPlay.addTime(matchId);
   }
+  async berserkMatch(): Promise<{ match?: PlayMatch; clocks?: PlayMatch['clocks']; side?: 'w' | 'b' } | null> {
+    throw new Error('Berserk requires a configured server');
+  }
+  async submitReport(): Promise<PlayReportResponse> {
+    throw new Error('Reports require a configured server');
+  }
   async chatMatch(matchId: string, text: string): Promise<{ side?: 'w' | 'b'; from?: string; name?: string; text: string; ts?: number }> {
     return mockPlay.chat(matchId, text);
   }
@@ -1793,6 +1814,8 @@ const NO_MOCK_FALLBACK_METHODS = new Set([
   'logoutAccount',
   'updateAccountProfile',
   'changeAccountPassword',
+  'berserkMatch',
+  'submitReport',
 ]);
 
 export function getApiBaseUrl(): string {

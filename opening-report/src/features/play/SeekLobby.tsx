@@ -4,7 +4,14 @@ import { useAuth } from '@/features/auth/AuthProvider';
 import { useAccount } from '@/features/auth/AccountProvider';
 import { createApiClient } from '@/api/client';
 import { useWorkspaceStore } from '@/state/workspace';
-import type { PlaySeek, PlayMatch, PlayTimeControl } from '@/types';
+import {
+  CHESS_VARIANT_OPTIONS,
+  formatChessVariant,
+  type PlaySeek,
+  type PlayMatch,
+  type PlayTimeControl,
+  type PlayVariant,
+} from '@/types';
 import { isLocalPlayer } from './playIdentity';
 import { formatTimeControlLabel, getProfileUsername, navigateToRoute } from './playRouting';
 
@@ -35,7 +42,7 @@ export default function SeekLobby() {
   const [tcIndex, setTcIndex] = useState(0);
   const [corrDays, setCorrDays] = useState<number>(3);
   const [rated, setRated] = useState(false);
-  const [variant, setVariant] = useState<'standard' | 'chess960'>('standard');
+  const [variant, setVariant] = useState<PlayVariant>('standard');
   const [sortBy, setSortBy] = useState<SeekSortField>('time');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [busy, setBusy] = useState(false);
@@ -180,9 +187,12 @@ export default function SeekLobby() {
       <div className="lobby-section">
         <h4>New seek</h4>
         <div className="lobby-row">
-          <select aria-label="Variant" value={variant} onChange={(e) => setVariant(e.target.value as 'standard' | 'chess960')}>
-            <option value="standard">Standard chess</option>
-            <option value="chess960">Chess960</option>
+          <select aria-label="Variant" value={variant} onChange={(e) => setVariant(e.target.value as PlayVariant)}>
+            {CHESS_VARIANT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.value === 'standard' ? 'Standard chess' : opt.label}
+              </option>
+            ))}
           </select>
           <select aria-label="Time control" value={tcIndex} onChange={(e) => setTcIndex(Number(e.target.value))}>
             {TIME_CONTROLS.map((tc, i) => (
@@ -280,7 +290,7 @@ export default function SeekLobby() {
                       </td>
                       <td className="seek-rating">{s.owner.rating ?? 1500}</td>
                       <td className="seek-tc">{formatTimeControlLabel(s.timeControl)}</td>
-                      <td>{s.variant === 'chess960' ? 'Chess960' : 'Standard'}</td>
+                      <td>{formatChessVariant(s.variant)}</td>
                       <td>
                         {s.rated ? <span className="seek-rated">Rated</span> : <span className="seek-casual">Casual</span>}
                       </td>
@@ -330,7 +340,14 @@ export default function SeekLobby() {
               const r = g.result;
               const mine = isLocalPlayer(g.white.id) ? 'w' : 'b';
               let outcome = '';
-              if (r?.kind === 'mate' || r?.kind === 'resign' || r?.kind === 'timeout') outcome = r.winner === mine ? 'Win' : 'Loss';
+              if (
+                r?.kind === 'mate' ||
+                r?.kind === 'resign' ||
+                r?.kind === 'timeout' ||
+                r?.kind === 'variant'
+              ) {
+                outcome = r.winner === mine ? 'Win' : 'Loss';
+              }
               else if (r?.kind === 'draw') outcome = 'Draw';
               return (
                 <li key={g.id} className="seek-row">

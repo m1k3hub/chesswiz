@@ -46,18 +46,20 @@ _MAX_INCREMENT_SECONDS = 300
 _CORRESPONDENCE_DAYS = frozenset({1, 2, 3, 5, 7, 14})
 _MAX_CONDITIONAL_PREMOVES = 12
 _MAX_AUTO_PREMOVE_CHAIN = 12
-_UCI_MOVE_RE = re.compile(r"^[a-h][1-8][a-h][1-8][qrbn]?$")
+_UCI_MOVE_RE = re.compile(r"^([a-h][1-8][a-h][1-8][qrbnk]?|[PNBRQ]@[a-h][1-8])$")
 _MAX_CHAT_MESSAGES = 100
 _CHALLENGE_TTL_MS = 15 * 60 * 1000  # 15 minutes
 _ADD_TIME_MS = 15_000
 _MAX_ADD_TIME_GRANTS = 10
 _AI_RATINGS = (800, 1100, 1400, 1700, 2000, 2300, 2600, 3000)
-_VALID_VARIANTS = frozenset({"standard", "chess960"})
+_VALID_VARIANTS = play_rules.VALID_VARIANTS_SET
 _VALID_COLORS = frozenset({"w", "b", "white", "black", "random"})
 _FEN_TURN_RE = re.compile(r"^[wb]$")
 _FEN_STD_CASTLING_RE = re.compile(r"^(K?Q?k?q?|-)$")
 _FEN_960_CASTLING_RE = re.compile(r"^([A-HKQ]{1,2}[a-hkq]{0,2}|[a-hkq]{1,2}|-)$")
 _FEN_EP_RE = re.compile(r"^([a-h][36]|-)$")
+_FEN_CHECKS_RE = re.compile(r"^\+(\d+)\+(\d+)$")
+_FEN_POCKET_RE = re.compile(r"^[PNBRQpnbrq]*$")
 
 
 def _infer_tc_kind(base_seconds: int, inc_seconds: int) -> str:
@@ -147,15 +149,23 @@ def _build_match_record(
     white: dict[str, Any],
     black: dict[str, Any],
     start_fen: str,
+    variant_state: dict[str, Any] | None = None,
+    white_extra_ms: int = 0,
+    black_extra_ms: int = 0,
+    tournament_id: str | None = None,
+    berserkable: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     now = _now_ms()
     if time_control.get("kind") == "correspondence":
         base_ms = _correspondence_full_ms(time_control)
     else:
         base_ms = int(time_control["baseSeconds"]) * 1000
+    white_ms = base_ms + max(0, int(white_extra_ms))
+    black_ms = base_ms + max(0, int(black_extra_ms))
     is_ai = _is_ai_player(white) or _is_ai_player(black)
     ai_level = white.get("aiLevel") if _is_ai_player(white) else (black.get("aiLevel") if _is_ai_player(black) else None)
     perf = rating.perf_for_match(variant, time_control)
+    resolved_vstate = variant_state if variant_state is not None else play_rules.extract_variant_state(variant, start_fen)
     match: dict[str, Any] = {
         "id": _gen_id("match"),
         "variant": variant,
@@ -168,7 +178,7 @@ def _build_match_record(
         "ply": 0,
         "status": "playing",
         "result": None,
-        "clocks": {"whiteMs": base_ms, "blackMs": base_ms},
+        "clocks": {"whiteMs": white_ms, "blackMs": black_ms},
         "createdAt": now,
         "clockUpdatedAt": now,
         "drawOfferSide": None,
@@ -176,6 +186,13 @@ def _build_match_record(
         "takebackOfferSide": None,
         "arbiterId": white["id"],
     }
+    if resolved_vstate is not None:
+        match["variantState"] = resolved_vstate
+    if tournament_id:
+        match["tournamentId"] = str(tournament_id)
+        match["berserkable"] = bool(berserkable)
+        match["whiteBerserk"] = False
+        match["blackBerserk"] = False
     if is_ai:
         match["isAi"] = True
         if ai_level is not None:
@@ -202,14 +219,33 @@ def _gen_id(prefix: str) -> str:
 
 
 def _validate_start_fen(fen: str, variant: str) -> str:
-    """Strictly validate a FEN string (6 fields, 8x8 ranks, one king per side)."""
+    """Strictly validate a FEN string (6 fields, 8x8 ranks; variant-aware for Phase 4)."""
     if not isinstance(fen, str) or len(fen) > 256:
         raise ValueError("invalid startFen")
     parts = fen.strip().split()
+    checks_suffix: str | None = None
+    if variant == "threeCheck" and len(parts) == 7 and _FEN_CHECKS_RE.match(parts[6]):
+        checks_suffix = parts.pop()
     if len(parts) != 6:
         raise ValueError("invalid startFen")
     placement, turn, castling, ep, halfmove, fullmove = parts
-    ranks = placement.split("/")
+    pocket_suffix: str | None = None
+    if variant == "crazyhouse":
+        bracket = re.search(r"\[([PNBRQpnbrq]*)\]$", placement)
+        if bracket:
+            pocket_suffix = f"[{bracket.group(1)}]"
+            placement_board = placement[: bracket.start()]
+        else:
+            raw_ranks = placement.split("/")
+            if len(raw_ranks) == 9 and _FEN_POCKET_RE.match(raw_ranks[8]):
+                pocket_suffix = f"/{raw_ranks[8]}"
+                placement_board = "/".join(raw_ranks[:8])
+            else:
+                placement_board = placement
+    else:
+        placement_board = placement
+
+    ranks = placement_board.split("/")
     if len(ranks) != 8:
         raise ValueError("invalid startFen")
     white_kings = 0
@@ -217,6 +253,8 @@ def _validate_start_fen(fen: str, variant: str) -> str:
     for rank in ranks:
         squares = 0
         for ch in rank:
+            if ch == "~" and variant == "crazyhouse":
+                continue
             if ch in "12345678":
                 squares += int(ch)
             elif ch in "pnbrqkPNBRQK":
@@ -229,7 +267,7 @@ def _validate_start_fen(fen: str, variant: str) -> str:
                 raise ValueError("invalid startFen")
         if squares != 8:
             raise ValueError("invalid startFen")
-    if white_kings != 1 or black_kings != 1:
+    if variant != "antichess" and (white_kings != 1 or black_kings != 1):
         raise ValueError("invalid startFen: exactly one king per side required")
     if not _FEN_TURN_RE.match(turn):
         raise ValueError("invalid startFen")
@@ -240,7 +278,11 @@ def _validate_start_fen(fen: str, variant: str) -> str:
         raise ValueError("invalid startFen")
     if not halfmove.isdigit() or not fullmove.isdigit() or int(fullmove) == 0:
         raise ValueError("invalid startFen")
-    return " ".join(parts)
+    canonical_placement = placement_board + (pocket_suffix or "")
+    out_parts = [canonical_placement, turn, castling, ep, halfmove, fullmove]
+    if checks_suffix:
+        out_parts.append(checks_suffix)
+    return " ".join(out_parts)
 
 
 def _position_key(fen: str) -> str:
@@ -295,6 +337,7 @@ class PlayService:
         self._lock = threading.Lock()
         self._subscribers: list[Callable[[dict[str, Any]], None]] = []
         self._ai_hooks: list[Callable[..., Any]] = []
+        self._finish_hooks: list[Callable[..., Any]] = []
         self._review_queue: list[dict[str, Any]] = []
         self._restore_from_store()
 
@@ -419,6 +462,131 @@ class PlayService:
             except Exception as exc:
                 log.warning("AI hook error for match %s: %s", match_id, exc)
 
+    def register_finish_hook(self, callback: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
+        """Register a callback invoked after any match finishes (survives `reset()`)."""
+        with self._lock:
+            if callback not in self._finish_hooks:
+                self._finish_hooks.append(callback)
+
+        def unsub() -> None:
+            with self._lock:
+                if callback in self._finish_hooks:
+                    self._finish_hooks.remove(callback)
+
+        return unsub
+
+    def _trigger_finish_hooks(self, match_snapshot: dict[str, Any]) -> None:
+        with self._lock:
+            hooks = list(self._finish_hooks)
+        for cb in hooks:
+            try:
+                cb(dict(match_snapshot))
+            except Exception as exc:
+                log.warning("Finish hook error for match %s: %s", match_snapshot.get("id"), exc)
+
+    def create_custom_match(
+        self,
+        white: dict[str, Any],
+        black: dict[str, Any],
+        *,
+        variant: str = "standard",
+        time_control: dict[str, Any] | None = None,
+        rated: bool = False,
+        start_fen: str | None = None,
+        variant_state: dict[str, Any] | None = None,
+        white_extra_ms: int = 0,
+        black_extra_ms: int = 0,
+        tournament_id: str | None = None,
+        berserkable: bool = False,
+        emit_type: str = "match.paired",
+        emit: bool = True,
+    ) -> dict[str, Any]:
+        """Create and persist a match directly (used by tournaments & simuls)."""
+        if variant not in _VALID_VARIANTS:
+            raise ValueError("unsupported variant")
+        tc = _normalize_time_control(
+            time_control if isinstance(time_control, dict) else {"kind": "blitz", "baseSeconds": 180, "incrementSeconds": 0},
+            default_base=180,
+        )
+        if start_fen:
+            resolved_fen = _validate_start_fen(start_fen, variant)
+        elif variant == "chess960":
+            raise RuntimeError("native start position required for chess960")
+        else:
+            resolved_fen = play_rules.start_fen_for_variant(variant)
+
+        perf = rating.perf_for_match(variant, tc)
+        w_enriched = self._enrich_player(white, perf)
+        b_enriched = self._enrich_player(black, perf)
+        match, rec = _build_match_record(
+            variant=variant,
+            time_control=tc,
+            rated=bool(rated),
+            white=w_enriched,
+            black=b_enriched,
+            start_fen=resolved_fen,
+            variant_state=variant_state,
+            white_extra_ms=white_extra_ms,
+            black_extra_ms=black_extra_ms,
+            tournament_id=tournament_id,
+            berserkable=berserkable,
+        )
+        with self._lock:
+            self._records[match["id"]] = rec
+            self._commit(matches={match["id"]: rec})
+            match_copy = dict(match)
+        metrics.play_match_started()
+        if emit:
+            evt: dict[str, Any] = {"type": emit_type, "match": match_copy}
+            if tournament_id:
+                evt["tournamentId"] = str(tournament_id)
+            self._emit(evt)
+        return match_copy
+
+    def berserk_match(self, user: dict[str, Any], match_id: str) -> dict[str, Any]:
+        """Activate Berserk for a participant before their 1st move in a berserkable tournament match."""
+        with self._lock:
+            rec = self._records.get(match_id)
+            if rec is None:
+                raise KeyError("match not found")
+            match = rec["match"]
+            if match["status"] != "playing":
+                raise ValueError("match finished")
+            color = self._user_color(match, user["id"])
+            if color is None:
+                raise PermissionError("not a participant")
+            if not match.get("tournamentId") or not match.get("berserkable"):
+                raise ValueError("match is not berserkable")
+            tc = match.get("timeControl") or {}
+            base_s = int(tc.get("baseSeconds") or 0)
+            if base_s <= 0 or tc.get("kind") == "correspondence":
+                raise ValueError("cannot berserk this time control")
+            plies = len(rec["moves"])
+            if (color == "w" and plies >= 1) or (color == "b" and plies >= 2):
+                raise ValueError("berserk only allowed before your first move")
+            berserk_key = "whiteBerserk" if color == "w" else "blackBerserk"
+            if match.get(berserk_key):
+                raise ValueError("already berserked")
+            clock_key = "whiteMs" if color == "w" else "blackMs"
+            half_base_ms = max(1000, (base_s * 1000) // 2)
+            match["clocks"][clock_key] = min(int(match["clocks"][clock_key]), half_base_ms)
+            match[berserk_key] = True
+            match["clockUpdatedAt"] = _now_ms()
+            self._commit(matches={match_id: rec})
+            clocks_copy = dict(match["clocks"])
+            w_b = bool(match.get("whiteBerserk"))
+            b_b = bool(match.get("blackBerserk"))
+        self._emit({"type": "match.berserk", "matchId": match_id, "side": color, "clocks": clocks_copy})
+        self._emit({"type": "match.clock", "matchId": match_id, "clocks": clocks_copy, "berserkBy": color})
+        return {
+            "ok": True,
+            "matchId": match_id,
+            "side": color,
+            "clocks": clocks_copy,
+            "whiteBerserk": w_b,
+            "blackBerserk": b_b,
+        }
+
     # ---- quick pairing pool ----
 
     def join_pool(
@@ -441,8 +609,10 @@ class PlayService:
             raise PermissionError("rated_requires_auth")
         if start_fen is not None:
             validated_fen: str | None = _validate_start_fen(start_fen, variant)
+        elif variant == "chess960":
+            validated_fen = None
         else:
-            validated_fen = START_FEN if variant == "standard" else None
+            validated_fen = play_rules.start_fen_for_variant(variant)
 
         bucket_key = (base_s, inc_s, rated_flag, variant)
         pool_key = f"{base_s}+{inc_s}:{'rated' if rated_flag else 'casual'}:{variant}"
@@ -577,14 +747,14 @@ class PlayService:
         color = _normalize_color(payload.get("color", "random"))
 
         raw_start_fen = payload.get("startFen")
-        if variant != "standard" and not raw_start_fen:
+        if variant == "chess960" and not raw_start_fen:
             raise RuntimeError(f"native start position required for {variant}")
         if raw_start_fen:
             start_fen = _validate_start_fen(raw_start_fen, variant)
             if rated and variant == "standard" and start_fen != START_FEN:
                 raise ValueError("custom startFen is not allowed for rated challenges")
         else:
-            start_fen = START_FEN
+            start_fen = play_rules.start_fen_for_variant(variant)
 
         perf = rating.perf_for_match(variant, tc)
         challenger_enriched = self._enrich_player(user, perf)
@@ -777,12 +947,12 @@ class PlayService:
         tc_kind = str(tc_raw.get("kind") or _infer_tc_kind(base_seconds, inc_seconds)).strip()[:24] or _infer_tc_kind(base_seconds, inc_seconds)
         tc = {"kind": tc_kind, "baseSeconds": base_seconds, "incrementSeconds": inc_seconds}
 
-        if variant != "standard" and not start_fen:
+        if variant == "chess960" and not start_fen:
             raise RuntimeError(f"native start position required for {variant}")
         if start_fen:
             validated_fen = _validate_start_fen(start_fen, variant)
         else:
-            validated_fen = START_FEN
+            validated_fen = play_rules.start_fen_for_variant(variant)
 
         ai_player = {
             "id": f"ai-stockfish-L{lvl}",
@@ -920,14 +1090,14 @@ class PlayService:
             validated_range = [lo, hi]
 
         raw_start_fen = payload.get("startFen")
-        if variant != "standard" and not raw_start_fen:
+        if variant == "chess960" and not raw_start_fen:
             raise RuntimeError(f"native start position required for {variant}")
         if raw_start_fen:
             start_fen = _validate_start_fen(raw_start_fen, variant)
             if rated and variant == "standard" and start_fen != START_FEN:
                 raise ValueError("custom startFen is not allowed for rated standard seeks")
         else:
-            start_fen = START_FEN
+            start_fen = play_rules.start_fen_for_variant(variant)
 
         perf = rating.perf_for_match(variant, tc)
         owner_enriched = self._enrich_player(user, perf)
@@ -1104,10 +1274,12 @@ class PlayService:
             timeout_emit = self._expire_if_flagged_locked(rec, side, _now_ms())
             if timeout_emit is None:
                 return rec["fen"], match["variant"]
+            match_snap = dict(match)
         result_copy, clocks_copy, rc_copy = timeout_emit
         metrics.play_match_finished()
         metrics.play_timeout()
         self._emit(_finish_event(match_id, result_copy, clocks_copy, rc_copy))
+        self._trigger_finish_hooks(match_snap)
         raise ValueError("match finished (timeout)")
 
     def _user_color(self, match: dict[str, Any], user_id: str) -> str | None:
@@ -1212,18 +1384,23 @@ class PlayService:
             variant = match["variant"]
 
         if validated is None:
-            if variant != "standard":
+            if variant == "standard":
+                result = play_rules.make_move(fen, uci)
+            elif variant == "kingOfTheHill":
+                result = play_rules.make_koth_move(fen, uci)
+            else:
                 raise RuntimeError(f"native rules required for {variant}")
-            result = play_rules.make_move(fen, uci)
         else:
             result = validated
         if not result.legal:
             raise ValueError("illegal move")
 
         timeout_emit: tuple[dict[str, Any], dict[str, int], dict[str, Any] | None] | None = None
+        timeout_match_snap: dict[str, Any] | None = None
         ai_trigger_snapshot: dict[str, Any] | None = None
         pending_conditional: dict[str, Any] | None = None
         rc_copy: dict[str, Any] | None = None
+        variant_state_copy: dict[str, Any] | None = None
         with self._lock:
             rec = self._records.get(match_id)
             if rec is None or rec["match"]["status"] != "playing":
@@ -1236,6 +1413,8 @@ class PlayService:
             # Server-authoritative clock check & update.
             now = _now_ms()
             timeout_emit = self._expire_if_flagged_locked(rec, side, now)
+            if timeout_emit is not None:
+                timeout_match_snap = dict(match)
             if timeout_emit is None:
                 white_ms_before = int(match["clocks"]["whiteMs"])
                 black_ms_before = int(match["clocks"]["blackMs"])
@@ -1247,12 +1426,20 @@ class PlayService:
                     else:
                         match["clocks"]["blackMs"] = full_ms
                 elif match["timeControl"]["baseSeconds"] > 0:
+                    berserked = bool(match.get("whiteBerserk") if side == "w" else match.get("blackBerserk"))
+                    inc_ms = 0 if berserked else int(match["timeControl"]["incrementSeconds"]) * 1000
                     if side == "w":
-                        match["clocks"]["whiteMs"] = max(0, match["clocks"]["whiteMs"] - elapsed + match["timeControl"]["incrementSeconds"] * 1000)
+                        match["clocks"]["whiteMs"] = max(0, match["clocks"]["whiteMs"] - elapsed + inc_ms)
                     else:
-                        match["clocks"]["blackMs"] = max(0, match["clocks"]["blackMs"] - elapsed + match["timeControl"]["incrementSeconds"] * 1000)
+                        match["clocks"]["blackMs"] = max(0, match["clocks"]["blackMs"] - elapsed + inc_ms)
                 match["clockUpdatedAt"] = now
                 match["takebackOfferSide"] = None
+                next_vstate = getattr(result, "variant_state", None)
+                if next_vstate is None and result.fen:
+                    next_vstate = play_rules.extract_variant_state(variant, result.fen)
+                if next_vstate is not None:
+                    match["variantState"] = next_vstate
+                    variant_state_copy = dict(next_vstate)
                 move = {
                     "ply": len(rec["moves"]) + 1,
                     "san": result.san,
@@ -1272,8 +1459,17 @@ class PlayService:
                 match["ply"] = len(rec["moves"])
                 flag_reason = self._track_anticheat(rec, side, elapsed)
                 finish = None
-                if result.checkmate:
-                    finish = {"kind": "mate", "winner": side}
+                res_winner = getattr(result, "winner", None)
+                res_term = getattr(result, "termination", None)
+                res_vstatus = getattr(result, "variant_status", None)
+                if res_winner in ("w", "b") and not result.checkmate:
+                    finish = {
+                        "kind": "variant",
+                        "winner": res_winner,
+                        "reason": res_term or res_vstatus or variant,
+                    }
+                elif result.checkmate:
+                    finish = {"kind": "mate", "winner": res_winner or side}
                 elif result.stalemate:
                     finish = {"kind": "draw", "reason": "stalemate"}
                 elif result.draw:
@@ -1323,6 +1519,8 @@ class PlayService:
             metrics.play_match_finished()
             metrics.play_timeout()
             self._emit(_finish_event(match_id, result_copy, clocks_copy, timeout_rc))
+            if timeout_match_snap is not None:
+                self._trigger_finish_hooks(timeout_match_snap)
             raise ValueError("match finished (timeout)")
 
         metrics.play_move_latency(elapsed / 1000.0)
@@ -1330,15 +1528,19 @@ class PlayService:
             self._flag_match(match_id, user["id"], flag_reason)
         if finish_copy:
             metrics.play_match_finished()
-        self._emit({
+        move_event: dict[str, Any] = {
             "type": "match.move",
             "matchId": match_id,
             "move": move_copy,
             "clocks": clocks_copy,
             "clockUpdatedAt": now,
-        })
+        }
+        if variant_state_copy is not None:
+            move_event["variantState"] = variant_state_copy
+        self._emit(move_event)
         if finish_copy:
             self._emit(_finish_event(match_id, finish_copy, clocks_copy, rc_copy))
+            self._trigger_finish_hooks(match_copy)
         elif pending_conditional is not None:
             if pending_conditional["variant"] == "standard":
                 try:
@@ -1393,8 +1595,10 @@ class PlayService:
             clocks_copy = dict(match["clocks"])
             result_copy = dict(result)
             rc_copy = dict(match["ratingChanges"]) if match.get("ratingChanges") else None
+            match_snap = dict(match)
         metrics.play_match_finished()
         self._emit(_finish_event(match_id, result_copy, clocks_copy, rc_copy))
+        self._trigger_finish_hooks(match_snap)
         return result_copy
 
     def list_my_games(self, user_id: str) -> list[dict[str, Any]]:
@@ -1456,7 +1660,8 @@ class PlayService:
             for p in rating.PERFS
         }
         for row in self.ratings.get(user_id):
-            p = "chess960" if row.get("variant") == "chess960" else str(row.get("timeControl") or "blitz")
+            v = str(row.get("variant") or "standard")
+            p = rating.perf_for_match(v, {"kind": row.get("timeControl") or "blitz"})
             if p in perfs:
                 perfs[p]["rating"] = int(round(float(row["rating"])))
                 perfs[p]["rd"] = int(round(float(row["rd"])))
@@ -1498,13 +1703,14 @@ class PlayService:
                     batch_matches[match["id"]] = rec
                     batch_ratings.update(rating_changes)
                     rc_copy = dict(match["ratingChanges"]) if match.get("ratingChanges") else None
-                    to_finish.append((match["id"], dict(result), dict(match["clocks"]), rc_copy))
+                    to_finish.append((match["id"], dict(result), dict(match["clocks"]), rc_copy, dict(match)))
             if batch_matches:
                 self._commit(matches=batch_matches, ratings=batch_ratings)
-        for match_id, result, clocks, rc_copy in to_finish:
+        for match_id, result, clocks, rc_copy, match_snap in to_finish:
             metrics.play_match_finished()
             metrics.play_timeout()
             self._emit(_finish_event(match_id, result, clocks, rc_copy))
+            self._trigger_finish_hooks(match_snap)
 
     # ---- helpers ----
 
@@ -1582,7 +1788,7 @@ class PlayService:
             return {}
         wa, wb = match["white"]["id"], match["black"]["id"]
         kind = result.get("kind")
-        if kind in ("mate", "resign", "timeout"):
+        if kind in ("mate", "resign", "timeout", "variant") and result.get("winner") in ("w", "b"):
             score = 1.0 if result["winner"] == "w" else 0.0
         elif kind == "draw":
             score = 0.5
@@ -1600,7 +1806,7 @@ class PlayService:
         match = rec["match"]
         kind = result.get("kind")
         rec["conditionalPremoves"] = {"w": {}, "b": {}}
-        if kind in ("mate", "resign", "timeout"):
+        if kind in ("mate", "resign", "timeout", "variant") and result.get("winner") in ("w", "b"):
             score_w = 1.0 if result.get("winner") == "w" else 0.0
         elif kind == "draw":
             score_w = 0.5
@@ -1758,7 +1964,7 @@ class PlayService:
         r = match.get("result")
         if not r:
             return "*"
-        if r["kind"] in ("mate", "resign", "timeout"):
+        if r["kind"] in ("mate", "resign", "timeout", "variant") and r.get("winner") in ("w", "b"):
             return "1-0" if r["winner"] == "w" else "0-1"
         if r["kind"] == "draw":
             return "1/2-1/2"
@@ -1932,6 +2138,7 @@ def respond_offer(
     takeback_payload: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
     clocks_copy = {"whiteMs": 0, "blackMs": 0}
     rc_copy: dict[str, Any] | None = None
+    draw_match_snap: dict[str, Any] | None = None
     with self._lock:
         rec = self._records.get(match_id)
         if rec is None:
@@ -1983,6 +2190,7 @@ def respond_offer(
                 self._track_finished_locked(match)
                 clocks_copy = dict(match["clocks"])
                 rc_copy = dict(match["ratingChanges"]) if match.get("ratingChanges") else None
+                draw_match_snap = dict(match)
             elif offer_kind == "takeback":
                 offerer_side = match["takebackOfferSide"]
                 parts = rec["fen"].split()
@@ -2008,6 +2216,8 @@ def respond_offer(
     if offer_kind == "draw" and accept:
         metrics.play_match_finished()
         self._emit(_finish_event(match_id, {"kind": "draw", "reason": "agreement"}, clocks_copy, rc_copy))
+        if draw_match_snap is not None:
+            self._trigger_finish_hooks(draw_match_snap)
     if takeback_payload is not None:
         match_copy, moves_copy = takeback_payload
         self._emit({
@@ -2090,8 +2300,10 @@ def abort(self: "PlayService", user: dict[str, Any], match_id: str) -> dict[str,
         self._commit(matches={match_id: rec})
         clocks_copy = dict(match["clocks"])
         result_copy = dict(result)
+        match_snap = dict(match)
     metrics.play_match_finished()
     self._emit({"type": "match.finish", "matchId": match_id, "result": result_copy, "clocks": clocks_copy})
+    self._trigger_finish_hooks(match_snap)
     return result_copy
 
 

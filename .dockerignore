@@ -11,6 +11,8 @@
 engines/*
 !engines/stockfish
 !engines/stockfish/**
+!engines/bbpPairings
+!engines/bbpPairings/**
 !opening-report
 !opening-report/**
 
@@ -83,6 +85,9 @@ engines/stockfish/stockfish-scidb
 engines/stockfish/src/stockfish
 engines/stockfish/src/.build_*.txt
 engines/stockfish/src/.depend
+engines/bbpPairings/bbpPairings.exe
+engines/bbpPairings/bbpPairings
+engines/bbpPairings/test
 *.log
 *.png
 *.pdf

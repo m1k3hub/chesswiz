@@ -217,7 +217,7 @@ def test_alembic_0007_upgrade_downgrade_and_postgres_sql(monkeypatch, tmp_path, 
         insp = sa.inspect(engine)
         assert puzzle_tables <= set(insp.get_table_names())
         with engine.begin() as conn:
-            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0007_phase3_puzzles"
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0008_phase4_ics"
 
         command.downgrade(cfg, "0006_phase2_accounts")
         tables_after = set(sa.inspect(engine).get_table_names())

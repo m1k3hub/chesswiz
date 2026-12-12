@@ -803,18 +803,174 @@ proc handle_workspace {} {
 }
 
 # ---------------------------------------------------------------------------
-# Native position validation for online play
+# Native position & variant validation for online play
 # ---------------------------------------------------------------------------
+
+proc _map_native_variant {variant} {
+    switch -- $variant {
+        standard - Normal - "" { return Normal }
+        chess960 - Chess960 { return Normal }
+        threeCheck - ThreeCheck - threecheck - three_check { return ThreeCheck }
+        crazyhouse - Crazyhouse { return Crazyhouse }
+        antichess - Antichess - giveaway - Giveaway - suicide - Suicide { return Giveaway }
+        losers - Losers { return Losers }
+        default { return "" }
+    }
+}
+
+proc _normalize_variant_fen {nativeVariant fen} {
+    set trimmed [string trim $fen]
+    if {$nativeVariant eq "Crazyhouse"} {
+        set parts [split $trimmed " "]
+        set placement [lindex $parts 0]
+        if {[regexp {^(.+)\[([PNBRQpnbrq]*)\]$} $placement -> boardPart pocketPart]} {
+            set parts [lreplace $parts 0 0 "${boardPart}/${pocketPart}"]
+            return [join $parts " "]
+        }
+    }
+    return $trimmed
+}
+
+proc _parse_crazyhouse_pockets {fen} {
+    array set wp {P 0 N 0 B 0 R 0 Q 0}
+    array set bp {P 0 N 0 B 0 R 0 Q 0}
+    set placement [lindex [split [string trim $fen] " "] 0]
+    set pocket ""
+    if {[regexp {\[([PNBRQpnbrq]*)\]$} $placement -> pstr]} {
+        set pocket $pstr
+    } else {
+        set ranks [split $placement "/"]
+        if {[llength $ranks] >= 9} {
+            set pocket [lindex $ranks 8]
+        }
+    }
+    for {set i 0} {$i < [string length $pocket]} {incr i} {
+        set ch [string index $pocket $i]
+        switch -- $ch {
+            P { incr wp(P) }
+            N { incr wp(N) }
+            B { incr wp(B) }
+            R { incr wp(R) }
+            Q { incr wp(Q) }
+            p { incr bp(P) }
+            n { incr bp(N) }
+            b { incr bp(B) }
+            r { incr bp(R) }
+            q { incr bp(Q) }
+        }
+    }
+    return [jobj [list \
+        w [jobj [list P [jnum $wp(P)] N [jnum $wp(N)] B [jnum $wp(B)] R [jnum $wp(R)] Q [jnum $wp(Q)]]] \
+        b [jobj [list P [jnum $bp(P)] N [jnum $bp(N)] B [jnum $bp(B)] R [jnum $bp(R)] Q [jnum $bp(Q)]]] \
+    ]]
+}
+
+proc _fen_in_check {fen color} {
+    set placement [lindex [split [string trim $fen] " "] 0]
+    regsub {\[[^\]]*\]$} $placement "" placement
+    set ranks [lrange [split $placement "/"] 0 7]
+    if {[llength $ranks] != 8} { return 0 }
+    array set bd {}
+    set kf -1
+    set kr -1
+    set targetKing [expr {$color eq "w" ? "K" : "k"}]
+    for {set idx 0} {$idx < 8} {incr idx} {
+        set r [expr {7 - $idx}]
+        set row [lindex $ranks $idx]
+        set f 0
+        for {set i 0} {$i < [string length $row]} {incr i} {
+            set ch [string index $row $i]
+            if {$ch eq "~"} { continue }
+            if {[string is integer -strict $ch]} {
+                incr f $ch
+            } else {
+                set bd($f,$r) $ch
+                if {$ch eq $targetKing} {
+                    set kf $f
+                    set kr $r
+                }
+                incr f
+            }
+        }
+    }
+    if {$kf < 0 || $kr < 0} { return 0 }
+    set enemyPawn [expr {$color eq "w" ? "p" : "P"}]
+    set enemyKnight [expr {$color eq "w" ? "n" : "N"}]
+    set enemyKing [expr {$color eq "w" ? "k" : "K"}]
+    set enemyBishop [expr {$color eq "w" ? "b" : "B"}]
+    set enemyRook [expr {$color eq "w" ? "r" : "R"}]
+    set enemyQueen [expr {$color eq "w" ? "q" : "Q"}]
+
+    # Pawn attacks
+    set pr [expr {$color eq "w" ? $kr + 1 : $kr - 1}]
+    foreach pf [list [expr {$kf - 1}] [expr {$kf + 1}]] {
+        if {[info exists bd($pf,$pr)] && $bd($pf,$pr) eq $enemyPawn} { return 1 }
+    }
+    # Knight attacks
+    foreach d {{1 2} {2 1} {2 -1} {1 -2} {-1 -2} {-2 -1} {-2 1} {-1 2}} {
+        set nf [expr {$kf + [lindex $d 0]}]
+        set nr [expr {$kr + [lindex $d 1]}]
+        if {[info exists bd($nf,$nr)] && $bd($nf,$nr) eq $enemyKnight} { return 1 }
+    }
+    # King attacks
+    foreach d {{1 0} {1 1} {0 1} {-1 1} {-1 0} {-1 -1} {0 -1} {1 -1}} {
+        set nf [expr {$kf + [lindex $d 0]}]
+        set nr [expr {$kr + [lindex $d 1]}]
+        if {[info exists bd($nf,$nr)] && $bd($nf,$nr) eq $enemyKing} { return 1 }
+    }
+    # Diagonal sliders
+    foreach d {{1 1} {1 -1} {-1 1} {-1 -1}} {
+        set df [lindex $d 0]; set dr [lindex $d 1]
+        set nf [expr {$kf + $df}]; set nr [expr {$kr + $dr}]
+        while {$nf >= 0 && $nf < 8 && $nr >= 0 && $nr < 8} {
+            if {[info exists bd($nf,$nr)]} {
+                set p $bd($nf,$nr)
+                if {$p eq $enemyBishop || $p eq $enemyQueen} { return 1 }
+                break
+            }
+            incr nf $df; incr nr $dr
+        }
+    }
+    # Orthogonal sliders
+    foreach d {{1 0} {-1 0} {0 1} {0 -1}} {
+        set df [lindex $d 0]; set dr [lindex $d 1]
+        set nf [expr {$kf + $df}]; set nr [expr {$kr + $dr}]
+        while {$nf >= 0 && $nf < 8 && $nr >= 0 && $nr < 8} {
+            if {[info exists bd($nf,$nr)]} {
+                set p $bd($nf,$nr)
+                if {$p eq $enemyRook || $p eq $enemyQueen} { return 1 }
+                break
+            }
+            incr nf $df; incr nr $dr
+        }
+    }
+    return 0
+}
+
+proc _variant_state_json {nativeVariant fen checksList} {
+    if {$nativeVariant eq "ThreeCheck"} {
+        set wc [lindex $checksList 0]
+        set bc [lindex $checksList 1]
+        if {$wc eq ""} { set wc 0 }
+        if {$bc eq ""} { set bc 0 }
+        return [jobj [list checks [jobj [list w [jnum $wc] b [jnum $bc]]]]]
+    }
+    if {$nativeVariant eq "Crazyhouse"} {
+        return [jobj [list pockets [_parse_crazyhouse_pockets $fen]]]
+    }
+    return [jnull]
+}
 
 proc handle_chess960_start {body} {
     set idn [jval [jget $body index]]
+    if {$idn eq ""} { set idn [jval [jget $body idn]] }
     if {$idn eq ""} { set idn [expr {int(rand()*960) + 1}] }
     if {![string is integer -strict $idn] || $idn < 1 || $idn > 960} {
         error_response 400 "Chess960 index must be between 1 and 960"
         return
     }
     catch {::scidb::game::release 8}
-    ::scidb::game::new 8 Chess960
+    ::scidb::game::new 8 Normal
     ::scidb::game::switch 8
     set generated [::scidb::board::idnToFen $idn]
     set startFen [lindex $generated 0]
@@ -822,17 +978,221 @@ proc handle_chess960_start {body} {
     json_response [jobj [list idn [jnum $idn] fen [jstr $startFen]]]
 }
 
+proc handle_variant_start {body} {
+    set variant [jval [jget $body variant]]
+    if {$variant eq ""} { set variant "standard" }
+    set idn [jval [jget $body idn]]
+    if {$idn eq ""} { set idn [jval [jget $body index]] }
+
+    if {$variant eq "chess960" || $variant eq "Chess960"} {
+        if {$idn eq ""} { set idn [expr {int(rand()*960) + 1}] }
+        if {![string is integer -strict $idn] || $idn < 1 || $idn > 960} {
+            error_response 400 "Chess960 index must be between 1 and 960"
+            return
+        }
+        catch {::scidb::game::release 8}
+        ::scidb::game::new 8 Normal
+        ::scidb::game::switch 8
+        set generated [::scidb::board::idnToFen $idn]
+        set startFen [lindex $generated 0]
+        regsub {/ } $startFen " " startFen
+        json_response [jobj [list \
+            ok [jbool 1] \
+            variant [jstr "chess960"] \
+            idn [jnum $idn] \
+            fen [jstr $startFen] \
+            variantState [jnull] \
+        ]]
+        return
+    }
+
+    set nativeVariant [_map_native_variant $variant]
+    if {$nativeVariant eq ""} {
+        error_response 400 "unsupported variant: $variant"
+        return
+    }
+    catch {::scidb::game::release 8}
+    ::scidb::game::new 8 $nativeVariant
+    ::scidb::game::switch 8
+    set startFen [::scidb::pos::fen]
+    if {$nativeVariant ne "Crazyhouse"} {
+        regsub {/ } $startFen " " startFen
+    }
+    set checksList {0 0}
+    catch { set checksList [::scidb::pos::checks] }
+    json_response [jobj [list \
+        ok [jbool 1] \
+        variant [jstr $variant] \
+        fen [jstr $startFen] \
+        variantState [_variant_state_json $nativeVariant $startFen $checksList] \
+    ]]
+}
+
+proc handle_variant_move {body} {
+    set fen [jval [jget $body fen]]
+    set uci [string trim [jval [jget $body uci]]]
+    set variant [jval [jget $body variant]]
+    set nativeVariant [_map_native_variant $variant]
+    if {$nativeVariant eq ""} {
+        error_response 400 "unsupported variant: $variant"
+        return
+    }
+
+    set cleanFen [_normalize_variant_fen $nativeVariant $fen]
+    set legal 0
+    set san ""
+    set nextFen ""
+    set over 0
+    set status "playing"
+    set winner [jnull]
+    set termination [jnull]
+    set checksList {0 0}
+    set moverSide "w"
+    set stm "b"
+
+    set rc [catch {
+        catch {::scidb::game::release 8}
+        ::scidb::game::new 8 $nativeVariant
+        ::scidb::game::switch 8
+        ::scidb::game::clear $cleanFen
+        set moverSide [::scidb::pos::stm]
+
+        # Enforce strict legality for piece drops and mandatory-capture variants.
+        if {[regexp {^([PNBRQ])@([a-h][1-8])$} $uci -> dropPiece dropSq]} {
+            if {$nativeVariant ne "Crazyhouse"} {
+                error "piece drop only allowed in Crazyhouse"
+            }
+            if {![::scidb::pos::legal? $dropSq $dropSq 0 $dropPiece]} {
+                error "illegal drop move '$uci'"
+            }
+        } elseif {$nativeVariant eq "Giveaway" || $nativeVariant eq "Losers"} {
+            if {[regexp {^([a-h][1-8])([a-h][1-8])([qrbnkQRBNK])?$} $uci -> fromSq toSq promo]} {
+                if {![::scidb::pos::legal? $fromSq $toSq 0]} {
+                    error "illegal move '$uci' (mandatory capture or illegal)"
+                }
+            } elseif {$nativeVariant eq "Losers" && ($uci eq "O-O" || $uci eq "O-O-O")} {
+                set homeRank [expr {$moverSide eq "w" ? "1" : "8"}]
+                set destFile [expr {$uci eq "O-O" ? "g" : "c"}]
+                if {![::scidb::pos::legal? "e$homeRank" "${destFile}${homeRank}" 0]} {
+                    error "illegal castling '$uci' in Losers"
+                }
+            } else {
+                error "invalid move format '$uci'"
+            }
+        }
+
+        ::scidb::game::move $uci
+        ::scidb::game::go e
+        set legal 1
+        set san [::scidb::game::query 8 move]
+        set nextFen [::scidb::pos::fen]
+        if {$nativeVariant ne "Crazyhouse"} {
+            regsub {/ } $nextFen " " nextFen
+        }
+        set over [::scidb::game::query 8 over?]
+        set stm [::scidb::pos::stm]
+        catch { set checksList [::scidb::pos::checks] }
+    } err]
+
+    if {$rc != 0} {
+        set legal 0
+    }
+
+    set mate 0
+    set stale 0
+    set draw 0
+    set reason ""
+    if {$legal && $over} {
+        if {$nativeVariant eq "ThreeCheck"} {
+            set wc [lindex $checksList 0]
+            set bc [lindex $checksList 1]
+            if {$wc eq ""} { set wc 0 }
+            if {$bc eq ""} { set bc 0 }
+            if {$wc >= 3} {
+                set status "three_check"
+                set winner [jstr "w"]
+                set termination [jstr "three_check"]
+                set reason "three_check"
+            } elseif {$bc >= 3} {
+                set status "three_check"
+                set winner [jstr "b"]
+                set termination [jstr "three_check"]
+                set reason "three_check"
+            } elseif {[_fen_in_check $nextFen $stm]} {
+                set status "checkmate"
+                set winner [jstr $moverSide]
+                set termination [jstr "checkmate"]
+                set reason "checkmate"
+                set mate 1
+            } else {
+                set status "stalemate"
+                set winner [jnull]
+                set termination [jstr "stalemate"]
+                set reason "stalemate"
+                set stale 1
+                set draw 1
+            }
+        } elseif {$nativeVariant eq "Giveaway"} {
+            set status "antichess"
+            set winner [jstr $stm]
+            set termination [jstr "antichess"]
+            set reason "antichess"
+        } elseif {$nativeVariant eq "Losers"} {
+            set status "losers"
+            set winner [jstr $stm]
+            set termination [jstr "losers"]
+            set reason "losers"
+        } else {
+            if {[_fen_in_check $nextFen $stm]} {
+                set status "checkmate"
+                set winner [jstr $moverSide]
+                set termination [jstr "checkmate"]
+                set reason "checkmate"
+                set mate 1
+            } else {
+                set status "stalemate"
+                set winner [jnull]
+                set termination [jstr "stalemate"]
+                set reason "stalemate"
+                set stale 1
+                set draw 1
+            }
+        }
+    }
+
+    set vstate [jnull]
+    if {$legal} {
+        set vstate [_variant_state_json $nativeVariant $nextFen $checksList]
+    }
+    json_response [jobj [list \
+        ok [jbool $legal] \
+        legal [jbool $legal] \
+        san [jstr $san] \
+        uci [jstr $uci] \
+        fen [jstr $nextFen] \
+        over [jbool $over] \
+        status [jstr $status] \
+        winner $winner \
+        termination $termination \
+        checkmate [jbool $mate] \
+        stalemate [jbool $stale] \
+        draw [jbool $draw] \
+        variantState $vstate \
+    ]]
+}
+
 proc handle_position_legal {body} {
     set fen [jval [jget $body fen]]
     set uci [jval [jget $body uci]]
     set variant [jval [jget $body variant]]
-    switch -- $variant {
-        standard - Normal - "" { set nativeVariant Normal }
-        chess960 - Chess960 { set nativeVariant Chess960 }
-        default {
-            error_response 400 "unsupported variant: $variant"
-            return
-        }
+    set nativeVariant [_map_native_variant $variant]
+    if {$nativeVariant eq ""} {
+        error_response 400 "unsupported variant: $variant"
+        return
+    }
+    if {$nativeVariant ne "Normal"} {
+        handle_variant_move $body
+        return
     }
 
     set legal 0
@@ -840,9 +1200,10 @@ proc handle_position_legal {body} {
     set nextFen ""
     set over 0
     set reason ""
+    set stm "b"
     set rc [catch {
         catch {::scidb::game::release 8}
-        ::scidb::game::new 8 $nativeVariant
+        ::scidb::game::new 8 Normal
         ::scidb::game::switch 8
         ::scidb::game::clear $fen
         ::scidb::game::move $uci
@@ -854,7 +1215,13 @@ proc handle_position_legal {body} {
         # the returned FEN valid for browser and standards-compliant parsers.
         regsub {/ } $nextFen " " nextFen
         set over [::scidb::game::query 8 over?]
-        if {$over} { set reason [::scidb::game::query 8 termination] }
+        set stm [::scidb::pos::stm]
+        if {$over} {
+            set reason [::scidb::game::query 8 termination]
+            if {$reason eq ""} {
+                set reason [expr {[_fen_in_check $nextFen $stm] ? "checkmate" : "stalemate"}]
+            }
+        }
     } err]
     if {$rc == 0} {
         # A legal move was applied; all result fields are authoritative.
@@ -1029,6 +1396,10 @@ proc dispatch {method endpoint body} {
         handle_workspace
     } elseif {$method eq "POST" && $endpoint eq "/api/position/chess960"} {
         handle_chess960_start $body
+    } elseif {$method eq "POST" && $endpoint eq "/api/position/variant-start"} {
+        handle_variant_start $body
+    } elseif {$method eq "POST" && $endpoint eq "/api/position/variant-move"} {
+        handle_variant_move $body
     } elseif {$method eq "POST" && $endpoint eq "/api/position/legal"} {
         handle_position_legal $body
     } elseif {($method eq "POST" || $method eq "GET") && ($endpoint eq "tb_probe" || $endpoint eq "/api/tablebase/probe" || $endpoint eq "/api/tb/probe")} {
