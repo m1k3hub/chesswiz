@@ -338,6 +338,17 @@ class IcsPuzzle(Base):
     game_url = Column(Text, nullable=True)
     daily_date = Column(String(16), nullable=True, index=True)
 
+    __table_args__ = (
+        Index("ix_ics_puzzles_rating_id", "rating", "id"),
+    )
+
+
+class IcsPuzzleThemeCount(Base):
+    __tablename__ = "ics_puzzle_theme_counts"
+
+    theme = Column(String(64), primary_key=True)
+    count = Column(Integer, nullable=False, default=0)
+
 
 class IcsPuzzleAttempt(Base):
     __tablename__ = "ics_puzzle_attempts"

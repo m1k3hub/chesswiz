@@ -77,7 +77,7 @@ def test_legacy_sqlite_0002_marker_is_normalized(monkeypatch, tmp_path):
             conn.execute(sa.text("UPDATE alembic_version SET version_num='0002_workspaces_analysis_jobs_columns'"))
         command.upgrade(cfg, "head")
         with engine.begin() as conn:
-            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0008_phase4_ics"
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0009_puzzle_scale_indexes"
             assert "play_matches" in sa.inspect(conn).get_table_names()
     finally:
         engine.dispose()

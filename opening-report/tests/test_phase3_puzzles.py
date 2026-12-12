@@ -217,7 +217,7 @@ def test_alembic_0007_upgrade_downgrade_and_postgres_sql(monkeypatch, tmp_path, 
         insp = sa.inspect(engine)
         assert puzzle_tables <= set(insp.get_table_names())
         with engine.begin() as conn:
-            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0008_phase4_ics"
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0009_puzzle_scale_indexes"
 
         command.downgrade(cfg, "0006_phase2_accounts")
         tables_after = set(sa.inspect(engine).get_table_names())
@@ -772,3 +772,130 @@ def test_import_lichess_puzzles_csv_gz_and_zst(tmp_path):
         db_url_zst = f"sqlite:///{tmp_path / 'import_zst.db'}"
         stats_zst = import_puzzles_from_csv(zst_file, database_url=db_url_zst)
         assert stats_zst["imported"] == 3
+        assert stats_zst["theme_count_total"] == 3
+
+
+# ---------------------------------------------------------------------------
+# 8. Phase 4 Scale Optimization: Alembic 0009, Theme Counts, Pivot Queries,
+#    Postgres COPY Helper, Moderator Env Wiring & Lean Backup Verification
+# ---------------------------------------------------------------------------
+
+
+def test_alembic_0009_puzzle_scale_indexes_sqlite_and_postgres_sql(monkeypatch, tmp_path, capsys):
+    pytest.importorskip("alembic")
+    from alembic import command
+
+    # Offline PostgreSQL SQL must emit table + composite B-tree + GIN expression index.
+    pg_url = "postgresql://user:pass@localhost:5432/scidb"
+    monkeypatch.setenv("DATABASE_URL", pg_url)
+    command.upgrade(_alembic_cfg(pg_url), "0008_phase4_ics:0009_puzzle_scale_indexes", sql=True)
+    sql_out = capsys.readouterr().out
+    assert "CREATE TABLE ics_puzzle_theme_counts" in sql_out
+    assert "ix_ics_puzzles_rating_id" in sql_out
+    assert "ix_ics_puzzles_themes_tsv" in sql_out
+    assert "to_tsvector('simple', themes)" in sql_out
+
+    # Online SQLite upgrade 0008 -> 0009 -> downgrade 0008 -> re-upgrade head.
+    db_url = f"sqlite:///{tmp_path}/scale_0009.db"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    cfg = _alembic_cfg(db_url)
+    command.upgrade(cfg, "0008_phase4_ics")
+    engine = sa.create_engine(db_url)
+    try:
+        command.upgrade(cfg, "head")
+        insp = sa.inspect(engine)
+        assert "ics_puzzle_theme_counts" in insp.get_table_names()
+        idx_names = {ix["name"] for ix in insp.get_indexes("ics_puzzles")}
+        assert "ix_ics_puzzles_rating_id" in idx_names
+        with engine.begin() as conn:
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0009_puzzle_scale_indexes"
+
+        command.downgrade(cfg, "0008_phase4_ics")
+        insp2 = sa.inspect(engine)
+        assert "ics_puzzle_theme_counts" not in insp2.get_table_names()
+        idx_names2 = {ix["name"] for ix in insp2.get_indexes("ics_puzzles")}
+        assert "ix_ics_puzzles_rating_id" not in idx_names2
+        with engine.begin() as conn:
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0008_phase4_ics"
+
+        command.upgrade(cfg, "head")
+        assert "ics_puzzle_theme_counts" in sa.inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
+
+
+def test_theme_counts_table_cache_exact_token_match_and_stdin_import(tmp_path, monkeypatch):
+    client = _new_client()
+
+    # Seed populates ics_puzzle_theme_counts automatically and list_themes reads from it.
+    with puzzles.puzzle_service._session_factory() as session:
+        total_row = session.execute(
+            sa.text("SELECT count FROM ics_puzzle_theme_counts WHERE theme = '__total__'")
+        ).scalar_one()
+        assert total_row >= 150
+
+    t1 = client.get("/api/puzzles/themes").json()
+    assert t1["total"] == total_row
+    assert all(item["id"] != "__total__" for item in t1["themes"])
+
+    # Unknown theme and impossible rating range return clean 404s.
+    r_bad_theme = client.get("/api/puzzles/next", params={"theme": "nonExistentTheme999"})
+    assert r_bad_theme.status_code == 404
+    r_bad_range = client.get("/api/puzzles/next", params={"minRating": 3800, "maxRating": 3950})
+    assert r_bad_range.status_code == 404
+
+    # Exact-token theme match: a puzzle tagged ONLY "mateIn1" must not match theme="mate".
+    isolated_url = f"sqlite:///{tmp_path}/exact_theme.db"
+    svc = puzzles.PuzzleService(database_url=isolated_url)
+    try:
+        with svc._session_factory.begin() as session:
+            session.add(IcsPuzzle(
+                id="p_exact_1",
+                fen="6k1/5ppp/8/8/8/8/5PPP/RR4K1 b - - 0 1",
+                moves="g8h8 b1b8",
+                rating=1200,
+                rating_deviation=75,
+                popularity=95,
+                nb_plays=0,
+                themes="mateIn1 backRankMate",
+            ))
+        svc.refresh_theme_counts()
+        assert svc.get_next_puzzle(theme="mateIn1")["puzzle"]["id"] == "p_exact_1"
+        with pytest.raises(puzzles.HTTPException) as exc_info:
+            svc.get_next_puzzle(theme="mate")
+        assert exc_info.value.status_code == 404
+    finally:
+        svc.close()
+
+    # Stdin ('-') streaming import refreshes ics_puzzle_theme_counts as well.
+    import io
+    db_stdin = f"sqlite:///{tmp_path}/stdin_import.db"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(SAMPLE_LICHESS_CSV))
+    stats = import_puzzles_from_csv("-", database_url=db_stdin)
+    assert stats["imported"] == 3
+    assert stats["theme_count_total"] == 3
+    eng = sa.create_engine(db_stdin)
+    try:
+        with eng.connect() as conn:
+            endgame_cnt = conn.execute(
+                sa.text("SELECT count FROM ics_puzzle_theme_counts WHERE theme='endgame'")
+            ).scalar_one()
+            assert endgame_cnt == 2
+    finally:
+        eng.dispose()
+
+
+def test_compose_moderator_env_and_lean_backup_script():
+    compose_text = (PROJECT_ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+    assert "SCIDB_MODERATOR_USERNAMES" in compose_text
+
+    env_example_text = (PROJECT_ROOT / ".env.production.example").read_text(encoding="utf-8")
+    assert "SCIDB_MODERATOR_USERNAMES=" in env_example_text
+
+    backup_script = PROJECT_ROOT / "scripts" / "backup-postgres.sh"
+    backup_text = backup_script.read_text(encoding="utf-8")
+    assert "--exclude-table-data=public.ics_puzzles" in backup_text
+    assert "CREATE TABLE public\\.ics_puzzles" in backup_text
+
+    res = subprocess.run(["bash", "-n", str(backup_script)], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr

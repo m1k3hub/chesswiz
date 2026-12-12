@@ -105,8 +105,12 @@ log "starting postgres backup (container=${CONTAINER_NAME} db=${POSTGRES_DB} use
 TMP_FILE="$(mktemp "${BACKUP_DIR}/.${FILENAME}.tmp.XXXXXX")"
 chmod 600 "$TMP_FILE"
 
+# Exclude static public CC0 puzzle rows (`public.ics_puzzles`, 5M+ rows / ~2 GB,
+# re-importable from database.lichess.org) while preserving the full table/index schema
+# and all user/game/account/attempt/theme-count data so daily S3 backups stay lean (~KB).
 if ! docker exec "$CONTAINER_NAME" \
   pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges \
+    --exclude-table-data=public.ics_puzzles \
   2>>"$LOG_FILE" | gzip -9 > "$TMP_FILE"; then
   log "ERROR: pg_dump or gzip failed"
   notify_failure "chesswiz-play backup FAILED" "pg_dump/gzip failed — see ${LOG_FILE}"
@@ -129,9 +133,11 @@ if ! gzip -dc "$TMP_FILE" 2>>"$LOG_FILE" | awk '
   /PostgreSQL database dump/ { has_header = 1 }
   /play_matches/ { has_play_matches = 1 }
   /alembic_version/ { has_alembic = 1 }
-  END { exit !(has_header && has_play_matches && has_alembic) }
+  /CREATE TABLE public\.ics_puzzles/ { has_puzzles_schema = 1 }
+  /COPY public\.ics_puzzles / { has_puzzles_data = 1 }
+  END { exit !(has_header && has_play_matches && has_alembic && has_puzzles_schema && !has_puzzles_data) }
 '; then
-  log "ERROR: dump verification failed (missing required PostgreSQL/schema markers)"
+  log "ERROR: dump verification failed (missing required PostgreSQL/schema markers or unexpected ics_puzzles data)"
   notify_failure "chesswiz-play backup FAILED" "dump verification failed — see ${LOG_FILE}"
   exit 1
 fi

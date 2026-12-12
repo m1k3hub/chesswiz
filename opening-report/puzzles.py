@@ -29,9 +29,10 @@ from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy import create_engine, delete, func, select
+from sqlalchemy import create_engine, delete, exists, func, literal, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -42,6 +43,7 @@ from db.models import (
     IcsPuzzle,
     IcsPuzzleAttempt,
     IcsPuzzleRun,
+    IcsPuzzleThemeCount,
 )
 from db.play_state import PlayStateStore, sync_url
 
@@ -51,9 +53,18 @@ router = APIRouter(prefix="/api/puzzles", tags=["puzzles"])
 
 _PUZZLE_TABLES = [
     IcsPuzzle.__table__,
+    IcsPuzzleThemeCount.__table__,
     IcsPuzzleAttempt.__table__,
     IcsPuzzleRun.__table__,
 ]
+
+THEME_TOTAL_KEY = "__total__"
+THEMES_CACHE_TTL_SEC = 300.0
+_BASE62_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+_PIVOT_MIN_RATING = 500
+_PIVOT_MAX_RATING = 2900
+_CANDIDATE_BATCH_SIZE = 48
+_RARE_THEME_THRESHOLD = 150_000
 
 STORM_BASE_DURATION_SEC = 180
 STORM_WRONG_PENALTY_SEC = 10
@@ -136,6 +147,94 @@ def _today_utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
+def _random_id_pivot() -> str:
+    return "".join(random.choices(_BASE62_CHARS, k=5))
+
+
+def _clamp_rating_pivot_bounds(lo: int, hi: int) -> tuple[int, int]:
+    if lo <= _PIVOT_MAX_RATING and hi >= _PIVOT_MIN_RATING:
+        plo = max(lo, _PIVOT_MIN_RATING)
+        phi = min(hi, _PIVOT_MAX_RATING)
+        if plo <= phi:
+            return plo, phi
+    return lo, hi
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _theme_filter_clause(dialect_name: str, clean_theme: str):
+    """Build a portable exact-token theme predicate using GIN FTS on PostgreSQL."""
+    if dialect_name == "postgresql":
+        # Literal 'simple' MUST stay inline (not bound) so Postgres matches the
+        # expression index `ix_ics_puzzles_themes_tsv` on `to_tsvector('simple', themes)`.
+        return text(
+            "to_tsvector('simple', ics_puzzles.themes) @@ plainto_tsquery('simple', :_puz_theme)"
+        ).bindparams(_puz_theme=clean_theme)
+    escaped = _escape_like(clean_theme)
+    return (
+        literal(" ").op("||")(IcsPuzzle.themes).op("||")(literal(" "))
+    ).like(f"% {escaped} %", escape="\\")
+
+
+def refresh_theme_counts_for_engine(engine: Engine) -> dict[str, int]:
+    """Recompute and atomically persist ``ics_puzzle_theme_counts`` from ``ics_puzzles``.
+
+    On PostgreSQL 16 this runs in a single server-side ``string_to_table`` aggregation
+    (taking only a few seconds even at 5M+ rows). On SQLite/tests it streams ``themes``
+    in Python and bulk-writes the summary table.
+    """
+    dialect = engine.dialect.name
+    if dialect == "postgresql":
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM ics_puzzle_theme_counts"))
+            conn.execute(
+                text(
+                    "INSERT INTO ics_puzzle_theme_counts (theme, count) "
+                    "SELECT :total_key, COUNT(*)::int FROM ics_puzzles HAVING COUNT(*) > 0 "
+                    "UNION ALL "
+                    "SELECT t.theme, COUNT(*)::int "
+                    "FROM ics_puzzles p, LATERAL string_to_table(p.themes, ' ') AS t(theme) "
+                    "WHERE t.theme <> '' "
+                    "GROUP BY t.theme"
+                ),
+                {"total_key": THEME_TOTAL_KEY},
+            )
+            rows = conn.execute(
+                select(IcsPuzzleThemeCount.theme, IcsPuzzleThemeCount.count)
+            ).all()
+        total = 0
+        theme_kinds = 0
+        for tid, cnt in rows:
+            if tid == THEME_TOTAL_KEY:
+                total = int(cnt)
+            else:
+                theme_kinds += 1
+        return {"total": total, "themes": theme_kinds}
+
+    counts: dict[str, int] = {}
+    total = 0
+    with engine.connect() as conn:
+        result = conn.execute(select(IcsPuzzle.themes))
+        for (raw,) in result:
+            total += 1
+            for token in str(raw or "").split():
+                counts[token] = counts.get(token, 0) + 1
+
+    insert_rows: list[dict[str, Any]] = []
+    if total > 0:
+        insert_rows.append({"theme": THEME_TOTAL_KEY, "count": total})
+        for tid, cnt in counts.items():
+            insert_rows.append({"theme": tid[:64], "count": int(cnt)})
+
+    with engine.begin() as conn:
+        conn.execute(delete(IcsPuzzleThemeCount))
+        if insert_rows:
+            conn.execute(IcsPuzzleThemeCount.__table__.insert(), insert_rows)
+    return {"total": total, "themes": len(counts)}
+
+
 def default_seed_path() -> Path:
     """Locate bundled ``puzzles_seed.json`` (works both locally and in Docker containers).
 
@@ -215,6 +314,8 @@ class PuzzleService:
         self.account_service = account_service
         self._run_states: dict[str, _RunRuntimeState] = {}
         self._run_lock = threading.Lock()
+        self._themes_lock = threading.Lock()
+        self._themes_cache: tuple[float, dict[str, Any], dict[str, int]] | None = None
         self._configure_engine(database_url=database_url, play_store=play_store)
 
     def _configure_engine(
@@ -294,12 +395,18 @@ class PuzzleService:
                 Base.metadata.create_all(self.engine, tables=_PUZZLE_TABLES)
         elif self.engine is None:
             self._configure_engine(play_store=play_store)
+        self.invalidate_themes_cache()
 
     @property
     def enabled(self) -> bool:
         return self._session_factory is not None
 
+    def invalidate_themes_cache(self) -> None:
+        with self._themes_lock:
+            self._themes_cache = None
+
     def close(self) -> None:
+        self.invalidate_themes_cache()
         with self._run_lock:
             self._run_states.clear()
         if self.engine is not None and self._owns_engine:
@@ -310,6 +417,7 @@ class PuzzleService:
 
     def reset(self, *, keep_puzzles: bool = False) -> None:
         """Clear puzzle attempts/runs (and optionally puzzles) between tests."""
+        self.invalidate_themes_cache()
         with self._run_lock:
             self._run_states.clear()
         if self._session_factory is None:
@@ -318,9 +426,28 @@ class PuzzleService:
             session.execute(delete(IcsPuzzleAttempt))
             session.execute(delete(IcsPuzzleRun))
             if not keep_puzzles:
+                session.execute(delete(IcsPuzzleThemeCount))
                 session.execute(delete(IcsPuzzle))
 
     # ---- Seeding ----
+
+    def _dialect_name(self, session=None) -> str:
+        if self.engine is not None:
+            return str(self.engine.dialect.name)
+        if session is not None:
+            bind = session.get_bind()
+            if bind is not None:
+                return str(bind.dialect.name)
+        return "sqlite"
+
+    def _has_puzzles(self, session) -> bool:
+        return session.execute(select(IcsPuzzle.id).limit(1)).scalar_one_or_none() is not None
+
+    def has_puzzles(self) -> bool:
+        if self._session_factory is None:
+            return False
+        with self._session_factory() as session:
+            return self._has_puzzles(session)
 
     def puzzle_count(self) -> int:
         if self._session_factory is None:
@@ -328,12 +455,19 @@ class PuzzleService:
         with self._session_factory() as session:
             return int(session.execute(select(func.count()).select_from(IcsPuzzle)).scalar_one())
 
+    def refresh_theme_counts(self) -> dict[str, int]:
+        if self.engine is None:
+            return {"total": 0, "themes": 0}
+        res = refresh_theme_counts_for_engine(self.engine)
+        self.invalidate_themes_cache()
+        return res
+
     def seed_if_empty(self, seed_path: str | Path | None = None) -> int:
         """Populate ``ics_puzzles`` from ``puzzles_seed.json`` when the table is empty."""
         if self._session_factory is None or self.engine is None:
             return 0
         try:
-            if self.puzzle_count() > 0:
+            if self.has_puzzles():
                 return 0
         except Exception as exc:
             log.warning("Could not query ics_puzzles during auto-seed check: %s", exc)
@@ -395,24 +529,59 @@ class PuzzleService:
                     for r in rows:
                         if session.get(IcsPuzzle, r["id"]) is None:
                             session.add(IcsPuzzle(**r))
+        self.refresh_theme_counts()
         log.info("Auto-seeded %d tactical puzzles from %s", len(rows), path)
         return len(rows)
 
     # ---- Queries ----
 
-    def list_themes(self) -> dict[str, Any]:
+    def _load_themes_cached(self) -> tuple[dict[str, Any], dict[str, int]]:
+        now = time.monotonic()
+        with self._themes_lock:
+            cached = self._themes_cache
+            if cached is not None and now < cached[0]:
+                return cached[1], cached[2]
+
         assert self._session_factory is not None
         with self._session_factory() as session:
-            rows = session.execute(select(IcsPuzzle.themes)).scalars().all()
+            rows = session.execute(
+                select(IcsPuzzleThemeCount.theme, IcsPuzzleThemeCount.count)
+            ).all()
+            if not rows and self._has_puzzles(session):
+                # First read after upgrading a pre-populated DB (e.g. 170 seed rows)
+                # before the bulk importer has populated `ics_puzzle_theme_counts`.
+                if self.engine is not None:
+                    refresh_theme_counts_for_engine(self.engine)
+                    rows = session.execute(
+                        select(IcsPuzzleThemeCount.theme, IcsPuzzleThemeCount.count)
+                    ).all()
+
+        total = 0
         counts: dict[str, int] = {}
-        for raw in rows:
-            for token in str(raw or "").split():
-                counts[token] = counts.get(token, 0) + 1
+        for tid, cnt in rows:
+            t_str = str(tid)
+            c_int = int(cnt)
+            if t_str == THEME_TOTAL_KEY:
+                total = c_int
+            elif c_int > 0:
+                counts[t_str] = c_int
+
         themes = [
             {"id": tid, "label": theme_label(tid), "count": cnt}
             for tid, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
         ]
-        return {"themes": themes, "total": len(rows)}
+        if total == 0 and counts:
+            total = max(counts.values())
+
+        payload = {"themes": themes, "total": total}
+        lower_counts = {tid.lower(): cnt for tid, cnt in counts.items()}
+        with self._themes_lock:
+            self._themes_cache = (time.monotonic() + THEMES_CACHE_TTL_SEC, payload, lower_counts)
+        return payload, lower_counts
+
+    def list_themes(self) -> dict[str, Any]:
+        payload, _ = self._load_themes_cached()
+        return payload
 
     def get_puzzle(self, puzzle_id: str) -> dict[str, Any] | None:
         if not puzzle_id or len(puzzle_id) > 64:
@@ -455,23 +624,43 @@ class PuzzleService:
                 select(IcsPuzzle).where(IcsPuzzle.daily_date == date_str).limit(1)
             ).scalar_one_or_none()
             if row is None:
-                # Prefer a balanced daily puzzle in 1100..1950, falling back to any puzzle.
-                candidates = session.execute(
+                # Deterministic O(log N) keyset pivot on ix_ics_puzzles_rating_id (1100..1950),
+                # with wrap-around and any-rating fallbacks (never scans/offsets millions of rows).
+                digest = hashlib.sha256(date_str.encode("utf-8")).digest()
+                r_pivot = 1100 + (int.from_bytes(digest[:4], "big") % 851)
+                id_pivot = "".join(_BASE62_CHARS[b % 62] for b in digest[4:9])
+
+                row = session.execute(
                     select(IcsPuzzle)
-                    .where((IcsPuzzle.rating >= 1100) & (IcsPuzzle.rating <= 1950))
-                    .order_by(IcsPuzzle.id.asc())
-                ).scalars().all()
-                if not candidates:
-                    candidates = session.execute(
-                        select(IcsPuzzle).order_by(IcsPuzzle.id.asc())
-                    ).scalars().all()
-                if not candidates:
+                    .where(
+                        (IcsPuzzle.rating >= 1100)
+                        & (IcsPuzzle.rating <= 1950)
+                        & (tuple_(IcsPuzzle.rating, IcsPuzzle.id) >= (r_pivot, id_pivot))
+                    )
+                    .order_by(IcsPuzzle.rating.asc(), IcsPuzzle.id.asc())
+                    .limit(1)
+                ).scalar_one_or_none()
+
+                if row is None:
+                    row = session.execute(
+                        select(IcsPuzzle)
+                        .where((IcsPuzzle.rating >= 1100) & (IcsPuzzle.rating <= 1950))
+                        .order_by(IcsPuzzle.rating.asc(), IcsPuzzle.id.asc())
+                        .limit(1)
+                    ).scalar_one_or_none()
+
+                if row is None:
+                    row = session.execute(
+                        select(IcsPuzzle)
+                        .order_by(IcsPuzzle.rating.asc(), IcsPuzzle.id.asc())
+                        .limit(1)
+                    ).scalar_one_or_none()
+
+                if row is None:
                     raise HTTPException(
                         status_code=503,
                         detail={"code": "no_puzzles", "message": "No puzzles available"},
                     )
-                digest = int(hashlib.sha256(date_str.encode("utf-8")).hexdigest(), 16)
-                row = candidates[digest % len(candidates)]
                 row.daily_date = date_str
 
             already_solved = False
@@ -498,7 +687,8 @@ class PuzzleService:
     def _matches_theme(self, row_themes: str, theme: str | None) -> bool:
         if not theme or theme.lower() == "all":
             return True
-        return theme in str(row_themes or "").split()
+        want = theme.lower()
+        return any(tok.lower() == want for tok in str(row_themes or "").split())
 
     def _user_rating_summary(self, user_id: str | None, is_account: bool) -> dict[str, int] | None:
         if not user_id or not is_account or self.account_service is None:
@@ -513,6 +703,138 @@ class PuzzleService:
             "rd": int(pr.get("rd", 350)),
             "games": int(pr.get("games", 0)),
         }
+
+    def _has_theme_puzzle(self, session, clean_theme: str) -> bool:
+        dialect = self._dialect_name(session)
+        row_id = session.execute(
+            select(IcsPuzzle.id)
+            .where(_theme_filter_clause(dialect, clean_theme))
+            .limit(1)
+        ).scalar_one_or_none()
+        return row_id is not None
+
+    def _filter_unattempted(
+        self,
+        session,
+        candidates: list[IcsPuzzle],
+        viewer_id: str | None,
+    ) -> list[IcsPuzzle]:
+        if not viewer_id or not candidates:
+            return candidates
+        cand_ids = [str(r.id) for r in candidates]
+        attempted = set(
+            session.execute(
+                select(IcsPuzzleAttempt.puzzle_id).where(
+                    (IcsPuzzleAttempt.user_id == viewer_id)
+                    & (IcsPuzzleAttempt.puzzle_id.in_(cand_ids))
+                )
+            ).scalars().all()
+        )
+        if not attempted:
+            return candidates
+        return [r for r in candidates if str(r.id) not in attempted]
+
+    def _sample_candidates(
+        self,
+        session,
+        *,
+        lo: int,
+        hi: int,
+        theme: str | None = None,
+        excluded: set[str] | None = None,
+        exclude_attempted_user: str | None = None,
+        limit: int = _CANDIDATE_BATCH_SIZE,
+        theme_count: int | None = None,
+    ) -> list[IcsPuzzle]:
+        """Fetch up to ``limit`` randomized candidates in ``[lo, hi]`` using indexes only."""
+        dialect = self._dialect_name(session)
+        common_filters: list[Any] = []
+        if theme:
+            common_filters.append(_theme_filter_clause(dialect, theme))
+        if excluded and len(excluded) <= 200:
+            common_filters.append(IcsPuzzle.id.notin_(excluded))
+        if exclude_attempted_user:
+            common_filters.append(
+                ~exists(
+                    select(1).where(
+                        (IcsPuzzleAttempt.user_id == exclude_attempted_user)
+                        & (IcsPuzzleAttempt.puzzle_id == IcsPuzzle.id)
+                    )
+                )
+            )
+
+        plo, phi = _clamp_rating_pivot_bounds(lo, hi)
+        r_pivot = random.randint(plo, phi)
+        id_pivot = _random_id_pivot()
+
+        raw_rows: list[IcsPuzzle] = []
+
+        # On PostgreSQL with a rare/medium theme (<150k rows), avoid ORDER BY (rating, id)
+        # over a wide rating band so the planner uses GIN `ix_ics_puzzles_themes_tsv` +
+        # narrow BitmapAnd on rating (or GIN-only scan for very rare themes) in <20ms.
+        if (
+            dialect == "postgresql"
+            and theme is not None
+            and theme_count is not None
+            and theme_count < _RARE_THEME_THRESHOLD
+        ):
+            if (phi - plo) >= 20 and theme_count >= 5_000:
+                sub_w = 8 if theme_count >= 30_000 else (12 if theme_count >= 10_000 else 20)
+                sub_lo = max(lo, min(r_pivot, phi - sub_w))
+                sub_hi = min(hi, sub_lo + sub_w)
+                raw_rows = list(
+                    session.execute(
+                        select(IcsPuzzle)
+                        .where(*common_filters)
+                        .where((IcsPuzzle.rating >= sub_lo) & (IcsPuzzle.rating <= sub_hi))
+                        .limit(limit)
+                    ).scalars().all()
+                )
+            if len(raw_rows) < min(limit, 8):
+                # Force GIN index scan on themes_tsv (via `rating + 0`) rather than letting
+                # the planner scan thousands of rating-index rows for a rare theme.
+                rating_expr = IcsPuzzle.rating + 0
+                raw_rows = list(
+                    session.execute(
+                        select(IcsPuzzle)
+                        .where(*common_filters)
+                        .where((rating_expr >= lo) & (rating_expr <= hi))
+                        .limit(limit)
+                    ).scalars().all()
+                )
+        else:
+            range_filters = [IcsPuzzle.rating >= lo, IcsPuzzle.rating <= hi, *common_filters]
+            q1 = (
+                select(IcsPuzzle)
+                .where(*range_filters)
+                .where(tuple_(IcsPuzzle.rating, IcsPuzzle.id) >= (r_pivot, id_pivot))
+                .order_by(IcsPuzzle.rating.asc(), IcsPuzzle.id.asc())
+                .limit(limit)
+            )
+            raw_rows = list(session.execute(q1).scalars().all())
+            if len(raw_rows) < limit:
+                q2 = (
+                    select(IcsPuzzle)
+                    .where(*range_filters)
+                    .where(tuple_(IcsPuzzle.rating, IcsPuzzle.id) < (r_pivot, id_pivot))
+                    .order_by(IcsPuzzle.rating.asc(), IcsPuzzle.id.asc())
+                    .limit(limit - len(raw_rows))
+                )
+                raw_rows.extend(session.execute(q2).scalars().all())
+
+        seen_ids: set[str] = set()
+        out: list[IcsPuzzle] = []
+        for row in raw_rows:
+            pid = str(row.id)
+            if pid in seen_ids:
+                continue
+            if excluded and pid in excluded:
+                continue
+            if theme and not self._matches_theme(str(row.themes), theme):
+                continue
+            seen_ids.add(pid)
+            out.append(row)
+        return out
 
     def get_next_puzzle(
         self,
@@ -536,62 +858,154 @@ class PuzzleService:
         excluded = set(exclude_ids or set())
 
         assert self._session_factory is not None
-        with self._session_factory() as session:
-            all_rows = session.execute(select(IcsPuzzle)).scalars().all()
-            if not all_rows:
-                raise HTTPException(
-                    status_code=503,
-                    detail={"code": "no_puzzles", "message": "No puzzles available"},
-                )
 
-            attempted_ids: set[str] = set()
-            if viewer_id:
-                attempted_ids = set(
-                    session.execute(
-                        select(IcsPuzzleAttempt.puzzle_id).where(IcsPuzzleAttempt.user_id == viewer_id)
-                    ).scalars().all()
-                )
-
-        # Filter by theme first.
-        theme_rows = [r for r in all_rows if self._matches_theme(str(r.themes), clean_theme)]
-        if not theme_rows:
+        if clean_theme and (any(ch.isspace() for ch in clean_theme) or len(clean_theme) > 64):
+            with self._session_factory() as session:
+                if not self._has_puzzles(session):
+                    raise HTTPException(
+                        status_code=503,
+                        detail={"code": "no_puzzles", "message": "No puzzles available"},
+                    )
             raise HTTPException(
                 status_code=404,
                 detail={"code": "no_matching_puzzles", "message": f"No puzzles found for theme '{clean_theme}'"},
             )
 
-        # Explicit rating bounds vs adaptive window around user's puzzle rating.
-        if min_rating is not None or max_rating is not None:
-            lo = min_rating if min_rating is not None else 0
-            hi = max_rating if max_rating is not None else 4000
-            ranged = [r for r in theme_rows if lo <= int(r.rating) <= hi]
-            if not ranged:
-                raise HTTPException(
-                    status_code=404,
-                    detail={
-                        "code": "no_matching_puzzles",
-                        "message": f"No puzzles found in rating range {lo}-{hi}",
-                    },
+        theme_count: int | None = None
+        if clean_theme:
+            _, lower_counts = self._load_themes_cached()
+            theme_count = lower_counts.get(clean_theme.lower())
+
+        chosen: IcsPuzzle | None = None
+        with self._session_factory() as session:
+            # Explicit rating bounds vs adaptive window around user's puzzle rating.
+            if min_rating is not None or max_rating is not None:
+                lo = min_rating if min_rating is not None else 0
+                hi = max_rating if max_rating is not None else 4000
+                cands = self._sample_candidates(
+                    session,
+                    lo=lo,
+                    hi=hi,
+                    theme=clean_theme,
+                    excluded=excluded,
+                    theme_count=theme_count,
                 )
-            pool = [r for r in ranged if r.id not in excluded and r.id not in attempted_ids]
-            if not pool:
-                pool = [r for r in ranged if r.id not in excluded]
-            if not pool:
-                pool = ranged
-            chosen = random.choice(pool)
-        else:
-            # Adaptive rating window widening: +-150 -> +-300 -> +-600 -> all.
-            chosen = None
-            for spread in (150, 300, 600, 1200, 5000):
-                lo, hi = target_rating - spread, target_rating + spread
-                band = [r for r in theme_rows if lo <= int(r.rating) <= hi]
-                fresh = [r for r in band if r.id not in excluded and r.id not in attempted_ids]
-                if fresh:
-                    chosen = random.choice(fresh)
-                    break
-            if chosen is None:
-                unexcluded = [r for r in theme_rows if r.id not in excluded]
-                chosen = random.choice(unexcluded or theme_rows)
+                if cands:
+                    fresh = self._filter_unattempted(session, cands, viewer_id)
+                    if fresh:
+                        chosen = random.choice(fresh)
+                    elif viewer_id:
+                        fresh2 = self._sample_candidates(
+                            session,
+                            lo=lo,
+                            hi=hi,
+                            theme=clean_theme,
+                            excluded=excluded,
+                            exclude_attempted_user=viewer_id,
+                            theme_count=theme_count,
+                        )
+                        chosen = random.choice(fresh2) if fresh2 else random.choice(cands)
+                    else:
+                        chosen = random.choice(cands)
+                elif excluded:
+                    cands_any = self._sample_candidates(
+                        session,
+                        lo=lo,
+                        hi=hi,
+                        theme=clean_theme,
+                        excluded=None,
+                        theme_count=theme_count,
+                    )
+                    if cands_any:
+                        chosen = random.choice(cands_any)
+
+                if chosen is None:
+                    if not self._has_puzzles(session):
+                        raise HTTPException(
+                            status_code=503,
+                            detail={"code": "no_puzzles", "message": "No puzzles available"},
+                        )
+                    if clean_theme and not self._has_theme_puzzle(session, clean_theme):
+                        raise HTTPException(
+                            status_code=404,
+                            detail={
+                                "code": "no_matching_puzzles",
+                                "message": f"No puzzles found for theme '{clean_theme}'",
+                            },
+                        )
+                    raise HTTPException(
+                        status_code=404,
+                        detail={
+                            "code": "no_matching_puzzles",
+                            "message": f"No puzzles found in rating range {lo}-{hi}",
+                        },
+                    )
+            else:
+                # Adaptive rating window widening: +-150 -> +-300 -> +-600 -> +-1200 -> all.
+                fallback_unexcluded: IcsPuzzle | None = None
+                for spread in (150, 300, 600, 1200, 5000):
+                    lo, hi = target_rating - spread, target_rating + spread
+                    cands = self._sample_candidates(
+                        session,
+                        lo=lo,
+                        hi=hi,
+                        theme=clean_theme,
+                        excluded=excluded,
+                        theme_count=theme_count,
+                    )
+                    if not cands:
+                        continue
+                    if fallback_unexcluded is None:
+                        fallback_unexcluded = random.choice(cands)
+                    fresh = self._filter_unattempted(session, cands, viewer_id)
+                    if fresh:
+                        chosen = random.choice(fresh)
+                        break
+                    if viewer_id:
+                        fresh2 = self._sample_candidates(
+                            session,
+                            lo=lo,
+                            hi=hi,
+                            theme=clean_theme,
+                            excluded=excluded,
+                            exclude_attempted_user=viewer_id,
+                            theme_count=theme_count,
+                        )
+                        if fresh2:
+                            chosen = random.choice(fresh2)
+                            break
+
+                if chosen is None:
+                    chosen = fallback_unexcluded
+                if chosen is None and excluded:
+                    cands_any = self._sample_candidates(
+                        session,
+                        lo=0,
+                        hi=5000,
+                        theme=clean_theme,
+                        excluded=None,
+                        theme_count=theme_count,
+                    )
+                    if cands_any:
+                        chosen = random.choice(cands_any)
+                if chosen is None:
+                    if not self._has_puzzles(session):
+                        raise HTTPException(
+                            status_code=503,
+                            detail={"code": "no_puzzles", "message": "No puzzles available"},
+                        )
+                    if clean_theme:
+                        raise HTTPException(
+                            status_code=404,
+                            detail={
+                                "code": "no_matching_puzzles",
+                                "message": f"No puzzles found for theme '{clean_theme}'",
+                            },
+                        )
+                    raise HTTPException(
+                        status_code=503,
+                        detail={"code": "no_puzzles", "message": "No puzzles available"},
+                    )
 
         return {
             "puzzle": _build_puzzle_payload(chosen),
@@ -878,19 +1292,21 @@ class PuzzleService:
     # ---- Streak & Storm Runs ----
 
     def _pick_run_puzzle(self, session, solved_count: int, seen_ids: set[str]) -> IcsPuzzle | None:
-        """Select the next escalating unseen puzzle for a Streak/Storm run."""
+        """Select the next escalating unseen puzzle for a Streak/Storm run using indexed pivot."""
         # Start around 950..1050 and climb +75 per solve up to ~2450.
         target = min(2450, 950 + int(solved_count) * 75)
-        all_rows = session.execute(select(IcsPuzzle)).scalars().all()
-        unseen = [r for r in all_rows if r.id not in seen_ids]
-        if not unseen:
-            return None
         for spread in (120, 220, 400, 800, 5000):
             lo, hi = target - spread, target + spread
-            band = [r for r in unseen if lo <= int(r.rating) <= hi]
-            if band:
-                return random.choice(band)
-        return random.choice(unseen)
+            cands = self._sample_candidates(
+                session,
+                lo=lo,
+                hi=hi,
+                excluded=seen_ids,
+                limit=32,
+            )
+            if cands:
+                return random.choice(cands)
+        return None
 
     def start_run(self, *, viewer_id: str, mode: str) -> dict[str, Any]:
         norm_mode = (mode or "").strip().lower()
@@ -1035,6 +1451,7 @@ class PuzzleService:
                     IcsPuzzleRun.solved_count.desc(),
                     IcsPuzzleRun.finished_at.asc(),
                 )
+                .limit(max(cap * 10, 500))
             ).scalars().all()
 
         # Resolve registered account usernames via AccountService (best run per registered user).

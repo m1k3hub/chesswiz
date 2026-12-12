@@ -138,7 +138,7 @@ def test_alembic_0008_upgrade_downgrade_sqlite_and_postgres_sql(
         insp = sa.inspect(engine)
         assert PHASE4_TABLES <= set(insp.get_table_names())
         with engine.begin() as conn:
-            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0008_phase4_ics"
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0009_puzzle_scale_indexes"
 
         command.downgrade(cfg, "0007_phase3_puzzles")
         insp2 = sa.inspect(engine)

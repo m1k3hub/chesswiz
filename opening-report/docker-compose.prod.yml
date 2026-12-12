@@ -12,6 +12,7 @@ services:
       # 2 behind Cloudflare Tunnel/CDN + bundled nginx; set to 1 behind nginx alone.
       SCIDB_TRUST_PROXY_HOPS: "${SCIDB_TRUST_PROXY_HOPS:-2}"
       SCIDB_GUEST_SECRET: "${SCIDB_GUEST_SECRET:-}"
+      SCIDB_MODERATOR_USERNAMES: "${SCIDB_MODERATOR_USERNAMES:-}"
       DATABASE_URL: "postgresql://${POSTGRES_USER:-scidb}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-scidb}"
       PLAY_DATABASE_URL: "postgresql+psycopg2://${POSTGRES_USER:-scidb}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-scidb}"
       BILLING_DATABASE_URL: "postgresql+psycopg2://${POSTGRES_USER:-scidb}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-scidb}"
