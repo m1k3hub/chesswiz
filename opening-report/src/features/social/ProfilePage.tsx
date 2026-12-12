@@ -186,7 +186,9 @@ export function ProfilePage({
 
   const handleSelectPerfCard = useCallback((perf: PerfKey) => {
     setSelectedChartPerf(perf);
-    setArchivePerfFilter(perf);
+    if (perf !== 'puzzle') {
+      setArchivePerfFilter(perf);
+    }
   }, []);
 
   const handleOpenMatchFromChart = useCallback(
@@ -446,14 +448,25 @@ export function ProfilePage({
                   </div>
                   <div className="social-perf-card-bottom">
                     <span>
-                      {stat.games} {stat.games === 1 ? 'game' : 'games'}
+                      {perf === 'puzzle'
+                        ? `${stat.games} ${stat.games === 1 ? 'puzzle' : 'puzzles'}`
+                        : `${stat.games} ${stat.games === 1 ? 'game' : 'games'}`}
                     </span>
                     <span className="social-perf-rd">RD ±{stat.rd}</span>
                   </div>
                   <div className="social-perf-wdl">
-                    <span className="wdl-w">{stat.wins}W</span>
-                    <span className="wdl-d">{stat.draws}D</span>
-                    <span className="wdl-l">{stat.losses}L</span>
+                    {perf === 'puzzle' ? (
+                      <>
+                        <span className="wdl-w">{stat.wins}✓</span>
+                        <span className="wdl-l">{stat.losses}✗</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="wdl-w">{stat.wins}W</span>
+                        <span className="wdl-d">{stat.draws}D</span>
+                        <span className="wdl-l">{stat.losses}L</span>
+                      </>
+                    )}
                   </div>
                 </button>
               );

@@ -20,13 +20,21 @@ const api = createApiClient();
 
 export interface HeaderProps {
   onOpenAuth?: (tab: AuthModalTab) => void;
+  puzzlesActive?: boolean;
+  onNavigatePuzzles?: () => void;
+  onLeavePuzzles?: () => void;
 }
 
 /**
- * Header — Lichess-inspired top navigation bar for Chesswiz Play, Profiles,
- * Leaderboards, Friends, Incoming Challenges, Account Auth, and Analysis.
+ * Header — Lichess-inspired top navigation bar for Chesswiz Play, Puzzles,
+ * Profiles, Leaderboards, Friends, Incoming Challenges, Account Auth, and Analysis.
  */
-export default function Header({ onOpenAuth }: HeaderProps) {
+export default function Header({
+  onOpenAuth,
+  puzzlesActive = false,
+  onNavigatePuzzles,
+  onLeavePuzzles,
+}: HeaderProps) {
   const { isAuthenticated } = useAuth();
   const account = useAccount();
   const authEnabled = isAuthEnabled();
@@ -124,10 +132,12 @@ export default function Header({ onOpenAuth }: HeaderProps) {
   };
 
   const handleOpenPlay = () => {
+    onLeavePuzzles?.();
     const store = useWorkspaceStore.getState();
     // If temporarily away while in an active game, jump straight back to it.
     if (
-      (appRoute.kind === 'analysis' ||
+      (puzzlesActive ||
+        appRoute.kind === 'analysis' ||
         appRoute.kind === 'tv' ||
         appRoute.kind === 'players' ||
         appRoute.kind === 'friends' ||
@@ -146,6 +156,23 @@ export default function Header({ onOpenAuth }: HeaderProps) {
     navigateToRoute({ kind: 'play' });
   };
 
+  const handleOpenPuzzles = () => {
+    if (onNavigatePuzzles) {
+      onNavigatePuzzles();
+      return;
+    }
+    if (typeof window !== 'undefined' && window.history) {
+      try {
+        window.history.pushState({ puzzlesSubRoute: '' }, '', '/puzzles');
+      } catch {
+        // Ignore history restrictions in non-HTTP test environments.
+      }
+    }
+    window.dispatchEvent(
+      new CustomEvent('scidb:navigate-puzzles', { detail: { subRoute: '' } }),
+    );
+  };
+
   const handleAcceptChallenge = async (ch: PlayChallenge) => {
     if (challengeBusyId) return;
     setChallengeBusyId(ch.id);
@@ -158,6 +185,7 @@ export default function Header({ onOpenAuth }: HeaderProps) {
       store.setActiveMatch(match);
       store.setActiveMatchMoves([]);
       setChallengesOpen(false);
+      onLeavePuzzles?.();
       navigateToRoute({ kind: 'game', matchId: match.id });
       toast('Challenge accepted — game starting!', 'success');
     } catch (e) {
@@ -190,13 +218,16 @@ export default function Header({ onOpenAuth }: HeaderProps) {
   };
 
   const playNavActive =
+    !puzzlesActive &&
     activePlayMode === 'play' &&
     (appRoute.kind === 'play' || appRoute.kind === 'game' || appRoute.kind === 'challenge');
-  const tvNavActive = appRoute.kind === 'tv';
-  const playersNavActive = appRoute.kind === 'players';
-  const friendsNavActive = appRoute.kind === 'friends';
-  const analysisNavActive = activePlayMode === 'analysis';
+  const puzzlesNavActive = puzzlesActive;
+  const tvNavActive = !puzzlesActive && appRoute.kind === 'tv';
+  const playersNavActive = !puzzlesActive && appRoute.kind === 'players';
+  const friendsNavActive = !puzzlesActive && appRoute.kind === 'friends';
+  const analysisNavActive = !puzzlesActive && activePlayMode === 'analysis';
   const showZenToggle =
+    !puzzlesActive &&
     activePlayMode === 'play' &&
     (appRoute.kind === 'play' || appRoute.kind === 'game' || appRoute.kind === 'tv') &&
     Boolean(activeMatch);
@@ -222,6 +253,7 @@ export default function Header({ onOpenAuth }: HeaderProps) {
         <button
           type="button"
           className={`top-nav-item ${playNavActive ? 'active' : ''}`}
+          aria-current={playNavActive ? 'page' : undefined}
           title="Play Lobby"
           onClick={handleOpenPlay}
         >
@@ -230,17 +262,34 @@ export default function Header({ onOpenAuth }: HeaderProps) {
         </button>
         <button
           type="button"
+          className={`top-nav-item ${puzzlesNavActive ? 'active' : ''}`}
+          aria-current={puzzlesNavActive ? 'page' : undefined}
+          title="Tactical Puzzles, Daily, Streak & Storm"
+          onClick={handleOpenPuzzles}
+        >
+          Puzzles
+        </button>
+        <button
+          type="button"
           className={`top-nav-item ${tvNavActive ? 'active' : ''}`}
+          aria-current={tvNavActive ? 'page' : undefined}
           title="Featured Live Games & TV"
-          onClick={() => navigateToRoute({ kind: 'tv' })}
+          onClick={() => {
+            onLeavePuzzles?.();
+            navigateToRoute({ kind: 'tv' });
+          }}
         >
           TV
         </button>
         <button
           type="button"
           className={`top-nav-item ${playersNavActive ? 'active' : ''}`}
+          aria-current={playersNavActive ? 'page' : undefined}
           title="Leaderboards & Player Search"
-          onClick={() => navigateToRoute({ kind: 'players' })}
+          onClick={() => {
+            onLeavePuzzles?.();
+            navigateToRoute({ kind: 'players' });
+          }}
         >
           Players
         </button>
@@ -248,8 +297,12 @@ export default function Header({ onOpenAuth }: HeaderProps) {
           <button
             type="button"
             className={`top-nav-item ${friendsNavActive ? 'active' : ''}`}
+            aria-current={friendsNavActive ? 'page' : undefined}
             title="Friends & Following"
-            onClick={() => navigateToRoute({ kind: 'friends' })}
+            onClick={() => {
+              onLeavePuzzles?.();
+              navigateToRoute({ kind: 'friends' });
+            }}
           >
             Friends
           </button>
@@ -257,8 +310,12 @@ export default function Header({ onOpenAuth }: HeaderProps) {
         <button
           type="button"
           className={`top-nav-item ${analysisNavActive ? 'active' : ''}`}
-          title="Analysis Board, Opening Report & Databases"
-          onClick={() => navigateToRoute({ kind: 'analysis' })}
+          aria-current={analysisNavActive ? 'page' : undefined}
+          title="Analysis Board, Opening Explorer, Tablebase & Databases"
+          onClick={() => {
+            onLeavePuzzles?.();
+            navigateToRoute({ kind: 'analysis' });
+          }}
         >
           Analysis
         </button>
@@ -309,6 +366,7 @@ export default function Header({ onOpenAuth }: HeaderProps) {
                                 className="player-profile-link"
                                 onClick={() => {
                                   setChallengesOpen(false);
+                                  onLeavePuzzles?.();
                                   navigateToRoute({ kind: 'profile', username: handle });
                                 }}
                               >
@@ -401,6 +459,7 @@ export default function Header({ onOpenAuth }: HeaderProps) {
                   className="header-menu-item"
                   onClick={() => {
                     setAccountMenuOpen(false);
+                    onLeavePuzzles?.();
                     navigateToRoute({ kind: 'profile', username: account.user!.username });
                   }}
                 >
@@ -412,6 +471,7 @@ export default function Header({ onOpenAuth }: HeaderProps) {
                   className="header-menu-item"
                   onClick={() => {
                     setAccountMenuOpen(false);
+                    onLeavePuzzles?.();
                     navigateToRoute({ kind: 'friends' });
                   }}
                 >

@@ -270,6 +270,41 @@ async def tree_query(payload: dict[str, Any]) -> list[dict[str, Any]] | None:
         return None
 
 
+def _syzygy_path_available() -> bool:
+    """Return True iff SCIDB_SYZYGY_PATH is set and includes an existing directory."""
+    raw = os.environ.get("SCIDB_SYZYGY_PATH", "").strip()
+    if not raw:
+        return False
+    for part in raw.split(os.pathsep):
+        candidate = part.strip()
+        if candidate and os.path.isdir(candidate):
+            return True
+    return False
+
+
+async def probe_tablebase(fen: str) -> dict[str, Any] | None:
+    """Probe local Syzygy endgame tablebases via the pooled native TclBridge.
+
+    Returns ``None`` immediately (zero bridge IPC) when ``SCIDB_SYZYGY_PATH`` is
+    unset or does not reference an existing directory. Returns the parsed probe
+    dict when ``available`` is truthy, otherwise ``None``.
+    """
+    if not fen or not isinstance(fen, str) or not _syzygy_path_available():
+        return None
+    try:
+        async with get_bridge_pool().acquire() as bridge:
+            tb_fn = getattr(bridge, "tb_probe", None)
+            if callable(tb_fn):
+                result = await tb_fn(fen)
+            else:
+                result = await bridge._call("POST", "tb_probe", {"fen": fen})
+    except Exception:
+        return None
+    if not isinstance(result, dict) or not result.get("available"):
+        return None
+    return result
+
+
 def _native_uci(fen: str, uci: str) -> str:
     """Translate a king-to-own-castling-rook Chess960 intent into native castling SAN."""
     if uci in ("O-O", "O-O-O"):

@@ -8,9 +8,25 @@
  * listens for.
  */
 
-import { useRef, useCallback } from 'react';
+import { useRef, useCallback, useEffect, useState } from 'react';
 import { isAuthEnabled } from '@/config';
-import ChessBoard, { type ChessBoardHandle, type GameMove } from '@/features/board/ChessBoard';
+import { isValidFen } from '@/lib/validation';
+import { useWorkspaceStore } from '@/state/workspace';
+import ChessBoard, {
+  normalizeFenForChessJs,
+  type ChessBoardHandle,
+  type GameMove,
+} from '@/features/board/ChessBoard';
+
+const DEFAULT_START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+function readInitialPersistedFen(): string | undefined {
+  const persisted = (useWorkspaceStore.getState().currentFen || '').trim();
+  if (!persisted || persisted === DEFAULT_START_FEN) return undefined;
+  const { normalizedFen } = normalizeFenForChessJs(persisted);
+  if (!isValidFen(normalizedFen)) return undefined;
+  return persisted;
+}
 
 export interface GenerateReportDetail {
   moves: GameMove[];
@@ -23,6 +39,54 @@ export interface GenerateReportDetail {
 export default function BoardPanel() {
   const boardRef = useRef<ChessBoardHandle>(null);
   const authEnabled = isAuthEnabled();
+  const [loadedFen, setLoadedFen] = useState<string | undefined>(() => readInitialPersistedFen());
+  const [boardNonce, setBoardNonce] = useState(0);
+
+  // Keep workspace store FEN aligned with the rendered board if a stale/invalid
+  // persisted FEN was ignored on mount (e.g. corrupted localStorage).
+  useEffect(() => {
+    const actualFen = boardRef.current?.getCurrentFen();
+    if (actualFen && useWorkspaceStore.getState().currentFen !== actualFen) {
+      useWorkspaceStore.getState().setCurrentFen(actualFen);
+    }
+  }, []);
+
+  // Listen for programmatic FEN loads (e.g. "Analyze Position" from Puzzles) and
+  // UCI move applications (e.g. clicking a candidate move in Opening Explorer / Tablebase).
+  useEffect(() => {
+    const win = window as unknown as {
+      __scidbApplyMove?: (uci: string) => boolean;
+    };
+    const applyMove = (uci: string): boolean => {
+      const cleaned = (uci || '').trim();
+      if (!cleaned) return false;
+      return boardRef.current?.applyExternalMove(cleaned) ?? false;
+    };
+    win.__scidbApplyMove = applyMove;
+
+    const handleLoadFenEvent = (ev: Event) => {
+      const fen = (ev as CustomEvent<{ fen?: string }>).detail?.fen?.trim();
+      if (!fen) return;
+      setLoadedFen(fen);
+      setBoardNonce((n) => n + 1);
+      useWorkspaceStore.getState().setCurrentFen(fen);
+    };
+
+    const handleApplyMoveEvent = (ev: Event) => {
+      const uci = (ev as CustomEvent<{ uci?: string }>).detail?.uci?.trim();
+      if (uci) applyMove(uci);
+    };
+
+    window.addEventListener('scidb:load-fen', handleLoadFenEvent);
+    window.addEventListener('scidb:apply-move', handleApplyMoveEvent);
+    return () => {
+      window.removeEventListener('scidb:load-fen', handleLoadFenEvent);
+      window.removeEventListener('scidb:apply-move', handleApplyMoveEvent);
+      if (win.__scidbApplyMove === applyMove) {
+        delete win.__scidbApplyMove;
+      }
+    };
+  }, []);
 
   const handleGenerate = useCallback(() => {
     const moves = boardRef.current?.getMoves() ?? [];
@@ -71,7 +135,12 @@ export default function BoardPanel() {
         </div>
       </div>
 
-      <ChessBoard ref={boardRef} onPositionChange={(fen) => window.ScidbWorkspace?.setCurrentFen(fen)} />
+      <ChessBoard
+        key={boardNonce}
+        ref={boardRef}
+        startFen={loadedFen}
+        onPositionChange={(fen) => window.ScidbWorkspace?.setCurrentFen(fen)}
+      />
 
       <div id="report-controls">
         <div className="section-heading">

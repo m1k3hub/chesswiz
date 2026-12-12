@@ -78,6 +78,7 @@ function makeProfilePayload(overrides: Record<string, unknown> = {}) {
       classical: { rating: 1500, rd: 350, games: 0, wins: 0, losses: 0, draws: 0, provisional: true },
       correspondence: { rating: 2100, rd: 90, games: 8, wins: 6, losses: 1, draws: 1, provisional: false },
       chess960: { rating: 1980, rd: 120, games: 2, wins: 1, losses: 1, draws: 0, provisional: true },
+      puzzle: { rating: 2150, rd: 70, games: 25, wins: 19, losses: 6, draws: 0, provisional: false },
     },
     counts: { all: 173, rated: 160, win: 112, loss: 35, draw: 26 },
     followersCount: 14,
@@ -101,6 +102,7 @@ function makeHistoryPayload() {
       classical: [],
       correspondence: [],
       chess960: [],
+      puzzle: [{ ts: 1762100000000, rating: 2150, matchId: null }],
     } satisfies Record<PerfKey, RatingHistoryPoint[]>,
   };
 }
@@ -266,10 +268,14 @@ describe('ProfilePage', () => {
     // Provisional ? suffix on Rapid (3 games, provisional: true) and solid rating on Blitz.
     const blitzCard = container.querySelector('[data-testid="perf-card-blitz"]') as HTMLButtonElement;
     const rapidCard = container.querySelector('[data-testid="perf-card-rapid"]') as HTMLButtonElement;
+    const puzzleCard = container.querySelector('[data-testid="perf-card-puzzle"]') as HTMLButtonElement;
     expect(blitzCard.textContent).toContain('2520');
     expect(blitzCard.textContent).not.toContain('2520?');
     expect(rapidCard.textContent).toContain('2350?');
     expect(rapidCard.textContent).toContain('RD ±145');
+    expect(puzzleCard).not.toBeNull();
+    expect(puzzleCard.textContent).toContain('Puzzles');
+    expect(puzzleCard.textContent).toContain('2150');
 
     // Watch Live button calls onWatchMatch with currentMatchId.
     const watchBtn = container.querySelector('[data-testid="watch-live-btn"]') as HTMLButtonElement;
@@ -664,6 +670,7 @@ describe('LeaderboardPage', () => {
               classical: [],
               correspondence: [],
               chess960: [],
+              puzzle: [],
             },
           }),
         );
@@ -710,8 +717,9 @@ describe('LeaderboardPage', () => {
     const onNavigate = vi.fn();
     const container = await mount(createElement(LeaderboardPage, { onNavigate }));
 
-    // Overview grid rendered with provisional ? on BlitzStar.
+    // Overview grid rendered with provisional ? on BlitzStar and Puzzles tab present.
     expect(container.querySelector('[data-testid="lb-overview-grid"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="lb-tab-puzzle"]')).not.toBeNull();
     expect(container.textContent).toContain('@BulletKing');
     expect(container.textContent).toContain('2710');
     expect(container.textContent).toContain('@BlitzStar');

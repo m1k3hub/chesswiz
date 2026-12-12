@@ -92,6 +92,9 @@ _AUTH_LOGIN_USER_RATE_KEY = "/api/auth/login:user"
 _AUTH_PASSWORD_RATE_KEY = "/api/auth/change-password"
 _AUTH_ME_PATCH_RATE_KEY = "/api/auth/me"
 
+ACCOUNT_PERFS: tuple[str, ...] = (*rating.PERFS, "puzzle")
+VALID_ACCOUNT_PERFS: frozenset[str] = frozenset(ACCOUNT_PERFS)
+
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
@@ -711,6 +714,16 @@ class AccountService:
             row = session.get(IcsUser, user_id.strip())
             return _user_dict(row) if row is not None else None
 
+    def get_usernames_by_ids(self, user_ids: list[str]) -> dict[str, str]:
+        clean = [u for u in dict.fromkeys(user_ids) if isinstance(u, str) and u]
+        if not clean or self._session_factory is None:
+            return {}
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(IcsUser.id, IcsUser.username).where(IcsUser.id.in_(clean))
+            ).all()
+            return {str(uid): str(uname) for uid, uname in rows}
+
     def search_users(self, query: str, limit: int = 15) -> list[dict[str, Any]]:
         if not isinstance(query, str):
             return []
@@ -825,10 +838,10 @@ class AccountService:
                 for user_row, blitz_rating in rows
             ]
 
-    # ---- Per-speed Glicko-2 ratings, history, leaderboards, game archive ----
+    # ---- Per-speed & puzzle Glicko-2 ratings, history, leaderboards, game archive ----
 
     def get_perf_rating_value(self, user_id: str, perf: str) -> int:
-        if not user_id or perf not in rating.VALID_PERFS:
+        if not user_id or perf not in VALID_ACCOUNT_PERFS:
             return 1500
         assert self._session_factory is not None
         with self._session_factory() as session:
@@ -836,7 +849,7 @@ class AccountService:
             return int(round(float(row.rating))) if row is not None else 1500
 
     def get_perf_ratings(self, user_id: str) -> dict[str, dict[str, Any]]:
-        perfs: dict[str, dict[str, Any]] = {p: _default_perf_entry() for p in rating.PERFS}
+        perfs: dict[str, dict[str, Any]] = {p: _default_perf_entry() for p in ACCOUNT_PERFS}
         if not user_id:
             return perfs
         assert self._session_factory is not None
@@ -859,6 +872,86 @@ class AccountService:
                         "updatedAt": int(row.updated_at),
                     }
         return perfs
+
+    def get_puzzle_rating(self, user_id: str) -> dict[str, Any]:
+        """Return the caller's Glicko-2 puzzle rating summary."""
+        return self.get_perf_ratings(user_id)["puzzle"]
+
+    def update_puzzle_rating(
+        self,
+        user_id: str,
+        *,
+        puzzle_rating: float,
+        puzzle_rd: float = 75.0,
+        solved: bool,
+        puzzle_id: str,
+        recorded_at: int | None = None,
+    ) -> dict[str, Any]:
+        """Apply a Glicko-2 update to ``play_perf_ratings["puzzle"]`` and record history."""
+        now = _now_ms() if recorded_at is None else int(recorded_at)
+        clamped_puzzle_r = max(100.0, float(puzzle_rating))
+        clamped_puzzle_rd = max(30.0, min(350.0, float(puzzle_rd)))
+        score = 1.0 if solved else 0.0
+
+        assert self._session_factory is not None
+        with self._session_factory.begin() as session:
+            row = session.get(PlayPerfRating, (user_id, "puzzle"))
+            before_state = {
+                "r": float(row.rating) if row is not None else 1500.0,
+                "rd": float(row.rd) if row is not None else 350.0,
+                "vol": float(row.vol) if row is not None else 0.06,
+            }
+            puzzle_state = {
+                "r": clamped_puzzle_r,
+                "rd": clamped_puzzle_rd,
+                "vol": 0.06,
+            }
+            after_state, _ = rating.calculate_glicko2_pair(before_state, puzzle_state, score)
+
+            win_inc = 1 if solved else 0
+            loss_inc = 0 if solved else 1
+            if row is None:
+                new_games = 1
+                session.add(PlayPerfRating(
+                    user_id=user_id,
+                    perf="puzzle",
+                    rating=after_state["r"],
+                    rd=after_state["rd"],
+                    vol=after_state["vol"],
+                    games=1,
+                    wins=win_inc,
+                    losses=loss_inc,
+                    draws=0,
+                    updated_at=now,
+                ))
+            else:
+                row.rating = after_state["r"]
+                row.rd = after_state["rd"]
+                row.vol = after_state["vol"]
+                row.games = int(row.games) + 1
+                row.wins = int(row.wins) + win_inc
+                row.losses = int(row.losses) + loss_inc
+                row.updated_at = now
+                new_games = int(row.games)
+
+            session.add(PlayRatingHistory(
+                user_id=user_id,
+                perf="puzzle",
+                rating=after_state["r"],
+                rd=after_state["rd"],
+                match_id=str(puzzle_id)[:64] if puzzle_id else None,
+                recorded_at=now,
+            ))
+
+        before_int = int(round(before_state["r"]))
+        after_int = int(round(after_state["r"]))
+        return {
+            "before": before_int,
+            "after": after_int,
+            "delta": after_int - before_int,
+            "rd": int(round(after_state["rd"])),
+            "games": new_games,
+        }
 
     def get_primary_rating_summary(self, user_id: str) -> dict[str, Any]:
         """Return ``{"rating", "rd", "perf", "perfs"}`` for ``GET /api/play/me/rating``."""
@@ -1000,7 +1093,7 @@ class AccountService:
         }
 
     def get_rating_history(self, user_id: str) -> dict[str, list[dict[str, Any]]]:
-        history: dict[str, list[dict[str, Any]]] = {p: [] for p in rating.PERFS}
+        history: dict[str, list[dict[str, Any]]] = {p: [] for p in ACCOUNT_PERFS}
         if not user_id:
             return history
         assert self._session_factory is not None
@@ -1021,7 +1114,7 @@ class AccountService:
         return history
 
     def get_leaderboard(self, perf: str, limit: int = 50) -> list[dict[str, Any]]:
-        if perf not in rating.VALID_PERFS:
+        if perf not in VALID_ACCOUNT_PERFS:
             raise ValueError(f"invalid perf: {perf}")
         cap = max(1, min(int(limit), 100))
         assert self._session_factory is not None

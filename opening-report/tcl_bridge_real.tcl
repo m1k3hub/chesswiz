@@ -879,6 +879,136 @@ proc handle_position_legal {body} {
 }
 
 # ---------------------------------------------------------------------------
+# Native Syzygy endgame tablebase probe (Fathom via ::scidb::tb::*)
+# ---------------------------------------------------------------------------
+
+set _tb_initialized 0
+set _tb_loaded_path ""
+set _tb_largest 0
+
+proc _syzygyPathValid {path} {
+    if {$path eq ""} { return 0 }
+    if {[file isdirectory $path]} { return 1 }
+    foreach part [split $path ":"] {
+        set trimmed [string trim $part]
+        if {$trimmed ne "" && [file isdirectory $trimmed]} {
+            return 1
+        }
+    }
+    return 0
+}
+
+proc ensureSyzygyInit {} {
+    global _tb_initialized _tb_loaded_path _tb_largest
+
+    if {[llength [info commands ::scidb::tb::init]] == 0} {
+        return 0
+    }
+    set path [string trim [lindex [array get ::env SCIDB_SYZYGY_PATH] 1]]
+    if {![_syzygyPathValid $path]} {
+        return 0
+    }
+    if {$_tb_initialized && $_tb_loaded_path eq $path} {
+        return $_tb_largest
+    }
+    set _tb_initialized 1
+    set _tb_loaded_path $path
+    set _tb_largest 0
+    if {[catch { ::scidb::tb::init $path } err]} {
+        puts stderr "\[tcl_bridge_real\] ::scidb::tb::init failed: $err"
+        return 0
+    }
+    if {![catch { ::scidb::tb::largest } largest] && [string is integer -strict $largest]} {
+        set _tb_largest $largest
+    }
+    return $_tb_largest
+}
+
+proc tbPieceCount {fen} {
+    set board [lindex [split [string trim $fen] " "] 0]
+    return [regexp -all {[KQRBNPkqrbnp]} $board]
+}
+
+proc handle_tb_probe {body} {
+    set fen [string trim [jval [jget $body fen]]]
+    if {$fen eq ""} {
+        json_response [jobj [list \
+            available [jbool 0] \
+            reason [jstr "invalid_fen"] \
+            moves [jarr {}] \
+        ]]
+        return
+    }
+
+    set largest [ensureSyzygyInit]
+    if {$largest <= 0} {
+        json_response [jobj [list \
+            available [jbool 0] \
+            reason [jstr "no_syzygy"] \
+            moves [jarr {}] \
+        ]]
+        return
+    }
+
+    set pieces [tbPieceCount $fen]
+    if {$pieces > $largest} {
+        json_response [jobj [list \
+            available [jbool 0] \
+            reason [jstr "not_covered"] \
+            largest [jnum $largest] \
+            pieceCount [jnum $pieces] \
+            moves [jarr {}] \
+        ]]
+        return
+    }
+
+    if {[catch { ::scidb::tb::probe $fen } res] || $res eq ""} {
+        json_response [jobj [list \
+            available [jbool 0] \
+            reason [jstr "not_covered"] \
+            largest [jnum $largest] \
+            pieceCount [jnum $pieces] \
+            moves [jarr {}] \
+        ]]
+        return
+    }
+
+    set category "unknown"
+    if {[dict exists $res category]} { set category [dict get $res category] }
+    set dtz ""
+    if {[dict exists $res dtz]} { set dtz [dict get $res dtz] }
+    set mate [expr {[dict exists $res checkmate] && [dict get $res checkmate] eq "true"}]
+    set stale [expr {[dict exists $res stalemate] && [dict get $res stalemate] eq "true"}]
+
+    set jsonMoves {}
+    if {[dict exists $res moves]} {
+        foreach m [dict get $res moves] {
+            set muci ""
+            set mcat "unknown"
+            set mdtz ""
+            if {[dict exists $m uci]} { set muci [dict get $m uci] }
+            if {[dict exists $m category]} { set mcat [dict get $m category] }
+            if {[dict exists $m dtz]} { set mdtz [dict get $m dtz] }
+            lappend jsonMoves [jobj [list \
+                uci [jstr $muci] \
+                category [jstr $mcat] \
+                dtz [maybe_num $mdtz] \
+            ]]
+        }
+    }
+
+    json_response [jobj [list \
+        available [jbool 1] \
+        category [jstr $category] \
+        dtz [maybe_num $dtz] \
+        checkmate [jbool $mate] \
+        stalemate [jbool $stale] \
+        largest [jnum $largest] \
+        moves [jarr $jsonMoves] \
+    ]]
+}
+
+# ---------------------------------------------------------------------------
 # Request dispatch
 # ---------------------------------------------------------------------------
 
@@ -901,6 +1031,8 @@ proc dispatch {method endpoint body} {
         handle_chess960_start $body
     } elseif {$method eq "POST" && $endpoint eq "/api/position/legal"} {
         handle_position_legal $body
+    } elseif {($method eq "POST" || $method eq "GET") && ($endpoint eq "tb_probe" || $endpoint eq "/api/tablebase/probe" || $endpoint eq "/api/tb/probe")} {
+        handle_tb_probe $body
     } else {
         error_response 404 "unknown endpoint: $method $endpoint"
     }
@@ -915,6 +1047,16 @@ proc handleRequest {line} {
     set endpoint [jval [jget $req endpoint]]
     set body [jget $req body]
     if {$body eq ""} { set body [jobj {}] }
+
+    if {$endpoint eq ""} {
+        set cmd [jval [jget $req cmd]]
+        if {$cmd eq ""} { set cmd [jval [jget $req command]] }
+        if {$cmd eq "tb_probe"} {
+            set method "POST"
+            set endpoint "tb_probe"
+            if {[jget $body fen] eq ""} { set body $req }
+        }
+    }
 
     if {[catch { dispatch $method $endpoint $body } err]} {
         puts stderr "\[tcl_bridge_real\] error dispatching $method $endpoint: $err"

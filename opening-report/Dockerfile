@@ -41,6 +41,8 @@ COPY opening-report/alembic.ini ./
 COPY opening-report/db/ ./db/
 COPY opening-report/engines/ ./engines/
 COPY opening-report/scripts/ ./scripts/
+COPY opening-report/data/puzzles_seed.json ./seed/puzzles_seed.json
+COPY opening-report/data/puzzles_seed.json ./data/puzzles_seed.json
 
 COPY --from=native-builder /src/src/tkchesswiz /opt/chesswiz/bin/tkchesswiz
 COPY --from=native-builder /src/engines/stockfish/stockfish-chesswiz /opt/chesswiz/bin/stockfish

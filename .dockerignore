@@ -44,7 +44,8 @@ clipboard-*
 **/.env.*
 opening-report/.env
 opening-report/.env.*
-opening-report/data
+opening-report/data/*
+!opening-report/data/puzzles_seed.json
 
 # Compiled host binaries / fixtures inside src/ and engines/stockfish/
 # (keep src/data/eco.bin and engines/stockfish/src/*.nnue for offline builds).

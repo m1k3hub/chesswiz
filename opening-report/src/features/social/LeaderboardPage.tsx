@@ -135,7 +135,7 @@ export function LeaderboardPage({ onNavigate }: LeaderboardPageProps) {
         <div className="social-hero-copy">
           <h1 className="social-page-title">Players &amp; Leaderboards</h1>
           <p className="social-section-subtitle">
-            Top rated Chesswiz players across every speed and variant
+            Top rated Chesswiz players across every speed, variant, and puzzles
           </p>
         </div>
 
@@ -321,7 +321,10 @@ export function LeaderboardPage({ onNavigate }: LeaderboardPageProps) {
                           <span className="social-lb-rating">
                             {formatRating(entry.rating, entry.provisional)}
                           </span>
-                          <span className="social-lb-games">{entry.games}g</span>
+                          <span className="social-lb-games">
+                            {entry.games}
+                            {perf === 'puzzle' ? 'p' : 'g'}
+                          </span>
                         </li>
                       ))}
                     </ol>
@@ -382,7 +385,7 @@ export function LeaderboardPage({ onNavigate }: LeaderboardPageProps) {
                     <th scope="col">Player</th>
                     <th scope="col">Rating</th>
                     <th scope="col">RD</th>
-                    <th scope="col">Games</th>
+                    <th scope="col">{activeTab === 'puzzle' ? 'Puzzles' : 'Games'}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -420,7 +423,10 @@ export function LeaderboardPage({ onNavigate }: LeaderboardPageProps) {
                       <td data-label="RD" className="social-num-cell">
                         ±{entry.rd}
                       </td>
-                      <td data-label="Games" className="social-num-cell">
+                      <td
+                        data-label={activeTab === 'puzzle' ? 'Puzzles' : 'Games'}
+                        className="social-num-cell"
+                      >
                         {entry.games}
                       </td>
                     </tr>

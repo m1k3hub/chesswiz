@@ -321,3 +321,62 @@ class PlayUserGame(Base):
         Index("ix_play_user_games_user_finished", "user_id", "finished_at"),
         Index("ix_play_user_games_user_perf", "user_id", "perf", "finished_at"),
     )
+
+
+class IcsPuzzle(Base):
+    __tablename__ = "ics_puzzles"
+
+    id = Column(String(64), primary_key=True)
+    fen = Column(Text, nullable=False)
+    moves = Column(Text, nullable=False)
+    rating = Column(Integer, nullable=False, index=True)
+    rating_deviation = Column(Integer, nullable=False, default=75)
+    popularity = Column(Integer, nullable=False, default=0)
+    nb_plays = Column(Integer, nullable=False, default=0)
+    themes = Column(Text, nullable=False, default="")
+    opening_tags = Column(Text, nullable=True)
+    game_url = Column(Text, nullable=True)
+    daily_date = Column(String(16), nullable=True, index=True)
+
+
+class IcsPuzzleAttempt(Base):
+    __tablename__ = "ics_puzzle_attempts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(128), nullable=False, index=True)
+    puzzle_id = Column(
+        String(64),
+        ForeignKey("ics_puzzles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    solved = Column(Boolean, nullable=False)
+    rating_before = Column(Integer, nullable=True)
+    rating_after = Column(Integer, nullable=True)
+    mode = Column(String(24), nullable=False, default="rated")
+    time_ms = Column(Integer, nullable=True)
+    created_at = Column(BigInteger, nullable=False, index=True)
+
+    __table_args__ = (
+        Index("ix_ics_puzzle_attempts_user_puzzle", "user_id", "puzzle_id"),
+        Index("ix_ics_puzzle_attempts_user_created", "user_id", "created_at"),
+    )
+
+
+class IcsPuzzleRun(Base):
+    __tablename__ = "ics_puzzle_runs"
+
+    id = Column(String(64), primary_key=True)
+    user_id = Column(String(128), nullable=False, index=True)
+    mode = Column(String(16), nullable=False)
+    score = Column(Integer, nullable=False, default=0)
+    best_combo = Column(Integer, nullable=False, default=0)
+    solved_count = Column(Integer, nullable=False, default=0)
+    mistakes = Column(Integer, nullable=False, default=0)
+    started_at = Column(BigInteger, nullable=False)
+    finished_at = Column(BigInteger, nullable=True)
+    active = Column(Boolean, nullable=False, default=True)
+
+    __table_args__ = (
+        Index("ix_ics_puzzle_runs_mode_score", "mode", "score"),
+    )

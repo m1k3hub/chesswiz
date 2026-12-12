@@ -30,6 +30,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 import config
 
 __all__ = [
+    "PERF_ORDER",
     "PROVISIONAL_GAMES_THRESHOLD",
     "VALID_OUTCOMES",
     "VALID_PERFS",
@@ -50,7 +51,9 @@ VALID_PERFS: tuple[str, ...] = (
     "classical",
     "correspondence",
     "chess960",
+    "puzzle",
 )
+PERF_ORDER: tuple[str, ...] = VALID_PERFS
 _VALID_PERFS_SET = frozenset(VALID_PERFS)
 VALID_OUTCOMES = frozenset({"win", "loss", "draw"})
 VALID_VARIANTS = frozenset({"standard", "chess960"})
@@ -405,11 +408,12 @@ def _compute_counts(
             "draw": int(total_draw),
         }
 
-    # Fallback when perf ratings exist without indexed game rows.
-    perf_games = sum(int(p.get("games", 0)) for p in perfs.values())
-    perf_wins = sum(int(p.get("wins", 0)) for p in perfs.values())
-    perf_losses = sum(int(p.get("losses", 0)) for p in perfs.values())
-    perf_draws = sum(int(p.get("draws", 0)) for p in perfs.values())
+    # Fallback when perf ratings exist without indexed game rows (exclude puzzle perf).
+    game_perfs = [p for k, p in perfs.items() if k != "puzzle"]
+    perf_games = sum(int(p.get("games", 0)) for p in game_perfs)
+    perf_wins = sum(int(p.get("wins", 0)) for p in game_perfs)
+    perf_losses = sum(int(p.get("losses", 0)) for p in game_perfs)
+    perf_draws = sum(int(p.get("draws", 0)) for p in game_perfs)
     return {
         "all": perf_games,
         "rated": perf_games,

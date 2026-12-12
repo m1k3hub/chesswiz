@@ -81,6 +81,16 @@ try:
     import eco_lookup  # type: ignore
 except ImportError:
     eco_lookup = None  # type: ignore[assignment]
+
+try:
+    import puzzles  # type: ignore
+except ImportError:
+    puzzles = None  # type: ignore[assignment]
+
+try:
+    import tablebase  # type: ignore
+except ImportError:
+    tablebase = None  # type: ignore[assignment]
 import security
 from cache import cache_key, get_cache, hash_payload
 from engines.engine_pool import EnginePool, get_engine_pool, reset_engine_pool, _max_concurrent_from_env
@@ -606,6 +616,31 @@ def _attach_phase1_play_services() -> None:
         play_ai.attach_to_play_service(play_service, pool)
     if game_review is not None and hasattr(game_review, "attach_review_services"):
         game_review.attach_review_services(play_service, pool)
+    if puzzles is not None and hasattr(puzzles, "attach_puzzle_services"):
+        puzzles.attach_puzzle_services(
+            play_store=play_service.store,
+            account_service=accounts.account_service,
+            seed_if_empty=True,
+        )
+    if tablebase is not None and hasattr(tablebase, "attach_tablebase_services"):
+        async def _delegated_explorer_fetch(
+            explorer_type: str, *, query_string: str = ""
+        ) -> dict[str, Any] | None:
+            return await _fetch_explorer_json(explorer_type, query_string=query_string)
+
+        tablebase.attach_tablebase_services(
+            eco_lookup_fn=(
+                eco_lookup.lookup_eco
+                if eco_lookup is not None and hasattr(eco_lookup, "lookup_eco")
+                else None
+            ),
+            explorer_fetch_fn=_delegated_explorer_fetch,
+            tcl_probe_fn=(
+                native_play.probe_tablebase
+                if hasattr(native_play, "probe_tablebase")
+                else None
+            ),
+        )
 
 
 @asynccontextmanager
@@ -641,7 +676,10 @@ async def _lifespan(app: FastAPI):
                 await closer()
             except Exception:
                 pass
-        for sync_store in (accounts.account_service, play_service.store, billing.billing_service.store):
+        sync_stores: list[Any] = [accounts.account_service, play_service.store, billing.billing_service.store]
+        if puzzles is not None and hasattr(puzzles, "puzzle_service"):
+            sync_stores.insert(0, puzzles.puzzle_service)
+        for sync_store in sync_stores:
             try:
                 sync_store.close()
             except Exception:
@@ -657,6 +695,10 @@ if play_ai is not None and hasattr(play_ai, "router"):
     app.include_router(play_ai.router)
 if game_review is not None and hasattr(game_review, "router"):
     app.include_router(game_review.router)
+if puzzles is not None and hasattr(puzzles, "router"):
+    app.include_router(puzzles.router)
+if tablebase is not None and hasattr(tablebase, "router"):
+    app.include_router(tablebase.router)
 app.include_router(play_ws_router)
 _attach_phase1_play_services()
 
@@ -720,6 +762,10 @@ def _is_public_beta_allowed(method: str, path: str) -> bool:
             return True
         if path == "/api/leaderboard" or path.startswith("/api/leaderboard/"):
             return True
+        if path == "/api/tablebase":
+            return True
+        if path == "/api/puzzles" or path.startswith("/api/puzzles/"):
+            return True
         return False
     if m == "POST":
         if path in ("/api/explorer", "/api/explorer/elo", "/api/explorer/historical"):
@@ -729,6 +775,8 @@ def _is_public_beta_allowed(method: str, path: str) -> bool:
         if path == "/api/analysis/start" or (path.startswith("/api/analysis/") and path.endswith("/stop")):
             return True
         if path.startswith("/api/play/") and not path.endswith("/archive"):
+            return True
+        if path.startswith("/api/puzzles/"):
             return True
         return False
     if m == "DELETE":

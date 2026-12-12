@@ -15,7 +15,8 @@ export type PerfKey =
   | 'rapid'
   | 'classical'
   | 'correspondence'
-  | 'chess960';
+  | 'chess960'
+  | 'puzzle';
 
 export const PERF_ORDER: readonly PerfKey[] = [
   'bullet',
@@ -24,6 +25,7 @@ export const PERF_ORDER: readonly PerfKey[] = [
   'classical',
   'correspondence',
   'chess960',
+  'puzzle',
 ] as const;
 
 export interface PerfMeta {
@@ -83,6 +85,14 @@ export const PERF_META: Record<PerfKey, PerfMeta> = {
     icon: '🎲',
     color: '#f472b6',
     description: 'Fischer Random',
+  },
+  puzzle: {
+    key: 'puzzle',
+    label: 'Puzzles',
+    shortLabel: 'Puzzles',
+    icon: '🧩',
+    color: '#38bdf8',
+    description: 'Tactical puzzles',
   },
 };
 

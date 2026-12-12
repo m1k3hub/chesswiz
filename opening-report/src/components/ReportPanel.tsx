@@ -1,16 +1,22 @@
 import { useState } from 'react';
 import EngineInspector from '@/features/engine/EngineInspector';
 import OpeningReport from '@/features/report/OpeningReport';
+import ExplorerTablebasePanel from '@/features/analysis/ExplorerTablebasePanel';
+
+export interface ReportPanelProps {
+  active?: boolean;
+}
 
 /**
- * ReportPanel — React shell around the opening report output and engine inspector.
+ * ReportPanel — React shell around the Unified Opening Explorer + Syzygy
+ * Tablebase panel, opening report output, and engine inspector.
  *
  * The report content is rendered by the OpeningReport React component, which
  * listens for `scidb:generate-report` events from the BoardPanel. The engine
  * inspector is a fully React component. Tab switching between Overview and
  * Engine is managed in React state.
  */
-export default function ReportPanel() {
+export default function ReportPanel({ active = true }: ReportPanelProps) {
   const [activeTab, setActiveTab] = useState<'overview' | 'engine'>('overview');
 
   return (
@@ -36,6 +42,8 @@ export default function ReportPanel() {
       </div>
 
       <div id="overview-panel" style={{ display: activeTab === 'overview' ? 'block' : 'none' }}>
+        <ExplorerTablebasePanel active={active && activeTab === 'overview'} />
+
         <div className="insight-grid">
           <div onClick={() => window.ScidbWorkspace?.toast('Metric drill-down will open in the inspector')}>
             <span className="metric-label">ECO CODE</span>
