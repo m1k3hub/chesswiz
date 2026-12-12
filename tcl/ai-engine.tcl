@@ -456,9 +456,10 @@ proc ::ai::engine::cpOf {d} {
 # An engine handed something that is not a position may simply die
 # ("engine closed the pipe"): refuse it here, with the reason.
 proc ::ai::engine::CheckFen {fen} {
+	if {[regexp {[\r\n\x00-\x1f]} $fen]} { error "invalid control character in FEN: '$fen'" }
 	set fields [split [string trim $fen]]
 	lassign $fields board tomove
-	if {[llength $fields] < 2 || $tomove ni {w b}} { error "not a position (FEN): '$fen'" }
+	if {[llength $fields] < 2 || [llength $fields] > 6 || $tomove ni {w b}} { error "not a position (FEN): '$fen'" }
 	set ranks [split $board /]
 	if {[llength $ranks] != 8} { error "a position has 8 ranks, this has [llength $ranks]: '$fen'" }
 	set kings {}

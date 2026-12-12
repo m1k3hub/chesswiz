@@ -486,20 +486,23 @@ proc Save {dlg mode} {
 	# a late Save after the dialog was torn down has nothing to save
 	if {![info exists Priv(games)]} { return }
 	::widget::busyCursor on
+	try {
+		DoMerge
 
-	DoMerge
+		if {$mode eq "new"} {
+			set position [::game::new $dlg -variant $Priv(variant)]
+			if {$position < 0} { return }
+		} else {
+			set position $Priv(primary)
+		}
 
-	if {$mode eq "new"} {
-		set position [::game::new $dlg -variant $Priv(variant)]
-	} else {
-		set position $Priv(primary)
+		::scidb::game::swap $Priv(pos:merge) $position
+		::game::setModified $position
+	} finally {
+		::widget::busyCursor off
 	}
 
-	::scidb::game::swap $Priv(pos:merge) $position
-	::game::setModified $position
-	::widget::busyCursor off
-
-	destroy $dlg
+	if {[winfo exists $dlg]} { destroy $dlg }
 }
 
 

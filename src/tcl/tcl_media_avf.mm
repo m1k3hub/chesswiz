@@ -45,8 +45,21 @@ bool				Ended = false;
 
 
 void
+onTkWinEvent(ClientData, XEvent* ev)
+{
+	if (ev && ev->type == DestroyNotify)
+		TkWin = 0;
+}
+
+
+void
 closePlayer()
 {
+	if (TkWin)
+	{
+		Tk_DeleteEventHandler(TkWin, StructureNotifyMask, onTkWinEvent, 0);
+		TkWin = 0;
+	}
 	if (EndObserver)
 	{
 		[[NSNotificationCenter defaultCenter] removeObserver:EndObserver];
@@ -65,7 +78,6 @@ closePlayer()
 		[Layer release];
 		Layer = nil;
 	}
-	TkWin = 0;
 	Paused = Ended = false;
 }
 
@@ -144,13 +156,20 @@ cmdOpen(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 		Tcl_SetObjResult(ti, Tcl_NewIntObj(0));
 		return TCL_OK;
 	}
+	Tk_CreateEventHandler(TkWin, StructureNotifyMask, onTkWinEvent, 0);
 
 	@autoreleasepool
 	{
 		NSString* path = [NSString stringWithUTF8String:Tcl_GetString(objv[2])];
+		if (!path) {
+			closePlayer();
+			Tcl_SetObjResult(ti, Tcl_NewIntObj(0));
+			return TCL_OK;
+		}
 		NSURL* url = mediaHasUrlScheme(Tcl_GetString(objv[2]))
             ? [NSURL URLWithString:path] : [NSURL fileURLWithPath:path];
         if (!url) {
+            closePlayer();
             Tcl_SetObjResult(ti, Tcl_NewIntObj(0));
             return TCL_OK;
         }

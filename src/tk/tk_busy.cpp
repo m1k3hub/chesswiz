@@ -29,7 +29,7 @@
 #include <stdlib.h>
 #include "tk_init.h"
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__WIN32__) || defined(MAC_OSX_TK)
 #include <stdio.h>
 #include <tcl.h>
 void tk::busy_init(Tcl_Interp* ti)
@@ -53,6 +53,7 @@ void tk::busy_init(Tcl_Interp* ti)
 #include "m_types.h"
 
 #include <X11/Xlib.h>
+#include <vector>
 
 typedef struct Busy {
     Display *display;		/* Display of busy window */
@@ -504,6 +505,9 @@ static Busy *		GetBusy(Tcl_Interp *interp,
 			    Tcl_Obj *const windowObj);
 static int		HoldBusy(Tcl_HashTable *busyTablePtr,
 			    Tcl_Interp *interp, Tcl_Obj *const windowObj,
+			    int configObjc, Tcl_Obj *const configObjv[]);
+static int		HoldBusyWindow(Tcl_HashTable *busyTablePtr,
+			    Tcl_Interp *interp, Tk_Window tkwin,
 			    int configObjc, Tcl_Obj *const configObjv[]);
 static void		MakeTransparentWindowExist(Tk_Window tkwin,
 			    Window parent);
@@ -1010,6 +1014,7 @@ CreateBusy(
     ckfree(name);
 
     if (tkBusy == nullptr) {
+	ckfree(reinterpret_cast<char*>(busyPtr));
 	return nullptr;
     }
     Tk_MakeWindowExist(tkRef);
@@ -1028,6 +1033,7 @@ CreateBusy(
     if (Tk_InitOptions(interp, (char *) busyPtr, busyPtr->optionTable,
 	    tkBusy) != TCL_OK) {
 	Tk_DestroyWindow(tkBusy);
+	ckfree(reinterpret_cast<char*>(busyPtr));
 	return nullptr;
     }
     SetWindowInstanceData(tkBusy, busyPtr);
@@ -1172,32 +1178,32 @@ GetBusy(
  */
 
 static int
-HoldBusy(
+HoldBusyWindow(
     Tcl_HashTable *busyTablePtr,/* Busy hash table. */
     Tcl_Interp *interp,		/* Interpreter to report errors to. */
-    Tcl_Obj *const windowObj,	/* Window name. */
+    Tk_Window tkwin,		/* Window to hold. */
     int configObjc,		/* Option pairs. */
     Tcl_Obj *const configObjv[])
 {
-    Tk_Window tkwin;
     Tcl_HashEntry *hPtr;
     Busy *busyPtr;
     int isNew, result;
 
-    if (TkGetWindowFromObj(interp, Tk_MainWindow(interp), windowObj,
-	    &tkwin) != TCL_OK) {
-	return TCL_ERROR;
-    }
     hPtr = Tcl_CreateHashEntry(busyTablePtr, (char *) tkwin, &isNew);
     if (isNew) {
 	busyPtr = CreateBusy(interp, tkwin);
 	if (busyPtr == nullptr) {
+	    Tcl_DeleteHashEntry(hPtr);
 	    return TCL_ERROR;
 	}
 	Tcl_SetHashValue(hPtr, busyPtr);
 	busyPtr->hashPtr = hPtr;
     } else {
 	busyPtr = static_cast<Busy*>(Tcl_GetHashValue(hPtr));
+	if (busyPtr == nullptr) {
+	    Tcl_DeleteHashEntry(hPtr);
+	    return TCL_ERROR;
+	}
     }
 
     busyPtr->tablePtr = busyTablePtr;
@@ -1214,6 +1220,83 @@ HoldBusy(
 	ScHideBusyWindow(busyPtr);
     }
     return result;
+}
+
+static int
+HoldBusy(
+    Tcl_HashTable *busyTablePtr,
+    Tcl_Interp *interp,
+    Tcl_Obj *const windowObj,
+    int configObjc,
+    Tcl_Obj *const configObjv[])
+{
+    Tk_Window tkwin;
+    if (TkGetWindowFromObj(interp, Tk_MainWindow(interp), windowObj, &tkwin) != TCL_OK) {
+	return TCL_ERROR;
+    }
+    return HoldBusyWindow(busyTablePtr, interp, tkwin, configObjc, configObjv);
+}
+
+/* Apply a busy operation to a toplevel and every descendant toplevel. The
+ * old Tcl caller had to visit every intervening frame, canvas, text widget,
+ * and binding just to discover these few nodes. */
+static int
+BusyTree(
+    Tcl_HashTable *busyTablePtr,
+    Tcl_Interp *interp,
+    Tk_Window tkwin,
+    Tk_Window ignore,
+    int hold)
+{
+    if (tkwin == nullptr || tkwin == ignore) {
+	return TCL_OK;
+    }
+    if ((((TkWindow *) tkwin)->flags & TK_ALREADY_DEAD) != 0) {
+	return TCL_OK;
+    }
+
+    Tcl_Preserve(tkwin);
+
+    if (Tk_IsTopLevel(tkwin)) {
+	if (hold) {
+	    if (HoldBusyWindow(busyTablePtr, interp, tkwin, 0, nullptr) != TCL_OK) {
+		// Mirror the former per-window Tcl catch: one failing toplevel
+		// must not abort holding the remaining tree.
+		Tcl_ResetResult(interp);
+	    }
+	} else {
+	    Tcl_HashEntry *hPtr = Tcl_FindHashEntry(busyTablePtr, (char *) tkwin);
+	    if (hPtr != nullptr) {
+		Busy *busyPtr = static_cast<Busy *>(Tcl_GetHashValue(hPtr));
+		if (busyPtr != nullptr) {
+		    ScHideBusyWindow(busyPtr);
+		    Tcl_EventuallyFree(busyPtr, DestroyBusy);
+		}
+	    }
+	}
+    }
+
+    std::vector<Tk_Window> children;
+    if ((((TkWindow *) tkwin)->flags & TK_ALREADY_DEAD) == 0) {
+	for (Tk_Window child = FirstChild(tkwin); child != nullptr; child = NextChild(child)) {
+	    if (child == ignore) {
+		continue;
+	    }
+	    Tcl_Preserve(child);
+	    children.push_back(child);
+	}
+    }
+
+    Tcl_Release(tkwin);
+
+    for (size_t i = 0; i < children.size(); ++i) {
+	Tk_Window child = children[i];
+	if ((((TkWindow *) child)->flags & TK_ALREADY_DEAD) == 0) {
+	    BusyTree(busyTablePtr, interp, child, ignore, hold);
+	}
+	Tcl_Release(child);
+    }
+    return TCL_OK;
 }
 
 /*
@@ -1247,11 +1330,11 @@ ScBusyObjCmd(
     Tcl_Obj *objPtr;
     int index, result = TCL_OK;
     static const char *optionStrings[] = {
-	"cget", "configure", "current", "forget", "hold", "status", nullptr
+	"cget", "configure", "current", "forget", "forgettree", "hold", "holdtree", "status", nullptr
     };
     enum options {
-	BUSY_CGET, BUSY_CONFIGURE, BUSY_CURRENT, BUSY_FORGET, BUSY_HOLD,
-	BUSY_STATUS
+	BUSY_CGET, BUSY_CONFIGURE, BUSY_CURRENT, BUSY_FORGET, BUSY_FORGETTREE,
+	BUSY_HOLD, BUSY_HOLDTREE, BUSY_STATUS
     };
 
     if (objc < 2) {
@@ -1362,6 +1445,27 @@ ScBusyObjCmd(
 	    return TCL_ERROR;
 	}
 	return HoldBusy(busyTablePtr, interp, objv[2], objc-3, objv+3);
+
+    case BUSY_HOLDTREE:
+    case BUSY_FORGETTREE: {
+	Tk_Window tkwin;
+	Tk_Window ignore = nullptr;
+	if (objc != 3 && objc != 4) {
+	    Tcl_WrongNumArgs(interp, 2, objv, "window ?ignore?");
+	    return TCL_ERROR;
+	}
+	if (TkGetWindowFromObj(interp, Tk_MainWindow(interp), objv[2], &tkwin) != TCL_OK) {
+	    return TCL_ERROR;
+	}
+	if (objc == 4
+	    && TkGetWindowFromObj(interp, Tk_MainWindow(interp), objv[3], &ignore) != TCL_OK) {
+	    // The former Tcl implementation compared the ignore path by name;
+	    // a window destroyed before the call therefore matched nothing.
+	    Tcl_ResetResult(interp);
+	    ignore = nullptr;
+	}
+	return BusyTree(busyTablePtr, interp, tkwin, ignore, index == BUSY_HOLDTREE);
+    }
 
     case BUSY_STATUS:
 	if (objc != 3) {

@@ -420,16 +420,15 @@ proc ::lichess::puzzles::SubmitMoveEntry {} {
 
 proc ::lichess::puzzles::PlayMove {move} {
 	variable Priv
+	variable mc
 	if {$Priv(state) ne "solving" || ![llength $Priv(remaining)]} { return 0 }
 	set facts [::online::view::Facts $move $Priv(currentFen)]
 	if {$facts eq ""} {
-		return [CheckUserMove $move 0]
+		Status [format $mc::WrongMove $move]
+		return 0
 	}
 	set uci [dict get $facts uci]
-	if {$Priv(view) ne "" && [::online::view::exists $Priv(view)]} {
-		::online::view::addMove $Priv(view) $uci
-	}
-	return [CheckUserMove $uci 1]
+	return [CheckUserMove $uci 0]
 }
 
 
@@ -448,14 +447,16 @@ proc ::lichess::puzzles::CheckUserMove {uci fromBoard} {
 	}
 	if {$uci ne $expected} {
 		set Priv(failedOnce) 1
-		set Priv(state) wrong
 		if {$fromBoard && $Priv(view) ne "" && [::online::view::exists $Priv(view)]} {
 			::online::view::rejectMove $Priv(view) [format $mc::WrongMove $uci]
 		}
 		Status [format $mc::WrongMove $uci]
 		ReportSolved 0
 		# a storm run moves on; it must not wait on a failed puzzle
-		if {$Priv(stormActive)} { FetchNext }
+		if {$Priv(stormActive)} {
+			set Priv(state) wrong
+			FetchNext
+		}
 		return 0
 	}
 
@@ -464,8 +465,8 @@ proc ::lichess::puzzles::CheckUserMove {uci fromBoard} {
 	if {$facts ne ""} {
 		set Priv(currentFen) [dict get $facts fenAfter]
 	}
-	if {$fromBoard && $Priv(view) ne "" && [::online::view::exists $Priv(view)]} {
-		# Clear pending marker by echoing the move
+	if {$Priv(view) ne "" && [::online::view::exists $Priv(view)]} {
+		# Commit move (or clear pending marker by echoing the move)
 		::online::view::addMove $Priv(view) $uci
 	}
 	set Priv(remaining) [lrange $Priv(remaining) 1 end]

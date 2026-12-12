@@ -32,11 +32,13 @@ array set Priv {
 variable JoinTimeout 30000
 
 
-proc connect {channel} {
+proc connect {channel {resetRetry 1}} {
 	variable Priv
 	variable Host
 	variable Port
+	set savedRetry $Priv(retry)
 	disconnect
+	if {!$resetRetry} { set Priv(retry) $savedRetry }
 	set channel [string tolower [string trimleft [string trim $channel] #]]
 	if {![regexp {^[a-z0-9_]{1,25}$} $channel]} { error "invalid channel name" }
 	set Priv(channel) $channel
@@ -147,9 +149,9 @@ proc Lost {} {
 
 proc Reconnect {} {
 	variable Priv
-	set retry $Priv(retry)
-	connect $Priv(channel)
-	set Priv(retry) $retry
+	set Priv(after) {}
+	if {$Priv(channel) eq "" || $Priv(state) eq "off"} { return }
+	connect $Priv(channel) 0
 }
 
 
@@ -230,7 +232,7 @@ proc Parse {line} {
 			set eq [string first = $pair]
 			if {$eq < 0} { dict set tags $pair ""; continue }
 			dict set tags [string range $pair 0 $eq-1] \
-				[string map {\\s " " \\: ; \\\\ \\ \\r "" \\n ""} [string range $pair $eq+1 end]]
+				[string map [list {\s} " " {\:} ";" {\\} "\\" {\r} "" {\n} ""] [string range $pair $eq+1 end]]
 		}
 		set line [string range $line $sp+1 end]
 	}

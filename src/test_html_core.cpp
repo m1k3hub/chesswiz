@@ -190,6 +190,51 @@ testSanitizeBasics()
 	CHECK(sanitize("<a href=\"JaVaScRiPt:alert(1)\">x</a>", rw, r));
 	CHECK(r.html.find("alert") == mstl::string::npos || r.html.find("href") == mstl::string::npos);
 
+	// embedded ASCII tab/CR/LF and C0 controls inside scheme (WHATWG strips them)
+	CHECK(sanitize("<a href=\"java&#x09;script:alert(1)\">x</a>", rw, r));
+	CHECK_EQ(r.html, "<a>x</a>");
+	CHECK(sanitize("<a href=\"java&#10;script:alert(1)\">x</a>", rw, r));
+	CHECK_EQ(r.html, "<a>x</a>");
+	CHECK(sanitize("<a href=\"java&#13;script:alert(1)\">x</a>", rw, r));
+	CHECK_EQ(r.html, "<a>x</a>");
+	CHECK(sanitize("<a href=\"java&#x01;script:alert(1)\">x</a>", rw, r));
+	CHECK_EQ(r.html, "<a>x</a>");
+	CHECK(sanitize("<img src=\"da&#x09;ta:text/html,evil\">", rw, r));
+	CHECK(r.html.find("src=") == mstl::string::npos);
+	{
+		Rewriter baseRw;
+		RefStatus st = Ref_Kept;
+		mstl::string res;
+		baseRw.rewrite("a", "java\tscript:alert(1)", st, res);
+		CHECK(st == Ref_Dropped);
+	}
+
+	// scidb-open: path traversal, absolute, UNC, drive, and tilde paths rejected
+	CHECK(sanitize("<a href=\"scidb-open:../../etc/passwd\">x</a>", rw, r));
+	CHECK_EQ(r.html, "<a>x</a>");
+	CHECK(sanitize("<a href=\"scidb-open:/etc/passwd\">x</a>", rw, r));
+	CHECK_EQ(r.html, "<a>x</a>");
+	CHECK(sanitize("<a href=\"scidb-open:\\\\server\\share\\x.cbh\">x</a>", rw, r));
+	CHECK_EQ(r.html, "<a>x</a>");
+	CHECK(sanitize("<a href=\"scidb-open:C:\\Windows\\x.cbh\">x</a>", rw, r));
+	CHECK_EQ(r.html, "<a>x</a>");
+	CHECK(sanitize("<a href=\"scidb-open:~/secret.cbh\">x</a>", rw, r));
+	CHECK_EQ(r.html, "<a>x</a>");
+	CHECK(sanitize("<a href=\"scidb-open:sub/../../secret.cbh\">x</a>", rw, r));
+	CHECK_EQ(r.html, "<a>x</a>");
+	// valid relative scidb-open: targets survive
+	CHECK(sanitize("<a href=\"scidb-open:Tactic.cbh\">ok</a>", rw, r));
+	CHECK_EQ(r.html, "<a href=\"scidb-open:Tactic.cbh\">ok</a>");
+	CHECK(sanitize("<a href=\"scidb-open:Sub/Tactic.cbh\">ok</a>", rw, r));
+	CHECK_EQ(r.html, "<a href=\"scidb-open:Sub/Tactic.cbh\">ok</a>");
+	{
+		Rewriter baseRw;
+		RefStatus st = Ref_Kept;
+		mstl::string res;
+		baseRw.rewrite("a", "scidb-open:../escape.cbh", st, res);
+		CHECK(st == Ref_Dropped);
+	}
+
 	// REVIEW FINDING 1: bare '&' must NOT double-escape (decode is pure)
 	CHECK(sanitize("<p>A & B</p>", rw, r));
 	CHECK_EQ(r.html, "<p>A &amp; B</p>");
@@ -433,6 +478,46 @@ testChessBaseAdapter()
 	// incomplete CBLink stays visible as literal text
 	cbPreprocess("text CBLink(tag_str", fr, pre, rewritten, unresolved);
 	CHECK_EQ(pre, "text CBLink(tag_str");
+
+	// CBLink inside href="..." must emit URI only (no nested <a> inside href)
+	{
+		mstl::string inJs = "<a href=\"javascript:CBLink(tag_extertext,0,Tactic.cbh)\">Open</a>";
+		cbPreprocess(inJs, fr, pre, rewritten, unresolved);
+		CHECK(rewritten == 1);
+		CHECK(unresolved == 0);
+		CHECK_EQ(pre, "<a href=\"scidb-open:Tactic.cbh\">Open</a>");
+		CHECK(sanitize(pre, rw, r));
+		CHECK_EQ(r.html, "<a href=\"scidb-open:Tactic.cbh\">Open</a>");
+
+		mstl::string inBr = "<a href=\"[CBLink(tag_extertext,0,Tactic.cbh)]\">Open</a>";
+		cbPreprocess(inBr, fr, pre, rewritten, unresolved);
+		CHECK(rewritten == 1);
+		CHECK_EQ(pre, "<a href=\"scidb-open:Tactic.cbh\">Open</a>");
+
+		mstl::string inStreamJs = "<a href=\"javascript:CBLink(tag_stream,DB.html\\clip.wmv,)\">Watch</a>";
+		cbPreprocess(inStreamJs, fr, pre, rewritten, unresolved);
+		CHECK(rewritten == 1);
+		CHECK_EQ(pre, "<a href=\"scidb-media:/media/bases/DB.html/clip.wmv\">Watch</a>");
+		CHECK(sanitize(pre, rw, r));
+		CHECK_EQ(r.html, "<a href=\"scidb-media:/media/bases/DB.html/clip.wmv\">Watch</a>");
+
+		mstl::string inVideoBr = "<a href=\"[CBLink(tag_video,DB.html\\clip.wmv,)]\">Watch</a>";
+		cbPreprocess(inVideoBr, fr, pre, rewritten, unresolved);
+		CHECK(rewritten == 1);
+		CHECK_EQ(pre, "<a href=\"scidb-media:/media/bases/DB.html/clip.wmv\">Watch</a>");
+	}
+
+	// unsafe cross-DB target in CBLink(tag_extertext,...) is blocked
+	cbPreprocess("CBLink(tag_extertext,0,../../etc/passwd)", fr, pre, rewritten, unresolved);
+	CHECK(rewritten == 0);
+	CHECK(unresolved == 1);
+	CHECK(pre.find("scidb-open:") == mstl::string::npos);
+
+	// fallback bracket formatting: no duplicate "CBLink(" or doubled "))"
+	cbPreprocess("CBLink(tag_stream,)", fr, pre, rewritten, unresolved);
+	CHECK_EQ(pre, "[CBLink(tag_stream,)]");
+	cbPreprocess("CBLink(tag_unknown,abc)", fr, pre, rewritten, unresolved);
+	CHECK_EQ(pre, "[CBLink(tag_unknown,abc)]");
 	(void)rewritten;
 }
 

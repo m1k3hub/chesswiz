@@ -67,10 +67,10 @@ OptionTables;
 
 typedef struct
 {
-	int left;
-	int top;
-	int right;
-	int bottom;
+	short left;
+	short top;
+	short right;
+	short bottom;
 }
 Padding;
 
@@ -528,14 +528,20 @@ SetPadding(	ClientData clientData,
 		{
 			Tcl_ResetResult(interp);
 			Tcl_AppendResult(interp, "Wrong #elements in padding spec", NULL);
+			return TCL_ERROR;
 		}
 
 		memset(pixels, 0, sizeof(pixels));
 
 		for (i = 0; i < padc; ++i)
 		{
-			if (Tcl_GetIntFromObj(interp, padv[i], &pixels[i]) != TCL_OK || pixels[i] < 0)
+			if (Tcl_GetIntFromObj(interp, padv[i], &pixels[i]) != TCL_OK)
 				return TCL_ERROR;
+			if (pixels[i] < 0 || pixels[i] > 32767)
+			{
+				Tcl_SetResult(interp, const_cast<char*>("padding value out of range"), TCL_STATIC);
+				return TCL_ERROR;
+			}
 		}
 
 		switch (padc)
@@ -558,7 +564,8 @@ SetPadding(	ClientData clientData,
 
 	if (internalPtr != nullptr)
 	{
-		memcpy(oldInternalPtr, internalPtr, sizeof(Padding));
+		if (oldInternalPtr != nullptr)
+			memcpy(oldInternalPtr, internalPtr, sizeof(Padding));
 		memcpy(internalPtr, &padding, sizeof(Padding));
 	}
 
@@ -1670,12 +1677,6 @@ ConfigureSlaves(	Notebook* nb,				// Information about notebook
 		{
 			if (nb->slaves[j] != nullptr && nb->slaves[j]->tkwin == tkwin)
 			{
-				::memset(nb->slaves[j], 0, sizeof(Slave));
-				nb->slaves[j]->padding.left = 4;
-				nb->slaves[j]->padding.top = 2;
-				nb->slaves[j]->padding.right = 4;
-				nb->slaves[j]->padding.bottom = 2;
-
 				Tk_SetOptions(	interp,
 									(char*)nb->slaves[j],
 									nb->paneOptions,
@@ -1750,8 +1751,10 @@ ConfigureSlaves(	Notebook* nb,				// Information about notebook
 	{
 		// If none of the existing slaves have to be moved, just copy the old
 		// and append the new.
-		memcpy(newSlaves, nb->slaves, sizeof(Slave*)*nb->numSlaves);
-		memcpy(newSlaves + nb->numSlaves, inserts, sizeof(Slave*)*numNewSlaves);
+		if (nb->numSlaves)
+			memcpy(newSlaves, nb->slaves, sizeof(Slave*)*nb->numSlaves);
+		if (numNewSlaves)
+			memcpy(newSlaves + nb->numSlaves, inserts, sizeof(Slave*)*numNewSlaves);
 	}
 	else
 	{
@@ -1772,7 +1775,7 @@ ConfigureSlaves(	Notebook* nb,				// Information about notebook
 		}
 
 		memcpy(newSlaves + j, inserts, sizeof(Slave*)*insertIndex);
-		j += firstOptionArg - 2;
+		j += insertIndex;
 
 		for (i = index; i < nb->numSlaves; i++)
 		{
@@ -2164,7 +2167,8 @@ NotebookWidgetObjCmd(ClientData clientData,	// Information about square widget
 					if (	Tcl_GetIntFromObj(interp, objv[2], &x) != TCL_OK
 						|| Tcl_GetIntFromObj(interp, objv[3], &y) != TCL_OK)
 					{
-						return TCL_ERROR;
+						result = TCL_ERROR;
+						break;
 					}
 
 					tabIndex = IdentifyTab(nb, x, y);
@@ -2172,7 +2176,7 @@ NotebookWidgetObjCmd(ClientData clientData,	// Information about square widget
 					if (tabIndex >= 0)
 					{
 						Tcl_ResetResult(interp);
-						Tcl_AppendResult(interp, Tk_PathName(nb->slaves[tabIndex]->tkwin));
+						Tcl_AppendResult(interp, Tk_PathName(nb->slaves[tabIndex]->tkwin), (char*)nullptr);
 					}
 				}
 				break;
@@ -2204,6 +2208,7 @@ NotebookWidgetObjCmd(ClientData clientData,	// Information about square widget
 																		nb->paneOptions,
 																		objv[3],
 																		tkwin);
+								break;
 							}
 						}
 

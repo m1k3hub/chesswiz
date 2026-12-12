@@ -250,6 +250,10 @@ GameInfo::update(	NamebasePlayer* whitePlayer,
 		m_annotator = annotator;
 		namebases(Namebase::Annotator).incrRef(m_annotator);
 	}
+	else
+	{
+		m_annotator = &g_empty;
+	}
 
 	if (event->frequency() == 0)
 		namebases(Namebase::Site).incrRef(event->site());
@@ -490,6 +494,10 @@ GameInfo::setup(	uint32_t gameOffset,
 		m_annotator = annotator;
 		namebases(Namebase::Annotator).incrRef(m_annotator);
 	}
+	else
+	{
+		m_annotator = &g_empty;
+	}
 
 	m_gameOffset		= gameOffset;
 	m_player[White]	= whitePlayer;
@@ -510,13 +518,10 @@ GameInfo::setupRating(TagSet const& tags, color::ID color, rating::Type rtType, 
 {
 	if (uint16_t value = ::getRatingValue(tags, tag))
 	{
-		if (m_player[color]->rating(rtType) == 0)
-		{
-			m_player[color]->setRating(rtType, value);
+		m_player[color]->setRating(rtType, value);
 
-			if (rtType == rating::Elo || tags.significance(tag))
-				setRating(color, rtType, value);
-		}
+		if (rtType == rating::Elo || tags.significance(tag))
+			setRating(color, rtType, value);
 	}
 }
 
@@ -741,10 +746,10 @@ GameInfo::resetCharacteristics(Namebases& namebases)
 	m_result			= result::Unknown;
 	m_termination	= termination::Unknown;
 	m_eco				= Eco();
-	m_round			= 0;
-	m_subround		= 0;
-	m_pd[0].value	= 0;
-	m_pd[1].value	= 0;
+	m_round				= 0;
+	m_subround			= 0;
+	m_pd[0].ratingValue	= 0;
+	m_pd[1].ratingValue	= 0;
 }
 
 
@@ -759,7 +764,7 @@ GameInfo::restore(GameInfo& oldInfo, Namebases& namebases)
 	namebases(Namebase::Player).incrRef(m_player[White]);
 	namebases(Namebase::Player).incrRef(m_player[Black]);
 	namebases(Namebase::Event ).incrRef(m_event);
-	if (m_annotator->frequency() > 0)
+	if (m_annotator != &g_empty && m_annotator != namebases(Namebase::Annotator).emptyAnnotator())
 		namebases(Namebase::Annotator).incrRef(m_annotator);
 }
 

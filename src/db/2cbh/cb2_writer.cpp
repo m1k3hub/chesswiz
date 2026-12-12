@@ -12,6 +12,7 @@
 
 #include "cb2_index.h"
 #include "cb2_codec.h"
+#include "cb2_eco.h"
 #include "cb2_flags.h"
 #include "cb2_namebase.h"
 #include "cb2_setup.h"
@@ -745,8 +746,8 @@ buildSlot(	unsigned char* slot,
 /// reader) and the event triples.
 bool
 scanNamebase(	mstl::string const& data,
-					NameList& players,
-					NameList& events,
+					mstl::vector<mstl::string>& playerSlots,
+					mstl::vector<mstl::string>& eventSlots,
 					mstl::vector<mstl::string>& eventSite,
 					mstl::vector<uint32_t>& eventDate)
 {
@@ -773,6 +774,7 @@ scanNamebase(	mstl::string const& data,
 
 		size_t const end = i + 12;
 		size_t const lo = (i + 8 > 320) ? i + 8 - 320 : 0;
+		mstl::string foundName;
 
 		for (size_t start = i + 4; start-- > lo; )
 		{
@@ -795,14 +797,18 @@ scanNamebase(	mstl::string const& data,
 			mstl::string last(reinterpret_cast<char const*>(lid + start + 8), llen);
 			mstl::string first(reinterpret_cast<char const*>(lid + fo + 4), flen);
 
-			players.insert(first.empty() ? last : last + ", " + first);
+			foundName = first.empty() ? last : last + ", " + first;
 			break;
 		}
 
+		playerSlots.push_back(foundName);
 		pos = end;
 	}
 
 	size_t const slots = (size - NamebaseBase) / NamebaseStride;
+	eventSlots.resize(slots);
+	eventSite.resize(slots);
+	eventDate.resize(slots, 0);
 
 	for (unsigned slot = 0; slot < slots; ++slot)
 	{
@@ -823,14 +829,9 @@ scanNamebase(	mstl::string const& data,
 		if (eventLen == 0 || eventLen > 90 || b + 8 + eventLen > size)
 			continue;
 
-		mstl::string const site(reinterpret_cast<char const*>(lid + a + 8), siteLen);
-		mstl::string const event(reinterpret_cast<char const*>(lid + b + 4), eventLen);
-
-		if (events.insert(event) == events.names.size() - 1)
-		{
-			eventSite.push_back(site);
-			eventDate.push_back(readLE32(lid + b + 4 + eventLen));
-		}
+		eventSite[slot].assign(reinterpret_cast<char const*>(lid + a + 8), siteLen);
+		eventSlots[slot].assign(reinterpret_cast<char const*>(lid + b + 4), eventLen);
+		eventDate[slot] = readLE32(lid + b + 4 + eventLen);
 	}
 
 	return true;
@@ -909,14 +910,15 @@ scanGameData(	mstl::string const& index,
 			readLE64(reinterpret_cast<unsigned char const*>(index.data())
 					 + size_t(i + 1) * layout.recordSize + 0x08);
 
-		if (offset + RecordHeaderSize + 8 > data.size()
+		if (offset > data.size()
+			 || data.size() - offset < RecordHeaderSize + 8
 			 || readLE64(g + offset) != RecordMagic)
 			return false;
 
 		uint32_t const dsz = readLE32(g + offset + 8);
 		uint32_t const esz = readLE32(g + offset + 0x0c);
 
-		if (offset + RecordHeaderSize + dsz + esz + 8 > data.size())
+		if (uint64_t(dsz) + uint64_t(esz) + RecordHeaderSize + 8 > data.size() - offset)
 			return false;
 
 		payloads.push_back(mstl::string(
@@ -1455,7 +1457,7 @@ appendToDatabase(	mstl::string const& rootname,
 
 	mstl::string lidText(lid);
 
-	NameList players, events;
+	mstl::vector<mstl::string> playerSlots, eventSlots;
 	mstl::vector<mstl::string> eventSite;
 	mstl::vector<uint32_t> eventDate;
 	// The year stored with a team record (the Teams list of CBase26 has a
@@ -1464,7 +1466,7 @@ appendToDatabase(	mstl::string const& rootname,
 	mstl::vector<mstl::string> sourceTitle, sourceName;
 	mstl::vector<mstl::string> teamNames;
 
-	scanNamebase(lidText, players, events, eventSite, eventDate);
+	scanNamebase(lidText, playerSlots, eventSlots, eventSite, eventDate);
 	scanSlotNames(lidText, namebaseSourceOffset, sourceTitle, sourceName);
 	scanTeamNames(lidText, teamNames);
 
@@ -1493,9 +1495,9 @@ appendToDatabase(	mstl::string const& rootname,
 		uint64_t const black = readLE64(rec + 0x20);
 		uint64_t const event = readLE64(rec + 0x28);
 
-		if (white < players.names.size())	g.white = players.names[unsigned(white)];
-		if (black < players.names.size())	g.black = players.names[unsigned(black)];
-		if (event < events.names.size())	g.event = events.names[unsigned(event)];
+		if (white < playerSlots.size())	g.white = playerSlots[unsigned(white)];
+		if (black < playerSlots.size())	g.black = playerSlots[unsigned(black)];
+		if (event < eventSlots.size())	g.event = eventSlots[unsigned(event)];
 		if (event < eventSite.size())		g.site = eventSite[unsigned(event)];
 
 		unsigned const round = readLE16(rec + 0x5a);
@@ -1536,8 +1538,8 @@ appendToDatabase(	mstl::string const& rootname,
 			g.source = sourceName[unsigned(sourceId)];
 		}
 
-		if (annotatorId < players.names.size())
-			g.annotator = players.names[unsigned(annotatorId)];
+		if (annotatorId < playerSlots.size())
+			g.annotator = playerSlots[unsigned(annotatorId)];
 
 		uint64_t const whiteTeamId = readLE64(rec + 0x40);
 		uint64_t const blackTeamId = readLE64(rec + 0x48);
@@ -1551,10 +1553,10 @@ appendToDatabase(	mstl::string const& rootname,
 
 		unsigned const ecoKey = readLE16(rec + 0x80);
 
-		if (ecoKey)
+		if (isValidEcoKey(ecoKey))
 		{
-			// key = 128 * (0-based code + 1)
-			unsigned const code = (ecoKey >> 7) - 1u;
+			// key = 128 * (0-based code + 1) | sub
+			unsigned const code = ecoBase(ecoKey);
 			char buf[16];
 			::snprintf(buf, sizeof(buf), "%c%02u", 'A' + code / 100, code % 100);
 			g.eco = buf;

@@ -1188,7 +1188,13 @@ proc BuildFrame {w} {
 	grid rowconfigure $w.style {0 2} -minsize $::theme::padding
 	grid rowconfigure $w.style {2} -weight 1
 	grid columnconfigure $w.style {0 2} -minsize $::theme::padding
-	trace add variable [namespace parent]::Info(column-style) write [namespace code UpdateColumnStyle]
+	set traceCmd [namespace code UpdateColumnStyle]
+	trace add variable [namespace parent]::Info(column-style) write $traceCmd
+	bind $w <Destroy> [list apply {{expected win var cmd} {
+		if {$win eq $expected} {
+			catch { trace remove variable $var write $cmd }
+		}
+	}} $w %W [namespace parent]::Info(column-style) $traceCmd]
 
 	ttk::labelframe $w.options -text [::mc::stripAmpersand [set [namespace parent]::mc::OptionsSetup]]
 	ttk::checkbutton $w.options.hide \
@@ -1850,6 +1856,11 @@ proc BuildFrame {w} {
 	set var [namespace parent]::Info(column-style)
 	set cmd [namespace code [list UpdateColumnStyle $w.t]]
 	trace add variable $var write $cmd
+	bind $w <Destroy> [list apply {{expected win var cmd} {
+		if {$win eq $expected} {
+			catch { trace remove variable $var write $cmd }
+		}
+	}} $w %W $var $cmd]
 	set Info(style) [lindex $StyleLayout($Values(Type)) 0 1]
 	set Info(fontstyle) $Info(style)
 	set basic $Styles($type,$Info(style))
@@ -1894,6 +1905,7 @@ proc BuildFrame {w} {
 
 
 proc UpdateColumnStyle {tree args} {
+	if {![winfo exists $tree]} { return }
 	variable [namespace parent]::Values
 	variable [namespace parent]::Info
 	variable [namespace parent]::Styles

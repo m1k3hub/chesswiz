@@ -68,9 +68,15 @@ static Atom xaUriList			= 0;
 static Atom xaQIconList			= 0;
 static Atom xaColor				= 0;
 
-static bool m_selectionRetrieved = false;
-static bool m_timeOut = true;
-static int  m_flags = 0;
+struct SelectionState
+{
+	Tcl_Interp* interp;
+	Window      requestor;
+	Atom        selection;
+	bool        retrieved;
+	bool        timedOut;
+	int         flags;
+};
 
 
 inline char
@@ -189,9 +195,12 @@ unquoteChars(char* s, char const* e)
 		{
 			*p++ = *s++;
 		}
-		else if (isxdigit(s[1]) && isxdigit(s[2]))
+		else if (	s + 2 < e
+					&& isxdigit(static_cast<unsigned char>(s[1]))
+					&& isxdigit(static_cast<unsigned char>(s[2])))
 		{
-			*p++ = (xdigitToVal(s[1]) << 4) + xdigitToVal(s[2]);
+			*p++ = (xdigitToVal(static_cast<unsigned char>(s[1])) << 4)
+				  + xdigitToVal(static_cast<unsigned char>(s[2]));
 			s += 3;
 		}
 		else
@@ -206,7 +215,7 @@ unquoteChars(char* s, char const* e)
 
 
 static int
-selEventProc(Tk_Window tkwin, XEvent* eventPtr)
+selEventProc(Tk_Window tkwin, XEvent* eventPtr, SelectionState* state)
 {
 	// prevent the strict aliasing problem
 	union PropInfo
@@ -223,7 +232,7 @@ selEventProc(Tk_Window tkwin, XEvent* eventPtr)
 	unsigned long numItems = 0;
 	unsigned long bytesAfter;
 
-	if (m_timeOut)
+	if (state->timedOut)
 		return 1; // we don't expect a selection
 
 	if (eventPtr->xselection.property == None)
@@ -293,8 +302,8 @@ selEventProc(Tk_Window tkwin, XEvent* eventPtr)
 			}
 
 			done = 1;
-			m_selectionRetrieved = true;
-			m_timeOut = true;
+			state->retrieved = true;
+			state->timedOut = true;
 		}
 	}
 	else if (bytesAfter != 0)
@@ -312,11 +321,12 @@ selEventProc(Tk_Window tkwin, XEvent* eventPtr)
 static void
 selTimeoutProc(ClientData clientData)
 {
-	m_timeOut = true;
+	SelectionState* state = static_cast<SelectionState*>(clientData);
+	state->timedOut = true;
 
-	if (m_flags == 0)
+	if (state->flags == 0)
 	{
-		Tcl_SetResult(	static_cast<Tcl_Interp*>(clientData),
+		Tcl_SetResult(	state->interp,
 							const_cast<char*>("selection owner didn't respond"),
 							TCL_STATIC);
 	}
@@ -326,8 +336,16 @@ selTimeoutProc(ClientData clientData)
 static int
 handleSelection(ClientData clientData, XEvent* eventPtr)
 {
-	if (eventPtr->type == SelectionNotify)
-		return selEventProc(Tk_IdToWindow(eventPtr->xany.display, eventPtr->xany.window), eventPtr);
+	SelectionState* state = static_cast<SelectionState*>(clientData);
+
+	if (	eventPtr->type == SelectionNotify
+		&& (state->requestor == None || eventPtr->xselection.requestor == state->requestor)
+		&& eventPtr->xselection.selection == state->selection)
+	{
+		Tk_Window tkwin = Tk_IdToWindow(eventPtr->xany.display, eventPtr->xany.window);
+		if (tkwin)
+			return selEventProc(tkwin, eventPtr, state);
+	}
 
 	return 0;
 }
@@ -365,19 +383,27 @@ selectionGet(	Tcl_Interp* ti,
 {
 	setupAtoms(tkwin);
 
-	XConvertSelection(Tk_Display(tkwin), selection, target, selection, Tk_WindowId(tkwin), timestamp);
-	Tk_CreateGenericHandler(handleSelection, 0);
+	SelectionState state =
+	{
+		ti,
+		Tk_WindowId(tkwin),
+		selection,
+		false,
+		false,
+		timeout < 0 ? 0 : (TCL_TIMER_EVENTS | TCL_WINDOW_EVENTS)
+	};
 
-	Tcl_TimerToken timer = Tcl_CreateTimerHandler(timeout < 0 ? 100 : timeout, selTimeoutProc, ti);
-	m_selectionRetrieved = m_timeOut = false;
-	m_flags = timeout < 0 ? 0 : TCL_TIMER_EVENTS;
-	while (!m_timeOut)
-		Tcl_DoOneEvent(m_flags);
+	XConvertSelection(Tk_Display(tkwin), selection, target, selection, state.requestor, timestamp);
+	Tk_CreateGenericHandler(handleSelection, &state);
+
+	Tcl_TimerToken timer = Tcl_CreateTimerHandler(timeout < 0 ? 100 : timeout, selTimeoutProc, &state);
+	while (!state.timedOut)
+		Tcl_DoOneEvent(state.flags);
 	Tcl_DeleteTimerHandler(timer);
-	m_timeOut = true;
+	state.timedOut = true;
 
-	Tk_DeleteGenericHandler(handleSelection, 0);
-	return m_selectionRetrieved;
+	Tk_DeleteGenericHandler(handleSelection, &state);
+	return state.retrieved;
 }
 
 

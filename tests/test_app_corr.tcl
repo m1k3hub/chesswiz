@@ -260,7 +260,7 @@ tcltest::test corr-sync-without-credentials {Sync opens the settings instead of 
 	::scidb::test::corr::closeWindow $dlg $base
 } -result {1 0}
 
-tcltest::test corr-settings-dialog {the ICCF settings hold the account, mask the password and save it} -setup {
+tcltest::test corr-settings-dialog {the ICCF settings stage edits in Draft, mask the password, and commit to Config on OK} -setup {
 	::scidb::test::corr::saveConfig
 	set ::iccf::xfcc::Config(username) ""
 	set ::iccf::xfcc::Config(password) ""
@@ -272,23 +272,36 @@ tcltest::test corr-settings-dialog {the ICCF settings hold the account, mask the
 	set endpoint [$dlg.f.endpt get]
 	$dlg.f.user insert 0 tester
 	$dlg.f.pass insert 0 secret
-	set typed [list [set ::iccf::xfcc::Config(username)] [string length [set ::iccf::xfcc::Config(password)]]]
+	set staged [list [set ::iccf::xfcc::Draft(username)] [string length [set ::iccf::xfcc::Draft(password)]]]
+	set uncommitted [list [set ::iccf::xfcc::Config(username)] [string length [set ::iccf::xfcc::Config(password)]]]
 	set before [::iccf::xfcc::configured?]
 	set mask [$dlg.f.pass cget -show]
 	$dlg.btns.ok invoke
 	update
+	set saved [list [set ::iccf::xfcc::Config(username)] [string length [set ::iccf::xfcc::Config(password)]]]
+	# Reopen, edit Draft, and cancel — Config must remain untouched
+	set dlg2 [::iccf::xfcc::openSettings .application]
+	update
+	$dlg2.f.user delete 0 end
+	$dlg2.f.user insert 0 cancelled_user
+	$dlg2.btns.cancel invoke
+	update
 	list \
-		[expr {$userVar eq "::iccf::xfcc::Config(username)"}] \
+		[expr {$userVar eq "::iccf::xfcc::Draft(username)"}] \
 		$mask \
 		[expr {[string length $endpoint] > 0}] \
-		$typed \
+		$staged \
+		$uncommitted \
 		$before \
 		[expr {![winfo exists $dlg]}] \
-		[::iccf::xfcc::configured?]
+		$saved \
+		[::iccf::xfcc::configured?] \
+		$::iccf::xfcc::Config(username)
 } -cleanup {
 	catch { destroy $dlg }
+	catch { destroy $dlg2 }
 	::scidb::test::corr::restoreConfig
-} -result {1 * 1 {tester 6} 0 1 1}
+} -result {1 * 1 {tester 6} {{} 0} 0 1 {tester 6} 1 tester}
 
 tcltest::test corr-reopen-shows-games {closing with a filter set and opening again lists the games again} -setup {
 	set base [::scidb::test::corr::makeBase 2 base]

@@ -21,7 +21,7 @@
 
 #include <stdlib.h>
 
-#if !defined(__WIN32__) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(__WIN32__) && !defined(__APPLE__)
 
 #include <tk.h>
 
@@ -53,7 +53,7 @@ static Tcl_Obj*		m_dieProc					= 0;
 static Tcl_Obj*		m_saveCompleteProc		= 0;
 static Tcl_Obj*		m_shutdownCancelledProc	= 0;
 static Tcl_Obj*		m_interactRequestProc	= 0;
-static Tcl_Channel	m_chan						= 0;
+static int				m_iceFd						= -1;
 
 
 static void iceIoErrorHandler(IceConn);
@@ -162,7 +162,8 @@ determineCommandAndArguments(Tcl_Interp* ti)
 
 		int objc = 0;
 		Tcl_Obj** objv = 0;
-		Tcl_ListObjGetElements(ti, m_argv, &objc, &objv);
+		if (m_argv)
+			Tcl_ListObjGetElements(ti, m_argv, &objc, &objv);
 
 		Tcl_Obj* objs[objc + 3 + 2*ReconstructSize];
 		int objn = m_restartIndex = argv0 ? 1 : 0;
@@ -320,7 +321,14 @@ callbackSaveYourself(SmcConn smcConn,
 		Tcl_Obj** objv = 0;
 		Tcl_Interp* ti = static_cast<Tcl_Interp*>(clientData);
 
-		Tcl_ListObjGetElements(ti, m_argv, &objc, &objv);
+		if (m_argv)
+			Tcl_ListObjGetElements(ti, m_argv, &objc, &objv);
+
+		int restartIndex = m_restartIndex;
+		if (restartIndex < 0)
+			restartIndex = 0;
+		if (restartIndex > objc)
+			restartIndex = objc;
 
 		struct
 		{
@@ -350,8 +358,9 @@ callbackSaveYourself(SmcConn smcConn,
 
 		SmProp* props[] = { &prop[0], &prop[1], &prop[2], &prop[3], &prop[4], &prop[5] };
 
-		vals.program->value  = Tcl_GetString(m_command);
-		vals.program->length = strlen(Tcl_GetString(m_command));
+		char* progStr = m_command ? Tcl_GetString(m_command) : const_cast<char*>("");
+		vals.program->value  = progStr;
+		vals.program->length = strlen(progStr);
 
 		struct passwd const* pw = getpwuid(getuid());
 		char* name = pw ? pw->pw_name : const_cast<char*>("");
@@ -378,16 +387,17 @@ callbackSaveYourself(SmcConn smcConn,
 
 		for (int i = 0, n = 0; i < objc; ++i, ++n)
 		{
-			if (n == m_restartIndex)
+			if (n == restartIndex)
 				n += 2;
 			vals.restart[n].value = Tcl_GetString(objv[i]);
 			vals.restart[n].length = strlen(Tcl_GetString(objv[i]));
 		}
 
-		vals.restart[m_restartIndex].value = const_cast<void*>(static_cast<void const*>(SessionIdOption));
-		vals.restart[m_restartIndex].length = strlen(SessionIdOption);
-		vals.restart[m_restartIndex + 1].value = Tcl_GetString(m_sessionId);
-		vals.restart[m_restartIndex + 1].length = strlen(Tcl_GetString(m_sessionId));
+		char* sessStr = m_sessionId ? Tcl_GetString(m_sessionId) : const_cast<char*>("");
+		vals.restart[restartIndex].value = const_cast<void*>(static_cast<void const*>(SessionIdOption));
+		vals.restart[restartIndex].length = strlen(SessionIdOption);
+		vals.restart[restartIndex + 1].value = sessStr;
+		vals.restart[restartIndex + 1].length = strlen(sessStr);
 
 		SmcSetProperties(smcConn, sizeof(props)/sizeof(props[0]), props);
 
@@ -445,20 +455,20 @@ closeConnection()
 {
 	if (m_connection)
 	{
-		int fd = IceConnectionNumber(SmcGetIceConnection(m_connection));
+		if (m_iceFd >= 0)
+		{
+			Tcl_DeleteFileHandler(m_iceFd);
+			m_iceFd = -1;
+		}
 
 		SmcCloseConnection(m_connection, 0, 0);
 
-		if (m_chan)
+		if (m_sessionId)
 		{
-			Tcl_DeleteChannelHandler(m_chan, processMessages, reinterpret_cast<ClientData>(fd));
-			Tcl_Close(0, m_chan);
+			Tcl_DecrRefCount(m_sessionId);
+			m_sessionId = 0;
 		}
-
-		Tcl_DecrRefCount(m_sessionId);
-		m_sessionId = 0;
 		m_connection = 0;
-		m_chan = 0;
 		m_setProps = false;
 		m_shutdown = False;
 	}
@@ -518,21 +528,20 @@ sessionInit(Tcl_Interp* ti)
 												errorBuf);
 
 	if (m_connection == 0)
-		return setError(ti, errorBuf);
+		return setError(ti, "%s", errorBuf);
 
 	int fd = IceConnectionNumber(SmcGetIceConnection(m_connection));
-	m_chan = Tcl_MakeFileChannel(reinterpret_cast<ClientData>(fd), TCL_READABLE);
+	m_iceFd = fd;
+	Tcl_CreateFileHandler(fd, TCL_READABLE, processMessages, SmcGetIceConnection(m_connection));
 
-	Tcl_CreateChannelHandler(m_chan, TCL_READABLE, processMessages, SmcGetIceConnection(m_connection));
-	Tcl_SetChannelOption(0, m_chan, "-blocking", "no");
-	Tcl_SetChannelOption(0, m_chan, "-encoding", "binary");
-	Tcl_SetChannelOption(0, m_chan, "-translation", "binary binary");
-
-	m_setProps = previousId == 0 || strcmp(previousId, clientId) != 0;
+	char const* cid = clientId ? clientId : "";
+	m_setProps = previousId == 0 || strcmp(previousId, cid) != 0;
 
 	if (m_sessionId)
 		Tcl_DecrRefCount(m_sessionId);
-	Tcl_IncrRefCount(m_sessionId = Tcl_NewStringObj(clientId, -1));
+	Tcl_IncrRefCount(m_sessionId = Tcl_NewStringObj(cid, -1));
+	if (clientId)
+		free(clientId);
 	Tcl_SetObjResult(ti, m_sessionId);
 
 	return TCL_OK;

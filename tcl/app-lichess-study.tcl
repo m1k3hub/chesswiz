@@ -428,7 +428,7 @@ proc ::application::lichess::study::LoadStudies {{user ""}} {
 	if {$user ne ""} { set Priv(user) $user }
 	set u [string trim $Priv(user)]
 	if {$u eq "" || ![llength [info commands ::lichess::api::studiesOf]]} { return 0 }
-	::lichess::api::studiesOf $u [namespace code OnStudiesLoaded]
+	::lichess::api::studiesOf $u [namespace code OnStudiesLoaded] [Token]
 	return 1
 }
 
@@ -475,7 +475,7 @@ proc ::application::lichess::study::CreateStudy {{name ""} {visibility ""}} {
 	set sname [string trim $Priv(newStudyName)]
 	set vis [expr {$Priv(visibility) in {public unlisted private} ? $Priv(visibility) : "unlisted"}]
 	if {$sname eq "" || ![llength [info commands ::lichess::api::studyCreate]]} { return 0 }
-	::lichess::api::studyCreate $sname $vis [namespace code [list OnStudyCreated $sname]]
+	::lichess::api::studyCreate $sname $vis [namespace code [list OnStudyCreated $sname]] [Token]
 	return 1
 }
 
@@ -635,7 +635,9 @@ proc ::application::lichess::study::BuildPgn {} {
 	if {[llength [info commands ::export::getPgnFlags]]} {
 		catch { set flags [::export::getPgnFlags] }
 	}
-	set ok [catch {
+	set pgn ""
+	set chan ""
+	set failed [catch {
 		set result [::scidb::view::export \
 			$Priv(base) $Priv(variant) $Priv(view) $file \
 			$flags 0 utf-8 0 {} {} \
@@ -647,10 +649,10 @@ proc ::application::lichess::study::BuildPgn {} {
 		set chan [::open $file r]
 		fconfigure $chan -encoding utf-8
 		set pgn [read $chan]
-		close $chan
-	} pgn]
+	} err]
+	if {$chan ne ""} { catch { close $chan } }
 	catch { file delete $file }
-	if {$ok} { error $pgn }
+	if {$failed} { error $err }
 	return $pgn
 }
 

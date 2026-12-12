@@ -10,18 +10,28 @@
 //   5. SCI Codec namebase entry-0 out-of-bounds index & prefix > prevLen
 // ======================================================================
 
+#include "db/db_annotation.h"
 #include "db/db_board.h"
 #include "db/db_board_base.h"
+#include "db/db_comment.h"
+#include "db/db_consumer.h"
 #include "db/db_database.h"
 #include "db/db_exception.h"
 #include "db/db_game_data.h"
 #include "db/db_home_pawns.h"
+#include "db/db_mark_set.h"
+#include "db/db_move_info_set.h"
 #include "db/db_move_node.h"
 #include "db/db_pgn_reader.h"
 #include "db/db_signature.h"
 #include "db/2cbh/2cbh_annotations.h"
+#include "db/2cbh/2cbh_move16.h"
+#include "db/2cbh/cb2_eco.h"
+#include "db/2cbh/cb2_writer.h"
 #include "db/cbh/cbh_game_decoder.h"
 #include "db/cbv/cbv_codec.h"
+#include "db/cql/cql_game_matcher.h"
+#include "db/cql/cql_match.h"
 #include "db/sci/sci_common.h"
 #include "db/sci/sci_decoder.h"
 #include "db/sci/sci_encoder.h"
@@ -30,6 +40,7 @@
 #include "util/u_byte_stream.h"
 #include "util/u_progress.h"
 #include "mstl/m_ifstream.h"
+#include "mstl/m_sstream.h"
 #include "mstl/m_string.h"
 #include "mstl/m_vector.h"
 
@@ -586,6 +597,317 @@ void testNamebaseBulkRoundTrip(mstl::string const& tmpDir)
 	printf("PASS: testNamebaseBulkRoundTrip\n");
 }
 
+void testCqlRayAndForAnyVariations(mstl::string const& tmpDir)
+{
+	// 1. CQL :ray with < 2 designators must fail cleanly at parse time.
+	{
+		cql::Match m;
+		cql::Match::Error err = cql::error::No_Error;
+		m.parse("(match (position :ray ()))", err);
+		EXPECT_TRUE(err == cql::error::Missing_Parameter, "CQL :ray () must fail with Missing_Parameter");
+
+		cql::Match m2;
+		err = cql::error::No_Error;
+		m2.parse("(match (position :ray (Q)))", err);
+		EXPECT_TRUE(err == cql::error::Missing_Parameter, "CQL :ray (Q) must fail with Missing_Parameter");
+	}
+
+	// Build a small SCI DB with positions for multi-ray counts and :forany variations.
+	mstl::string pgnPath(tmpDir + "/cql_reg.pgn");
+	mstl::string sciPath(tmpDir + "/cql_reg.sci");
+	char const* pgnText =
+		// Game 0: 2 horizontal R->p rays (a5<-d5->h5)
+		"[Event \"RayH\"]\n[Site \"?\"]\n[Date \"2024.01.01\"]\n[Round \"1\"]\n"
+		"[White \"W\"]\n[Black \"B\"]\n[Result \"*\"]\n"
+		"[SetUp \"1\"]\n[FEN \"4k3/8/8/p2R3p/8/8/8/4K3 w - - 0 1\"]\n\n1. Ke2 *\n\n"
+		// Game 1: 2 vertical R->p rays (d7<-d5->d3)
+		"[Event \"RayV\"]\n[Site \"?\"]\n[Date \"2024.01.01\"]\n[Round \"2\"]\n"
+		"[White \"W\"]\n[Black \"B\"]\n[Result \"*\"]\n"
+		"[SetUp \"1\"]\n[FEN \"4k3/3p4/8/3R4/8/3p4/8/4K3 w - - 0 1\"]\n\n1. Ke2 *\n\n"
+		// Game 2: 2 diagonal B->p rays (b7<-d5->f7)
+		"[Event \"RayD\"]\n[Site \"?\"]\n[Date \"2024.01.01\"]\n[Round \"3\"]\n"
+		"[White \"W\"]\n[Black \"B\"]\n[Result \"*\"]\n"
+		"[SetUp \"1\"]\n[FEN \"4k3/1p3p2/8/3B4/8/8/8/4K3 w - - 0 1\"]\n\n1. Ke2 *\n\n"
+		// Game 3: mainline 1.e4 with two sibling variations (1.d4 d5) and (1.e3 c5)
+		"[Event \"ForAnyVar\"]\n[Site \"?\"]\n[Date \"2024.01.01\"]\n[Round \"4\"]\n"
+		"[White \"W\"]\n[Black \"B\"]\n[Result \"*\"]\n\n"
+		"1. e4 (1. d4 d5) (1. e3 c5) 1... d5 2. exd5 *\n\n";
+	{
+		FILE* f = fopen(pgnPath.c_str(), "wb");
+		EXPECT_TRUE(f != nullptr, "open cql_reg.pgn");
+		if (f) { fwrite(pgnText, 1, strlen(pgnText), f); fclose(f); }
+	}
+
+	util::Progress& progress = util::Progress::null();
+	{
+		Database db(sciPath, sys::utf8::Codec::utf8(), storage::OnDisk, variant::Normal);
+		mstl::ifstream pgn(pgnPath, mstl::ios_base::in | mstl::ios_base::binary);
+		QuietPgnReader reader(pgn, variant::Normal, sys::utf8::Codec::automatic());
+		db.importGames(reader, progress);
+		db.save(progress);
+		db.close();
+	}
+
+	{
+		Database db(sciPath, sys::utf8::Codec::utf8(), permission::ReadOnly, progress);
+		EXPECT_TRUE(db.countGames() == 4, "cql_reg DB should have 4 games");
+
+		auto runQuery = [&](unsigned gameIdx, char const* q) -> int {
+			cql::Match match;
+			cql::Match::Error err = cql::error::No_Error;
+			match.parse(q, err);
+			EXPECT_TRUE(err == cql::error::No_Error, q);
+			return cql::matchGame(db, variant::Normal, gameIdx, match);
+		};
+
+		// 2. Multi-ray counts must not be clamped to 1 (bool -> unsigned).
+		EXPECT_TRUE(runQuery(0, "(match (position :rayhorizontal (R p) 2))") >= 0,
+		            ":rayhorizontal count 2 must match");
+		EXPECT_TRUE(runQuery(0, "(match (position :rayhorizontal (R p) 3))") < 0,
+		            ":rayhorizontal count 3 must not match");
+		EXPECT_TRUE(runQuery(1, "(match (position :rayvertical (R p) 2))") >= 0,
+		            ":rayvertical count 2 must match");
+		EXPECT_TRUE(runQuery(1, "(match (position :rayvertical (R p) 3))") < 0,
+		            ":rayvertical count 3 must not match");
+		EXPECT_TRUE(runQuery(2, "(match (position :raydiagonal (B p) 2))") >= 0,
+		            ":raydiagonal count 2 must match");
+		EXPECT_TRUE(runQuery(2, "(match (position :raydiagonal (B p) 3))") < 0,
+		            ":raydiagonal count 3 must not match");
+
+		// 3. :forany + :variations piece-tag synchronization across sibling variations:
+		//    Mainline plays 1.e4; sibling var 1 plays 1.d4 d5; sibling var 2 plays 1.e3 c5
+		//    (moving the SAME e2 pawn that mainline already moved to e4).
+		EXPECT_TRUE(runQuery(3, "(match :forany ep [P] (position :variations $ep[e2]) (position :variations $ep[e3]))") >= 0,
+		            ":forany must restore pre-move mark into second sibling variation (1.e3)");
+		//    Negative control: d4 in var 1 is the d2-pawn, not the e2-pawn.
+		EXPECT_TRUE(runQuery(3, "(match :forany ep [P] (position :variations $ep[e2]) (position :variations $ep[d4]))") < 0,
+		            ":forany must not confuse d2-pawn with e2-pawn inside variations");
+		//    And after both variations end, mainline restores post-1.e4 marks so 2.exd5 tracks e2->d5.
+		EXPECT_TRUE(runQuery(3, "(match :forany ep [P] (position :variations $ep[e2]) (position :variations $ep[d5]))") >= 0,
+		            ":forany must restore post-move mainline marks after variations end");
+
+		db.close();
+	}
+
+	printf("PASS: testCqlRayAndForAnyVariations\n");
+}
+
+struct RecordingConsumer : public db::Consumer
+{
+	RecordingConsumer() : db::Consumer(format::Pgn, "utf-8", TagBits(), false) {}
+	format::Type format() const override { return format::Pgn; }
+	void start() override {}
+	void finish() override {}
+	bool beginGame(TagSet const&) override { return true; }
+	save::State endGame(TagSet const&) override { return save::Ok; }
+	void beginMoveSection() override {}
+	void endMoveSection(result::ID) override {}
+	void beginVariation() override {}
+	void endVariation(bool) override {}
+	void sendPrecedingComment(Comment const&, Annotation const&, MarkSet const&) override {}
+	void sendTrailingComment(Comment const&, bool) override {}
+	void sendComment(Comment const&) override {}
+	void sendMoveInfo(MoveInfoSet const&) override {}
+	bool sendMove(Move const&) override
+	{
+		preComments.push_back(mstl::string());
+		postComments.push_back(mstl::string());
+		nags.push_back(Annotation());
+		return true;
+	}
+	bool sendMove(Move const&, Annotation const& a, MarkSet const&,
+	              Comment const& pre, Comment const& post) override
+	{
+		preComments.push_back(pre.content());
+		postComments.push_back(post.content());
+		nags.push_back(a);
+		return true;
+	}
+
+	mstl::vector<mstl::string> preComments;
+	mstl::vector<mstl::string> postComments;
+	mstl::vector<Annotation> nags;
+};
+
+void testPgnFinalCommentNoDuplicate()
+{
+	// Move 1...e5 has pre-comment "{Draw agreed}" (stripped by filterFinalComments
+	// in Normalize mode, dropping m_postIndex from 1 to 0) and post-comment "{Keep me}".
+	// Pre-comment must be empty, not a duplicate of "Keep me".
+	mstl::string pgn =
+		"[Event \"T\"]\n[Site \"?\"]\n[Date \"2024.01.01\"]\n[Round \"1\"]\n"
+		"[White \"W\"]\n[Black \"B\"]\n[Result \"1/2-1/2\"]\n\n"
+		"1. e4 {first} {Draw agreed} e5 {Keep me} 1/2-1/2\n";
+
+	mstl::istringstream strm(pgn);
+	QuietPgnReader reader(strm, variant::Normal, sys::utf8::Codec::utf8());
+	RecordingConsumer cons;
+	reader.setConsumer(&cons);
+	reader.process(util::Progress::null());
+
+	EXPECT_TRUE(cons.preComments.size() == 2, "expected 2 moves decoded from PGN");
+	if (cons.preComments.size() == 2)
+	{
+		EXPECT_TRUE(cons.preComments[1].empty(),
+		            "stripped pre-comment on final move must not duplicate post-comment");
+		EXPECT_TRUE(cons.postComments[1] == "Keep me",
+		            "surviving post-comment on final move must remain 'Keep me'");
+	}
+
+	printf("PASS: testPgnFinalCommentNoDuplicate\n");
+}
+
+void test2cbhDuplicateNagsAndEco(mstl::string const& tmpDir)
+{
+	mstl::string root(tmpDir + "/cb2_dup");
+
+	cb2::WriteGame wg;
+	wg.white = "White";
+	wg.black = "Black";
+	wg.event = "Event";
+	wg.site = "Site";
+	wg.round = "1";
+	wg.result = "*";
+	wg.eco = "C20";
+	wg.setup = -1;
+	wg.moves.push_back(cb2::Move16_GameStart);
+	{
+		Board b(Board::standardBoard(variant::Normal));
+		Move m = b.parseMove("e4", variant::Normal);
+		b.prepareUndo(m);
+		uint16_t tok = 0;
+		EXPECT_TRUE(cb2::encodeMove16(b, m, tok), "encode e4");
+		wg.moves.push_back(tok);
+		b.doMove(m, variant::Normal);
+		m = b.parseMove("e5", variant::Normal);
+		b.prepareUndo(m);
+		EXPECT_TRUE(cb2::encodeMove16(b, m, tok), "encode e5");
+		wg.moves.push_back(tok);
+	}
+	wg.moves.push_back(cb2::Move16_Terminator);
+
+	mstl::vector<cb2::WriteGame> games;
+	games.push_back(wg);
+	mstl::string err;
+	EXPECT_TRUE(cb2::writeDatabase(root, games, &err), "write minimal 2CBH database");
+
+	// Patch .2cba to contain duplicate NAGs on move 0 (e4): primary NAG=1, extra NAGs=[1, 3].
+	// Record layout: 12-byte file header + 26-byte record header + payload + 8-byte trailer.
+	{
+		std::vector<unsigned char> payload;
+		writeLE32(payload, 0); // position = 0 (first move, e4)
+		writeLE32(payload, 3); // 3 sub-items
+		// NAG 1
+		writeLE16(payload, 3); writeLE16(payload, 1); payload.push_back(0);
+		// Duplicate NAG 1
+		writeLE16(payload, 3); writeLE16(payload, 1); payload.push_back(0);
+		// Distinct NAG 3
+		writeLE16(payload, 3); writeLE16(payload, 3); payload.push_back(0);
+		// End marker
+		writeLE32(payload, 0x7fffffffu);
+
+		uint64_t const recSize = 26 + payload.size() + 8;
+		uint64_t const totalSize = 12 + recSize;
+
+		std::vector<unsigned char> cba;
+		// 12-byte file header: u64 totalSize + u16 12 + u16 0
+		writeLE32(cba, uint32_t(totalSize & 0xffffffffu));
+		writeLE32(cba, uint32_t(totalSize >> 32));
+		writeLE16(cba, 12);
+		writeLE16(cba, 0);
+		// 26-byte record header: magic(8) + dataSize(4) + extraSize(4) + reserved(8) + flags(2)
+		writeLE32(cba, 0x55667788u); writeLE32(cba, 0x11223344u);
+		writeLE32(cba, uint32_t(payload.size()));
+		writeLE32(cba, 0);
+		writeLE32(cba, 0); writeLE32(cba, 0);
+		writeLE16(cba, 0x2000);
+		cba.insert(cba.end(), payload.begin(), payload.end());
+		// 8-byte trailer
+		writeLE32(cba, uint32_t(recSize & 0xffffffffu));
+		writeLE32(cba, uint32_t(recSize >> 32));
+
+		FILE* f = fopen((root + ".2cba").c_str(), "wb");
+		EXPECT_TRUE(f != nullptr, "rewrite .2cba with duplicate NAGs");
+		if (f) { fwrite(cba.data(), 1, cba.size(), f); fclose(f); }
+	}
+
+	// Open and decode game 0 through cb2::Codec -> must not assert on duplicate NAG
+	// and must preserve order [1, 3].
+	{
+		util::Progress& progress = util::Progress::null();
+		Database db(root + ".2cbh", sys::utf8::Codec::utf8(), permission::ReadOnly, progress);
+		RecordingConsumer cons;
+		db.exportGame(0, cons);
+		EXPECT_TRUE(cons.nags.size() == 2, "2CBH game should decode 2 moves");
+		if (cons.nags.size() >= 1)
+		{
+			EXPECT_TRUE(cons.nags[0].count() == 2, "duplicate NAG must be deduplicated to 2 NAGs");
+			EXPECT_TRUE(cons.nags[0].count() == 2 && cons.nags[0][0] == nag::ID(1) && cons.nags[0][1] == nag::ID(3),
+			            "primary NAG must come before extra NAGs");
+		}
+		db.close();
+	}
+
+	// Corrupt game 0's ECO key at index record +0x80 to 0xffff (> 0xfa7f) and append.
+	{
+		mstl::string idxPath(root + ".2cbh");
+		FILE* f = fopen(idxPath.c_str(), "r+b");
+		EXPECT_TRUE(f != nullptr, "open .2cbh to patch ECO key");
+		if (f)
+		{
+			unsigned char badEco[2] = { 0xff, 0xff };
+			fseek(f, 192 + 0x80, SEEK_SET);
+			fwrite(badEco, 1, 2, f);
+			fclose(f);
+		}
+
+		mstl::vector<cb2::WriteGame> extra;
+		extra.push_back(wg);
+		EXPECT_TRUE(cb2::appendToDatabase(root, extra, &err),
+		            "appendToDatabase must tolerate corrupted ECO key > 0xfa7f");
+
+		util::Progress& progress = util::Progress::null();
+		Database db(root + ".2cbh", sys::utf8::Codec::utf8(), permission::ReadOnly, progress);
+		EXPECT_TRUE(db.countGames() == 2, "appended 2CBH database should have 2 games");
+		EXPECT_TRUE(db.gameInfo(0).eco(variant::Normal) == Eco(), "corrupted ECO key must decode as empty ECO");
+		db.close();
+	}
+
+	printf("PASS: test2cbhDuplicateNagsAndEco\n");
+}
+
+void testCbhDeepPushNoLeak()
+{
+	// 4-byte CBH header + 140 consecutive Token_Push bytes (0xdc -> MoveNumberLookup[0xdc] == 0xfe).
+	// Exceeds nesting limit 128 and unwinds 128 frames cleanly via VarListGuard.
+	std::vector<unsigned char> gbuf;
+	gbuf.push_back(0x00);
+	gbuf.push_back(0x00);
+	gbuf.push_back(0x00);
+	gbuf.push_back(144);
+	for (int i = 0; i < 140; ++i)
+		gbuf.push_back(0xdc);
+
+	unsigned char abuf[1] = { 0 };
+	util::ByteStream gStrm(gbuf.data(), gbuf.size());
+	util::ByteStream aStrm(abuf, 0u);
+	sys::utf8::Codec codec(sys::utf8::Codec::latin1());
+	cbh::GameDecoder dec(gStrm, aStrm, codec, false);
+	GameData data;
+
+	bool caught = false;
+	try
+	{
+		dec.doDecoding(data);
+	}
+	catch (IOException const& e)
+	{
+		caught = (e.errorType() == IOException::Corrupted);
+	}
+	EXPECT_TRUE(caught, "CBH >128 nested Token_Push must raise IOException::Corrupted without leak");
+	printf("PASS: testCbhDeepPushNoLeak\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -609,6 +931,10 @@ int main(int argc, char** argv)
 	testSciDecoderUnterminatedTag();
 	testSciNamebaseBounds(tmpDir);
 	testNamebaseBulkRoundTrip(tmpDir);
+	testCqlRayAndForAnyVariations(tmpDir);
+	testPgnFinalCommentNoDuplicate();
+	test2cbhDuplicateNagsAndEco(tmpDir);
+	testCbhDeepPushNoLeak();
 
 	if (argc < 2)
 	{

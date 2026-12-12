@@ -239,19 +239,30 @@ proc alive {pid} {
 # macOS: exec open $x &
 # Linux: exec xdg-open $x &
 proc openURL {x} {
-	if {[string match -* $x]} {
-		error "refusing URL or path starting with '-': $x"
+	if {[string match -* $x] || [regexp {[\r\n\x00]} $x]} {
+		error "refusing unsafe URL or path: $x"
 	}
 	if {$::tcl_platform(platform) eq "windows"} {
-		set start [auto_execok start]
-		if {$start eq {}} {
-			if {[info exists ::env(COMSPEC)]} {
-				set start [list $::env(COMSPEC) /c start]
-			} else {
-				set start [list cmd.exe /c start]
-			}
+		set rundll [auto_execok rundll32.exe]
+		if {$rundll eq {}} {
+			set rundll [auto_execok rundll32]
 		}
-		exec {*}$start "" $x &
+		if {$rundll ne {}} {
+			exec {*}$rundll url.dll,FileProtocolHandler $x &
+		} else {
+			if {[regexp {[&|<>^%"\r\n]} $x]} {
+				error "refusing to pass unsafe URL to Windows shell"
+			}
+			set start [auto_execok start]
+			if {$start eq {}} {
+				if {[info exists ::env(COMSPEC)]} {
+					set start [list $::env(COMSPEC) /c start]
+				} else {
+					set start [list cmd.exe /c start]
+				}
+			}
+			exec {*}$start "" $x &
+		}
 	} elseif {$::tcl_platform(os) eq "Darwin"} {
 		exec open -- $x &
 	} else {

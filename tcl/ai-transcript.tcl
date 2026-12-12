@@ -242,7 +242,7 @@ proc ::ai::transcript::OnReadable {chan} {
 		close $fh
 	}
 
-	if {[string length $said]} {
+	if {($failed || ![string length $out]) && [string length $said]} {
 		after 0 [list {*}$script [list ok 0 error $said]]
 	} elseif {$failed && ![string length $out]} {
 		# no stdout either: the close itself explains (an exit status the

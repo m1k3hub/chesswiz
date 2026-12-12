@@ -985,9 +985,13 @@ proc ::lichess::BoardPgn {info result} {
 	}
 	if {[dict exists $info clock]} {
 		set clock [dict get $info clock]
-		set initial [dict get $clock initial]
-		set increment [dict get $clock increment]
-		lappend tags [format {[TimeControl "%d+%d"]} [expr {$initial / 1000}] [expr {$increment / 1000}]]
+		if {![catch {dict size $clock}] && [dict exists $clock initial] && [dict exists $clock increment]} {
+			set initial [dict get $clock initial]
+			set increment [dict get $clock increment]
+			if {[string is integer -strict $initial] && [string is integer -strict $increment]} {
+				lappend tags [format {[TimeControl "%d+%d"]} [expr {$initial / 1000}] [expr {$increment / 1000}]]
+			}
+		}
 	}
 	set initialFen [InitialFen $info]
 	if {[dict exists $info initialFen] && [dict get $info initialFen] ne "startpos"} {
@@ -1318,10 +1322,11 @@ proc ::lichess::StoreResult {result} {
 	variable Priv
 	if {![ViewExists]} { return }
 	set pgn [BoardPgn $Priv(gameInfo) $result]
-	set tags [string range $pgn 0 [string first "\n\n" $pgn]]
+	set sep [string first "\n\n" $pgn]
+	set tags [expr {$sep >= 0 ? [string range $pgn 0 $sep] : $pgn}]
 	set moves [::online::view::pgn $Priv(view) {} $result]
 	regsub -all -line {^\[.*\]\n} $moves {} moves
-	set Priv(finalPgn) "$tags[string trimleft $moves \n]"
+	set Priv(finalPgn) "[string trimright $tags \n]\n\n[string trimleft $moves \n]"
 }
 
 proc ::lichess::UpdateGameButtons {} {

@@ -615,13 +615,25 @@ proc ::application::assistant::ReplyLimit {name} {
 }
 
 
+# Resolve <token> immediately if already registered, or defer once to the next
+# event-loop turn when a synchronous callback fires before Later is registered.
+proc ::application::assistant::ResolveOrDefer {token reply} {
+	if {![Resolve $token $reply]} {
+		after 0 [list ::application::assistant::Resolve $token $reply]
+	}
+	return 1
+}
+
+
 # Returns 0 when nothing waits for <token> (the request ended meanwhile).
 proc ::application::assistant::Resolve {token reply} {
 	variable Priv
 	variable MaxReply
 
 	if {![info exists Priv(pending)] || [lindex $Priv(pending) 0] ne $token} {
-		# A queued command (not an assistant turn) may own this token.
+		# A workflow step or queued command (not an assistant turn) may own this token.
+		if {[llength [info commands ::application::assistant::workflow::ResolveLater]]
+		 && [::application::assistant::workflow::ResolveLater $token $reply]} { return 1 }
 		if {[llength [info commands ::commandline::ResolveLater]] && [::commandline::ResolveLater $token $reply]} { return 1 }
 		return 0
 	}

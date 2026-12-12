@@ -127,11 +127,9 @@ proc AdvancedPlayerModeLabel {mode} {
 proc AdvancedPlayerModeFromLabel {label} {
 	variable mc
 
-	switch -- $label {
-		$mc::RatingModeWhite { return white }
-		$mc::RatingModeBlack { return black }
-		default { return any }
-	}
+	if {$label eq $mc::RatingModeWhite} { return white }
+	if {$label eq $mc::RatingModeBlack} { return black }
+	return any
 }
 
 

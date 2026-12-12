@@ -271,7 +271,7 @@ EcoTable::Node::getSuccessors(Successors& successors, bool wantDerivedCodes) con
 
 	for (unsigned i = 0; i < numBranches; ++i)
 	{
-		Branch const& branch = branches[n];
+		Branch const& branch = branches[i];
 
 		if (!branch.transposition || (!wantDerivedCodes && branch.node->ply > ply))
 		{
@@ -1124,9 +1124,7 @@ EcoTable::lookup(	Line const& line,
 		bool				transposed	= false;
 		Node const* 	prev			= last;
 		Branch const*	branch		= m_root->find(line[0]);
-		Node const*		node			= branch->node;
-
-		M_ASSERT(branch);
+		Node const*		node			= nullptr;
 
 		for (unsigned i = 1; branch; branch = (i == line.length) ? 0 : node->find(line[i]), ++i)
 		{

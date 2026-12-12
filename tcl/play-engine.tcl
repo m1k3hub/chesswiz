@@ -948,6 +948,7 @@ proc ::playengine::Takeback {} {
 		return
 	}
 	set n [expr {min(2, $plies)}]
+	unset -nocomplain Priv(side:user)
 	set Priv(busy) 1
 	::scidb::game::go -$n
 	::scidb::game::strip truncate
@@ -960,6 +961,7 @@ proc ::playengine::Takeback {} {
 		RequestMove
 		return
 	}
+	if {!$Priv(noclock)} { StartSegment user [clock milliseconds] }
 	Status $mc::YourMove
 	DrawClocks
 }
@@ -1016,6 +1018,13 @@ proc ::playengine::FlagFall {color} {
 
 	if {!$Priv(active) || $Priv(phase) ni {user engine}} { return }
 	unset -nocomplain Priv(side:user) Priv(side:engine)
+	set opponent [expr {$color eq "w" ? "b" : "w"}]
+	set fen ""
+	catch { set fen [::scidb::pos::fen] }
+	if {$fen ne "" && ![hasMatingMaterial $fen $opponent]} {
+		EndGame 1/2-1/2 $mc::Material
+		return
+	}
 	set result [expr {$color eq "w" ? "0-1" : "1-0"}]
 	set winner [expr {$color eq $Priv(userSide) ? $Priv(engine) : $mc::You}]
 	EndGame $result [format $mc::Flag $winner]
@@ -1099,6 +1108,7 @@ proc ::playengine::EndGame {result reason} {
 	set Priv(handshake) {}
 	set Priv(phase) over
 	unset -nocomplain Priv(side:user) Priv(side:engine)
+	Shutdown
 	BoardInput on
 
 	if {$result ne "*"} {
@@ -1385,7 +1395,71 @@ proc ::playengine::insufficientMaterial {fen} {
 		}
 	}
 	if {$minors <= 1} { return 1 }
-	return [expr {[llength $bishops] == 2 && [lindex $bishops 0] == [lindex $bishops 1]}]
+	return [expr {$minors == 2 && [llength $bishops] == 2 && [lindex $bishops 0] == [lindex $bishops 1]}]
+}
+
+
+# Can <side> ("w" or "b") theoretically deliver checkmate under FIDE Law 6.9
+# (help-mate possible against the opponent's remaining material)?
+proc ::playengine::hasMatingMaterial {fen side} {
+	set board [lindex $fen 0]
+	set myHeavy 0
+	set myKnights 0
+	set myBishops {}
+	set oppHeavy 0
+	set oppQueens 0
+	set oppKnights 0
+	set oppBishops {}
+	set y 7
+	set n 0
+	foreach ch [split $board {}] {
+		if {[string is digit -strict $ch]} {
+			incr n $ch
+			continue
+		}
+		if {$ch eq "/"} { incr y -1; set n 0; continue }
+		set x $n
+		incr n
+		if {$ch in {K k}} { continue }
+		set isWhite [expr {[string is upper $ch]}]
+		set isMine [expr {($side eq "w") ? $isWhite : !$isWhite}]
+		set lc [string tolower $ch]
+		if {$isMine} {
+			switch -- $lc {
+				p - q - r { incr myHeavy }
+				n { incr myKnights }
+				b { lappend myBishops [expr {($x + $y) % 2}] }
+			}
+		} else {
+			switch -- $lc {
+				p - r { incr oppHeavy }
+				q { incr oppQueens }
+				n { incr oppKnights }
+				b { lappend oppBishops [expr {($x + $y) % 2}] }
+			}
+		}
+	}
+	if {$myHeavy > 0} { return 1 }
+	set myMinors [expr {$myKnights + [llength $myBishops]}]
+	if {$myMinors == 0} { return 0 }
+	if {$myKnights > 0} {
+		if {$myMinors >= 2} { return 1 }
+		# Single knight can help-mate iff opponent has a piece that can block
+		# the king without capturing the checking knight (not a lone queen).
+		return [expr {($oppHeavy + $oppKnights + [llength $oppBishops]) > 0}]
+	}
+	# Only bishops for <side>
+	set uniqueMy [lsort -unique $myBishops]
+	if {[llength $uniqueMy] >= 2} { return 1 }
+	# Single-color bishop(s) only: can help-mate iff opponent has a pawn, rook,
+	# knight, or opposite-colored bishop (a lone queen always controls all
+	# adjacent escape squares and can capture the checking bishop).
+	if {$oppHeavy > 0 || $oppKnights > 0} { return 1 }
+	set myColor [lindex $uniqueMy 0]
+	foreach bc $oppBishops {
+		if {$bc != $myColor} { return 1 }
+	}
+	return 0
 }
 
 

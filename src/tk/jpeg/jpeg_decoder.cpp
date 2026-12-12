@@ -251,7 +251,19 @@ Decoder::decode(bool headerOnly)
 			case DQT:	parseQuantization(); break;
 			case DRI:	parseRestartInterval(); break;
 			case COM:	parseComment(); break;
-			case EOI:	finishFrame(); return true;
+			case EOI:
+				if (!m_sofMarker)
+				{
+					if (headerOnly)
+						return false;
+					throw Exception("unexpected %s before frame header", description(EOI));
+				}
+				if (headerOnly)
+					return true;
+				if (!m_scanCount)
+					throw Exception("unexpected %s before scan data", description(EOI));
+				finishFrame();
+				return true;
 
 			case APP0:	// fall thru
 			case APP1:	// fall thru
@@ -299,7 +311,12 @@ Decoder::decode(bool headerOnly)
 			default:
 				if (!isValidMarker(marker))
 					throw Exception("corrupted stream (bogus marker %s encountered)", description(marker));
-				m_stream.skip(m_stream.getInt16() - 2);
+				{
+					int segLen = m_stream.getInt16();
+					if (segLen < 2)
+						throw Exception("bad length in %s marker", description(marker));
+					m_stream.skip(segLen - 2);
+				}
 				break;
 		}
 	}
@@ -421,7 +438,7 @@ Decoder::decodeCurrentMCU()
 		case Component::InvalidCodeInProgressiveScan:
 			processCurrentMCU();
 			if (m_restartInterval == 0)
-				throw Exception(Component::errorMessage(rc));
+				throw Exception("%s", Component::errorMessage(rc));
 			warning(Component::errorMessage(rc));
 			parseRestartMarker(CountSkippedUnits);
 			break;
@@ -654,11 +671,14 @@ Decoder::parseApplicationSegment(unsigned char marker)
 {
 	assert(APP0 <= marker && marker <= APP15);
 
-	int				length	= m_stream.getInt16() - 2;
-	unsigned char*	data		= new unsigned char[length];
-	int				nbytes	= m_stream.fetch(data, length);
+	int rawLen = m_stream.getInt16();
+	if (rawLen < 2)
+		throw Exception("bad length in %s marker", descriptionOfMarker(marker));
 
-	DeallocArray delloc(data);
+	int				length	= rawLen - 2;
+	unsigned char*	data		= new unsigned char[length];
+	DeallocArray	delloc(data);
+	int				nbytes	= m_stream.fetch(data, length);
 
 	if (nbytes < length)
 	{
@@ -683,7 +703,10 @@ Decoder::parseApplicationSegment(unsigned char marker)
 void
 Decoder::parseComment()
 {
-	m_stream.skip(m_stream.getInt16() - 2);
+	int segLen = m_stream.getInt16();
+	if (segLen < 2)
+		throw Exception("bad length in %s marker", description(COM));
+	m_stream.skip(segLen - 2);
 }
 
 
@@ -823,7 +846,7 @@ void
 Decoder::parseStartOfFrame(unsigned char marker)
 {
 	if (m_sofMarker)
-		warning("duplicate %s marker", description(marker));
+		throw Exception("duplicate %s marker", description(marker));
 	if (m_scanCount)
 		throw Exception("%s must precede %s", description(marker), description(SOS));
 
@@ -841,6 +864,8 @@ Decoder::parseStartOfFrame(unsigned char marker)
 
 	if (m_imageHeight <= 0 || m_imageWidth <= 0)
 		throw Exception("empty image");
+	if (uint64_t(m_imageWidth)*uint64_t(m_imageHeight) > 64ull*1024ull*1024ull)
+		throw Exception("image dimensions too large");
 	if (m_bitsInJPEGSample != 8 && m_bitsInJPEGSample != 12)
 		throw Exception("bogus sample precision (%d)", m_bitsInJPEGSample);
 	if (isBaseline() && m_bitsInJPEGSample != 8)
@@ -1002,11 +1027,10 @@ Decoder::parseScanComponents(int* acIndices, int* dcIndices)
 		unsigned char	componentID	= m_stream.getByte();
 		int 				index			= 0;
 
-		while (m_components[index]->id() != componentID)
-		{
-			if (++index == MaxComponents)
-				throw Exception("bogus component id (%d) in scan", componentID);
-		}
+		while (index < m_numComponents && m_components[index]->id() != componentID)
+			++index;
+		if (index == m_numComponents)
+			throw Exception("bogus component id (%d) in scan", componentID);
 
 		m_scanComponents[i] = m_components[index];
 
@@ -1081,13 +1105,21 @@ Decoder::parseRestartInterval()
 void
 Decoder::parseQuantization()
 {
-	unsigned remaining = m_stream.getInt16() - 2;
+	int segLen = m_stream.getInt16();
+	if (segLen < 2)
+		throw Exception("bad length in %s marker", description(DQT));
+
+	unsigned remaining = unsigned(segLen - 2);
 
 	while (remaining)
 	{
 		unsigned c			= m_stream.getByte();
 		unsigned index		= c & 0x0f;
 		unsigned numBytes	= (c >> 4) ? 2 : 1;
+		unsigned entrySize	= numBytes*DCTSize + 1;
+
+		if (remaining < entrySize)
+			throw Exception("truncated %s marker", description(DQT));
 
 		if (index >= sizeof(m_quantValues)/sizeof(m_quantValues[0]))
 			throw Exception("bogus quantization table index (%d)", index);
@@ -1110,7 +1142,7 @@ Decoder::parseQuantization()
 			quantValues[i] = value;
 		}
 
-		remaining -= numBytes*DCTSize + 1;
+		remaining -= entrySize;
 	}
 }
 
@@ -1118,10 +1150,17 @@ Decoder::parseQuantization()
 void
 Decoder::parseHuffmanTable()
 {
-	int remaining = m_stream.getInt16() - 2;
+	int segLen = m_stream.getInt16();
+	if (segLen < 2)
+		throw Exception("bad length in %s marker", description(DHT));
 
-	while (remaining)
+	int remaining = segLen - 2;
+
+	while (remaining > 0)
 	{
+		if (remaining < int(sizeof(unsigned char)*HuffmanDecoder::MaxCodeLength) + 1)
+			throw Exception("truncated %s marker", description(DHT));
+
 		unsigned char	huffBits[HuffmanDecoder::MaxCodeLength];
 		unsigned char	huffValues[HuffmanDecoder::MaxCodes];
 
@@ -1134,15 +1173,17 @@ Decoder::parseHuffmanTable()
 		for (size_t i = 0; i < sizeof(huffBits); ++i)
 			count += huffBits[i];
 
+		int entrySize = int(sizeof(huffBits)) + count + 1;
+
 		if (count > HuffmanDecoder::MaxCodes)
 			throw Exception("Huffman table too large");
 		if (index >= sizeof(m_acTable)/sizeof(m_acTable[0]))
 			throw Exception("bogus Huffman table index (%d)", index);
-		if (count > ::min(HuffmanDecoder::MaxCodes, remaining))
+		if (entrySize > remaining)
 			throw Exception("too many codes in Huffman table");
 
 		m_stream.get(huffValues, count);
-		remaining -= sizeof(huffBits) + count + 1;
+		remaining -= entrySize;
 		HuffmanDecoder* decoder = new HuffmanDecoder(huffBits, huffValues, count);
 
 		if (firstByte & 0x10)
@@ -1206,7 +1247,11 @@ Decoder::testIfJPEG(Stream& reader)
 		if (reader.fetch(buf, 2) < 2)
 			return 0;
 
-		unsigned length		= ::convToUint16(buf) - 2;
+		unsigned rawLen = ::convToUint16(buf);
+		if (rawLen < 2)
+			return false;
+
+		unsigned length		= rawLen - 2;
 		unsigned bytesRead	= reader.fetch(buf, ::min(length, MaxTagLength));
 
 		switch (findTag(type, buf, bytesRead))

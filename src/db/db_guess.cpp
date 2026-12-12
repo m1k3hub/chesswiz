@@ -676,10 +676,12 @@ db::Guess::SEARCH(MoveList& moves, unsigned depth, int alpha, int beta, bool all
 	if (m_trans->lookup(m_hash, bestMove, score, depth, alpha, beta))
 	{
 		int bestMoveIndex = moves.find(bestMove);
-		M_ASSERT(bestMoveIndex >= 0);
-		mstl::swap(moves[0], moves[bestMoveIndex]);
-		TRACE(::printf("%d (%d): lookup(%s) = %d\n", depth, m_ply, moves[0].asString().c_str(), score));
-		return score;
+		if (bestMoveIndex >= 0)
+		{
+			mstl::swap(moves[0], moves[bestMoveIndex]);
+			TRACE(::printf("%d (%d): lookup(%s) = %d\n", depth, m_ply, moves[0].asString().c_str(), score));
+			return score;
+		}
 	}
 
 	if (depth == 1)
@@ -764,10 +766,12 @@ db::Guess::search1(MoveList& moves, int alpha, int beta)
 	if (m_trans->lookup(m_hash, bestMove, score, 1, alpha, beta))
 	{
 		int bestMoveIndex = moves.find(bestMove);
-		M_ASSERT(bestMoveIndex >= 0);
-		mstl::swap(moves[0], moves[bestMoveIndex]);
-		TRACE(::printf("%d (%d): lookup(%s) = %d\n", 1, m_ply, moves[0].asString().c_str(), score));
-		return score;
+		if (bestMoveIndex >= 0)
+		{
+			mstl::swap(moves[0], moves[bestMoveIndex]);
+			TRACE(::printf("%d (%d): lookup(%s) = %d\n", 1, m_ply, moves[0].asString().c_str(), score));
+			return score;
+		}
 	}
 
 	unsigned k = 0;
@@ -792,17 +796,19 @@ db::Guess::search1(MoveList& moves, int alpha, int beta)
 				return score;
 			}
 
+			moves[k] = move;
 			if (score > alpha)
 			{
 				alpha = score;
-				mstl::swap(moves[0], moves[i]);
+				mstl::swap(moves[0], moves[k]);
 			}
-
-			moves[k++] = move;
+			++k;
 		}
 
 		undoMove(move, m_variant);
 	}
+
+	moves.cut(k);
 
 	if (moves.isEmpty())
 		return evaluateNoMoves();
@@ -836,17 +842,19 @@ db::Guess::iterate(MoveList& moves, int alpha, int beta)
 				return score;
 			}
 
+			moves[k] = move;
 			if (score > alpha)
 			{
 				alpha = score;
-				mstl::swap(moves[0], moves[i]);
+				mstl::swap(moves[0], moves[k]);
 			}
-
-			moves[k++] = move;
+			++k;
 		}
 
 		undoMove(move, m_variant);
 	}
+
+	moves.cut(k);
 
 	if (moves.isEmpty())
 		return evaluateNoMoves();

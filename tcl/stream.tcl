@@ -153,8 +153,8 @@ proc OnlineView {} {
 	if {![winfo exists $top.tabs] || ![winfo ismapped $top]} { return "" }
 	if {[wm state $top] ne "normal"} { return "" }
 	set w [$top.tabs select]
-	if {$w eq "" || ![::online::view::exists $w]} { return "" }
-	return $w
+	if {$w eq ""} { return "" }
+	return [::online::view::FindIn $w]
 }
 
 
@@ -258,7 +258,33 @@ proc Json {d} {
 
 
 proc JsonString {s} {
-	return "\"[string map {\\ \\\\ \" \\\" \n \\n \r \\r \t \\t} $s]\""
+	set out [string map {\\ \\\\ \" \\\" \b \\b \f \\f \n \\n \r \\r \t \\t} $s]
+	set out [regsub -all {[\x00-\x1f]} $out {[format {\\u%04x} [scan {&} %c]]}]
+	if {[string first {[\u} $out] >= 0 || [string first {[format} $out] >= 0} {
+		set res ""
+		for {set i 0} {$i < [string length $s]} {incr i} {
+			set ch [string index $s $i]
+			scan $ch %c code
+			switch -- $ch {
+				\\ { append res {\\} }
+				\" { append res {\"} }
+				\b { append res {\b} }
+				\f { append res {\f} }
+				\n { append res {\n} }
+				\r { append res {\r} }
+				\t { append res {\t} }
+				default {
+					if {$code < 32} {
+						append res [format {\u%04x} $code]
+					} else {
+						append res $ch
+					}
+				}
+			}
+		}
+		return "\"$res\""
+	}
+	return "\"$out\""
 }
 
 

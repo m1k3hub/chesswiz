@@ -72,8 +72,8 @@ inline
 NameList::Node*
 NameList::lookup(unsigned id)
 {
-	M_ASSERT(id < m_lookup.size());
-	M_ASSERT(m_lookup[id]);
+	if (id >= m_lookup.size())
+		return nullptr;
 
 	return m_lookup[id];
 }
@@ -83,8 +83,8 @@ inline
 NameList::Node const*
 NameList::lookup(unsigned id) const
 {
-	M_ASSERT(id < m_lookup.size());
-	M_ASSERT(m_lookup[id]);
+	if (id >= m_lookup.size())
+		return nullptr;
 
 	return m_lookup[id];
 }

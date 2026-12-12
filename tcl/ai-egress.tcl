@@ -235,14 +235,39 @@ proc ::ai::egress::ContextText {record} {
 }
 
 
+proc ::ai::egress::ContextFallback {prompt} {
+	return [expr {[rule $prompt] eq "private" ? "private" : "public"}]
+}
+
+
+proc ::ai::egress::OnContextClassified {prompt script decision} {
+	if {[rule $prompt] eq "private"} {
+		set decision [list ok 1 label [Hold] confidence 1.0 source rules]
+	} elseif {[dict exists $decision ok] && [dict get $decision ok]} {
+		dict set decision label \
+			[expr {[dict get $decision label] eq "private" ? [Hold] : [Send]}]
+	}
+	uplevel #0 [list {*}$script $decision]
+	return
+}
+
+
 proc ::ai::egress::ContextDecide {record script} {
 	set prompt [ContextText $record]
 
-	# A classifier, when configured, answers for every object kind. The
-	# deterministic rule is only the fallback below.
+	# Deterministic privacy rules take strict precedence: never send
+	# definitely-private context records to an external classifier.
+	if {[rule $prompt] eq "private"} {
+		after 0 [list {*}$script [list ok 1 label [Hold] confidence 1.0 source rules]]
+		return
+	}
+
+	# A classifier, when configured, answers for every remaining object kind.
+	# The deterministic rule is the fallback when no classifier answers.
 	if {[llength [info commands ::ai::decide]]} {
 		::ai::decide egress $prompt [Question] \
-			[namespace code [list OnClassified $script]]
+			[namespace code [list OnContextClassified $prompt $script]] \
+			-fallback [namespace code [list ContextFallback $prompt]]
 		return
 	}
 

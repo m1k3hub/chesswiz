@@ -588,7 +588,7 @@ proc ::ics::ProcessLine {line} {
 	if {$line eq ""} { return }
 	# a login prompt can also arrive with its newline: answer it the same way
 	if {$Priv(state) in {connecting login} && [AnswerPrompt $line]} { return }
-	if {[regexp {\*\*\*\* Starting FICS session as ([^ (]+)} $line -> name]} {
+	if {!$Priv(loggedIn) && [regexp {^\*\*\*\* Starting FICS session as ([^ (]+)} $line -> name]} {
 		set Priv(handle) $name
 		set Priv(loggedIn) 1
 		set Priv(state) lobby
@@ -610,7 +610,7 @@ proc ::ics::ProcessLine {line} {
 		}
 		return
 	}
-	if {[string match {**** Invalid password! *****} $line]} {
+	if {!$Priv(loggedIn) && [regexp {^\*\*\*\* Invalid password! \*\*\*\*$} $line]} {
 		Disconnect
 		Status $mc::InvalidPassword
 		LogText $line
@@ -662,12 +662,12 @@ proc ::ics::ProcessLine {line} {
 		LogText $line
 		return
 	}
-	if {[regexp {You are now observing game ([0-9]+)\.} $line -> number]} {
+	if {[regexp {^You are now observing game ([0-9]+)\.} $line -> number]} {
 		set Priv(gameInfo) [dict create game $number observing 1]
 		LogText $line
 		return
 	}
-	if {[regexp {Removing game ([0-9]+) from observation list\.} $line -> number]} {
+	if {[regexp {^Removing game ([0-9]+) from observation list\.} $line -> number]} {
 		if {$Priv(active) && $Priv(observing) && $number == $Priv(gameNumber)} {
 			if {[ViewExists] && $Priv(state) ne "over"} {
 				::online::view::result $Priv(view) $mc::ObservationEnded
@@ -1159,10 +1159,11 @@ proc ::ics::StoreResult {result} {
 	if {![ViewExists]} { return }
 	set setup [expr {$Priv(startFen) ne "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"}]
 	set pgn [BoardPgn $Priv(gameInfo) [dict create fen $Priv(startFen)] $setup $result]
-	set tags [string range $pgn 0 [string first "\n\n" $pgn]]
+	set sep [string first "\n\n" $pgn]
+	set tags [expr {$sep >= 0 ? [string range $pgn 0 $sep] : $pgn}]
 	set moves [::online::view::pgn $Priv(view) {} $result]
 	regsub -all -line {^\[.*\]\n} $moves {} moves
-	set Priv(finalPgn) "$tags[string trimleft $moves \n]"
+	set Priv(finalPgn) "[string trimright $tags \n]\n\n[string trimleft $moves \n]"
 }
 
 proc ::ics::UpdateGameButtons {} {

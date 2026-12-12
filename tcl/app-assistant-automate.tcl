@@ -533,7 +533,7 @@ proc ::application::assistant::DoOpenBook {path open_editor} {
 	set n 0
 	catch { set n [::scidb::book::count $h] }
 	if {$open_editor && [llength [info commands ::book::openEditor]]} {
-		catch { ::book::openEditor .application $resolved }
+		catch { ::book::openEditor .application }
 	}
 	return "Opened opening book '[file tail $resolved]' ($n entries)."
 }
@@ -607,20 +607,29 @@ proc ::application::assistant::DoRepertoireProgress {repertoire color} {
 	}
 	if {$base eq ""} { lassign [ActiveBase] base _ }
 	if {$base eq ""} { return "error: no repertoire database is open" }
+	set deckPath [::reptrainer::deckFile $base]
 	set deck {}
-	catch { set deck [::reptrainer::loadDeck $base] }
-	set total [llength $deck]
+	catch { set deck [::reptrainer::loadDeck $deckPath] }
+	set cards [expr {[dict exists $deck cards] ? [dict get $deck cards] : {}}]
+	set sideLetter ""
+	if {$color eq "white"} { set sideLetter "w" }
+	if {$color eq "black"} { set sideLetter "b" }
+	set total 0
 	set now [clock seconds]
 	set due 0; set weak 0; set mastered 0
-	foreach card $deck {
+	dict for {_ card} $cards {
+		if {$sideLetter ne "" && [dict exists $card fen]} {
+			if {[lindex [dict get $card fen] 1] ne $sideLetter} continue
+		}
+		incr total
 		set nextDue [expr {[dict exists $card due] ? [dict get $card due] : 0}]
-		set ease [expr {[dict exists $card ease] ? [dict get $card ease] : 2.5}]
+		set ease [expr {[dict exists $card ease] ? [dict get $card ease] : 250}]
 		set reps [expr {[dict exists $card reps] ? [dict get $card reps] : 0}]
 		if {$nextDue <= $now} { incr due }
-		if {$ease < 2.0} { incr weak }
-		if {$reps >= 3 && $ease >= 2.2} { incr mastered }
+		if {$ease < 200} { incr weak }
+		if {$reps >= 3 && $ease >= 220} { incr mastered }
 	}
-	return "Repertoire '[::util::databaseName $base no]': $total card(s), $due due now, $mastered mastered, $weak weak."
+	return "Repertoire '[::util::databaseName $base no]'[expr {$color ne "" ? " ($color)" : ""}]: $total card(s), $due due now, $mastered mastered, $weak weak."
 }
 
 
@@ -637,11 +646,11 @@ proc ::application::assistant::DoStartRepertoireDrill {repertoire color} {
 		}
 	}
 	::reptrainer::open .application
-	if {$color ne "" && [info exists ::reptrainer::Vars(side)]} {
-		set ::reptrainer::Vars(side) [expr {$color eq "black" ? "b" : "w"}]
+	if {$color in {white black}} {
+		set ::reptrainer::Vars(sideChoice) $color
 	}
-	if {[llength [info commands ::reptrainer::StartDrill]]} {
-		catch { ::reptrainer::StartDrill }
+	if {[llength [info commands ::reptrainer::StartFromDialog]]} {
+		catch { ::reptrainer::StartFromDialog }
 	}
 	return "Repertoire Trainer opened[expr {$color ne "" ? " for $color" : ""}]."
 }

@@ -497,15 +497,27 @@ proc ::td::model::Apply {command info domain} {
 			dict set p white $white
 			dict set p black $black
 			# If a swapped player was on another pending board in this round, swap the displaced player across so the round stays a valid partition.
+			set displaced {}
+			foreach oldP [list $prevWhite $prevBlack] {
+				if {$oldP ni [list $white $black]} { lappend displaced $oldP }
+			}
+			set incoming {}
+			foreach newP [list $white $black] {
+				if {$newP ni [list $prevWhite $prevBlack]} { lappend incoming $newP }
+			}
+			set swapMap [dict create]
+			for {set k 0} {$k < [llength $incoming] && $k < [llength $displaced]} {incr k} {
+				dict set swapMap [lindex $incoming $k] [lindex $displaced $k]
+			}
 			for {set j 0} {$j < [llength $pairings]} {incr j} {
 				if {$j == $index} { continue }
 				set q [lindex $pairings $j]
 				if {[dict get $q round] != $round || [dg $q status pending] ne "pending" || [IsBye $q]} { continue }
 				set qChanged 0
-				if {[dict get $q white] eq $white && $prevWhite ni [list $white $black]} { dict set q white $prevWhite; set qChanged 1 }
-				if {[dict get $q black] eq $white && $prevWhite ni [list $white $black]} { dict set q black $prevWhite; set qChanged 1 }
-				if {[dict get $q white] eq $black && $prevBlack ni [list $white $black]} { dict set q white $prevBlack; set qChanged 1 }
-				if {[dict get $q black] eq $black && $prevBlack ni [list $white $black]} { dict set q black $prevBlack; set qChanged 1 }
+				set qW [dict get $q white]
+				set qB [dict get $q black]
+				if {[dict exists $swapMap $qW]} { dict set q white [dict get $swapMap $qW]; set qChanged 1 }
+				if {[dict exists $swapMap $qB]} { dict set q black [dict get $swapMap $qB]; set qChanged 1 }
 				if {$qChanged} {
 					set qOrig [lindex [dict get $info state pairings] $j]
 					dict set q override [dict create white [dict get $qOrig white] black [dict get $qOrig black] reason $reason created [clock seconds]]
@@ -539,20 +551,35 @@ proc ::td::model::Apply {command info domain} {
 			set state [FreezeEligibility $state $now]
 			set rows [::td::score::Compute $state]
 			set payouts [::td::score::ComputePrizes $state $rows $domain]
-			set paidPlayer [dg $domain pay_player {}]
-			if {$paidPlayer ne ""} {
-				set pid [FindPlayer $state $paidPlayer]
-				set updated {}
-				foreach entry $payouts {
-					if {[dict get $entry player] eq $pid} {
-						dict set entry paid 1
-						dict set entry paid_at $now
-						dict set entry receipt [dg $domain receipt "rcpt-$pid-$now"]
-					}
-					lappend updated $entry
+			set priorPaid [dict create]
+			foreach prevEntry [dg [dg $state prizes {}] payouts {}] {
+				if {[dg $prevEntry paid 0]} {
+					set pk [list [dict get $prevEntry player] [dg $prevEntry category {}] [dg $prevEntry pool_rank {}]]
+					dict set priorPaid $pk $prevEntry
 				}
-				set payouts $updated
 			}
+			set paidPlayer [dg $domain pay_player {}]
+			set paidCategory [dg $domain pay_category {}]
+			set pid [expr {$paidPlayer ne "" ? [FindPlayer $state $paidPlayer] : ""}]
+			set updated {}
+			foreach entry $payouts {
+				set ep [dict get $entry player]
+				set ecat [dg $entry category {}]
+				set pk [list $ep $ecat [dg $entry pool_rank {}]]
+				if {[dict exists $priorPaid $pk]} {
+					set prev [dict get $priorPaid $pk]
+					dict set entry paid 1
+					if {[dict exists $prev paid_at]} { dict set entry paid_at [dict get $prev paid_at] }
+					if {[dict exists $prev receipt]} { dict set entry receipt [dict get $prev receipt] }
+				}
+				if {$pid ne "" && $ep eq $pid && ($paidCategory eq "" || $ecat eq $paidCategory)} {
+					dict set entry paid 1
+					dict set entry paid_at $now
+					dict set entry receipt [dg $domain receipt "rcpt-$pid-$now"]
+				}
+				lappend updated $entry
+			}
+			set payouts $updated
 			dict set state prizes [dict create system [dg $domain system hort] rounding [dg $domain rounding cent] \
 				one_prize_per_player [dg $domain one_prize_per_player 1] categories [dg $domain categories {}] \
 				eligibility_snapshots [dict get $state prize_eligibility] payouts $payouts updated $now]

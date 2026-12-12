@@ -493,7 +493,18 @@ void
 View::reverseOrder(table::Type type)
 {
 	M_REQUIRE(isUsed(type));
-	m_selector[type].reverse(*m_cursor.m_db);
+	unsigned n = 0;
+	switch (type)
+	{
+		case table::Games:		n = m_cursor.m_db->countGames(); break;
+		case table::Players:		n = m_cursor.m_db->countPlayers(); break;
+		case table::Events:		n = m_cursor.m_db->countEvents(); break;
+		case table::Sites:		n = m_cursor.m_db->countSites(); break;
+		case table::Annotators:	n = m_cursor.m_db->countAnnotators(); break;
+		case table::Positions:	n = m_cursor.m_db->countPositions(); break;
+		default:						n = m_cursor.m_db->countGames(); break;
+	}
+	m_selector[type].reverse(*m_cursor.m_db, n);
 }
 
 

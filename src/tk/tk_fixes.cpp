@@ -419,8 +419,10 @@ TkPointerEvent(
 		return 1;
 	    }
 	} else {
-	    if ((eventPtr->xbutton.state & ALL_BUTTONS)
-		    == buttonStates[eventPtr->xbutton.button - Button1]) {
+	    unsigned int btn = eventPtr->xbutton.button;
+	    if (btn >= Button1 && btn <= Button5
+		    && (eventPtr->xbutton.state & ALL_BUTTONS)
+		    == buttonStates[btn - Button1]) {
 		ReleaseButtonGrab(dispPtr);			/* Note 4. */
 	    }
 	}

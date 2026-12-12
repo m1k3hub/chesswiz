@@ -2858,7 +2858,7 @@ proc ExchangeMoves {parent} {
 	grid columnconfigure $top {0 2 4} -minsize $::theme::padding
 	grid rowconfigure $top {0 2} -minsize $::theme::padding
 
-	wm protocol $dlg WM_DELETE_WINDOW [namespace code [list DontExchangeMoves $dlg $key]]]
+	wm protocol $dlg WM_DELETE_WINDOW [namespace code [list DontExchangeMoves $dlg $key]]
 	wm transient $dlg [winfo toplevel $parent]
 	wm withdraw $dlg
 	wm title $dlg $mc::Command(variation:exchange)

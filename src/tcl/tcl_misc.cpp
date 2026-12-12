@@ -765,34 +765,35 @@ Parser::processModes()
 mstl::string
 Parser::parse()
 {
-	int objc;
-	Tcl_Obj** objv;
+	int objc = 0;
+	Tcl_Obj** objv = nullptr;
 
-	Tcl_ListObjGetElements(0, m_obj, &objc, &objv);
+	if (Tcl_ListObjGetElements(0, m_obj, &objc, &objv) != TCL_OK)
+		M_RAISE("invalid xml list");
 
 	m_xml.append("<xml>", 5);
 
 	for (int i = 0; i < objc; ++i)
 	{
-		int argc;
-		Tcl_Obj** argv;
+		int argc = 0;
+		Tcl_Obj** argv = nullptr;
 
-		Tcl_ListObjGetElements(0, objv[i], &argc, &argv);
-
-		if (argc != 2)
+		if (Tcl_ListObjGetElements(0, objv[i], &argc, &argv) != TCL_OK || argc != 2)
 			M_RAISE("invalid xml list");
 
 		char const* lang = Tcl_GetString(argv[0]);
 
 		m_xml.format("<:%s>", lang);
-		Tcl_ListObjGetElements(0, argv[1], &argc, &argv);
+		if (Tcl_ListObjGetElements(0, argv[1], &argc, &argv) != TCL_OK)
+			M_RAISE("invalid xml list");
 
 		for (int k = 0; k < argc; ++k)
 		{
-			int objn;
-			Tcl_Obj** objs;
+			int objn = 0;
+			Tcl_Obj** objs = nullptr;
 
-			Tcl_ListObjGetElements(0, argv[k], &objn, &objs);
+			if (Tcl_ListObjGetElements(0, argv[k], &objn, &objs) != TCL_OK || objn < 1)
+				M_RAISE("invalid xml list");
 
 			char const* token = Tcl_GetStringFromObj(objs[0], nullptr);
 
@@ -891,6 +892,9 @@ Parser::parse()
 					break;
 
 				case 'e':	// emoticon
+					if (objn != 2)
+						M_RAISE("invalid xml list");
+
 					processModes();
 					m_xml.append("<emo>", 5);
 					m_xml += Tcl_GetString(objs[1]);

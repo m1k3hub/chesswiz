@@ -125,7 +125,9 @@ proc ::td::event::StartPairing {path p} {
 	}
 	variable Runs
 	set run [dg $Runs $path [dict create handles {}]]
-	if {[dict exists [::td::runner::Status $id] active] && ![dict get [::td::runner::Status $id] active]} { return $id }
+	if {![namespace exists "::td::runner::$id"]} { return $id }
+	set st [::td::runner::Status $id]
+	if {[dict exists $st active] && ![dict get $st active]} { return $id }
 	dict set run handles $pairing $id
 	dict set Runs $path $run
 	return $id
@@ -142,10 +144,10 @@ proc ::td::event::OnComplete {path pairing attempt id outcome} {
 		termination [dict get $outcome termination] played [expr {[dict get $outcome result] ne "*"}] category played pgn [dg $outcome pgn {}]]
 	if {[catch {Commit $path complete $domain "result:$pairing:$attempt"} result]} {
 		# A recovered/stopped/replaced attempt cannot write a duplicate result.
-		::td::runner::Release $id
+		after 0 [list ::td::runner::Release $id]
 		return
 	}
-	::td::runner::Release $id
+	after 0 [list ::td::runner::Release $id]
 	SchedulePump $path
 }
 

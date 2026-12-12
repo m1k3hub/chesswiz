@@ -46,24 +46,45 @@ proc isWebLink {url} {
 
 
 proc open {parent url} {
-	# The escaper encodes '#' too; keep the fragment out of it.
+	set url [string trim $url]
+	if {$url eq "" || [regexp {[\r\n\x00]} $url]} {
+		return
+	}
+	if {[regexp {^[A-Za-z][A-Za-z0-9+.-]*:} $url]} {
+		if {![regexp -nocase {^(?:https?|mailto|ftp):} $url]} {
+			return
+		}
+	} elseif {[string match *@* $url]} {
+		set url mailto:$url
+	} else {
+		set url http://$url
+	}
+
+	# The escaper encodes '#' too; keep the fragment out of it,
+	# while percent-encoding characters unsafe in shells or URIs.
 	set fragment ""
 	set hash [string first # $url]
 	if {$hash >= 0} {
-		set fragment [string range $url $hash end]
+		set rawFrag [string range $url [expr {$hash + 1}] end]
 		set url [string range $url 0 [expr {$hash - 1}]]
+		set encFrag ""
+		set fragLen [string length $rawFrag]
+		for {set i 0} {$i < $fragLen} {incr i} {
+			set ch [string index $rawFrag $i]
+			if {$ch eq "%" && $i + 2 < $fragLen && [regexp {^%[0-9A-Fa-f]{2}$} [string range $rawFrag $i [expr {$i + 2}]]]} {
+				append encFrag [string range $rawFrag $i [expr {$i + 2}]]
+				incr i 2
+			} elseif {[regexp {^[A-Za-z0-9._~:/?@+=-]$} $ch]} {
+				append encFrag $ch
+			} else {
+				binary scan [encoding convertto utf-8 $ch] cu* bytes
+				foreach b $bytes { append encFrag [format %%%02X $b] }
+			}
+		}
+		set fragment "#$encFrag"
 	}
 	set url [::scidb::misc::url escape $url]$fragment
 	::widget::busyCursor on
-
-	if {![regexp {^[a-z]+:} $url]} {
-		if {[string match *@* $url]} {
-			set prot mailto:
-		} elseif {![regexp {^[a-z]+://} $url]} {
-			set prot http://
-		}
-		set url ${prot}${url}
-	}
 
 	if {[catch { ::platform::sys::openURL $url }]} {
 		if {[tk windowingsystem] eq "x11"} {
@@ -164,7 +185,8 @@ proc DownLoadResponse {parent url args token} {
    ::http::cleanup $token
    set retry 0
 
-   switch $state {
+   switch -- $state {
+      reset - shutdown { return }
       error { set code 404 }
       timeout - eof { set retry 1 }
 
@@ -172,8 +194,8 @@ proc DownLoadResponse {parent url args token} {
          if {[string length $code] == 0} {
             set code 100
          }
-         switch $code {
-            100 - 408 - 429 - 503 - 503 - 522 { set retry 1 }
+         switch -- $code {
+            100 - 408 - 429 - 503 - 522 { set retry 1 }
             200 { ;# ok }
 
             default {
@@ -183,6 +205,13 @@ proc DownLoadResponse {parent url args token} {
 					return
 				}
          }
+      }
+
+      default {
+         if {[llength $opts(-failedcmd)]} {
+            {*}$opts(-failedcmd) $parent $url $state
+         }
+         return
       }
    }
 

@@ -129,14 +129,14 @@ EventDate::match(GameInfo const& info, Variant variant, unsigned gameNumber)
 bool
 EventMode::match(GameInfo const& info, Variant variant, unsigned gameNumber)
 {
-	return bool(m_modes | (1 << info.eventMode()));
+	return bool(m_modes & (1 << info.eventMode()));
 }
 
 
 bool
 EventType::match(GameInfo const& info, Variant variant, unsigned gameNumber)
 {
-	return bool(m_types | (1 << info.eventType()));
+	return bool(m_types & (1 << info.eventType()));
 }
 
 
@@ -147,7 +147,7 @@ Country::match(GameInfo const& info, Variant variant, unsigned gameNumber)
 
 	for (unsigned i = 0; i < 2; ++i)
 	{
-		if ((m_colors & (1 << i)) && m_countries.test(info.eventCountry()))
+		if ((m_colors & (1 << i)) && m_countries.test(info.federation(db::color::ID(i))))
 			return true;
 	}
 
@@ -394,12 +394,8 @@ DeathYear::match(GameInfo const& info, Variant variant, unsigned gameNumber)
 		{
 			db::Date const& date = info.player(db::color::ID(i))->dateOfDeath();
 
-			if (!date)
-				return false;
-
-			unsigned year = date.year();
-
-			return m_min <= year && year <= m_max;
+			if (date && mstl::is_between(unsigned(date.year()), m_min, m_max))
+				return true;
 		}
 	}
 

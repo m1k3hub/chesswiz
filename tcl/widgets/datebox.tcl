@@ -332,9 +332,10 @@ proc CheckFocus {w which} {
 
 
 proc CheckKey {w key skipSpace} {
+	if {![winfo exists $w]} { return }
 	variable ${w}::Priv
 
-	switch $key {
+	switch -- $key {
 		"?" {
 			$w.y delete 0 end
 			$w.m delete 0 end

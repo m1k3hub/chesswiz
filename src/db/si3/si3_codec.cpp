@@ -178,6 +178,7 @@ struct Codec::ByteIStream : public ByteStream
 
 	mstl::istream& m_strm;
 	unsigned m_offset;
+	unsigned m_bufsize;
 };
 
 
@@ -185,6 +186,7 @@ Codec::ByteIStream::ByteIStream(mstl::fstream& strm)
 	:ByteStream(strm.bufsize())
 	,m_strm(strm)
 	,m_offset(0)
+	,m_bufsize(strm.bufsize())
 {
 	m_getp = m_endp;	// force underflow
 }
@@ -193,15 +195,19 @@ Codec::ByteIStream::ByteIStream(mstl::fstream& strm)
 void
 Codec::ByteIStream::underflow(unsigned size)
 {
-	M_ASSERT(size <= capacity());
+	M_ASSERT(size <= m_bufsize);
 
-	unsigned remaining = this->remaining();
+	if (size > m_bufsize)
+		IO_RAISE(Namebase, Corrupted, "unexpected end of stream");
+
+	unsigned remaining = m_getp < m_endp ? unsigned(m_endp - m_getp) : 0;
 	::memmove(m_base, m_getp, remaining);
 	m_getp = m_base + remaining;
-	m_endp = m_getp + m_strm.readsome(reinterpret_cast<char*>(m_getp), capacity() - remaining);
+	size_t nread = m_strm.readsome(reinterpret_cast<char*>(m_getp), m_bufsize - remaining);
+	m_endp = m_getp + nread;
 	m_getp -= remaining;
 
-	if (__builtin_expect(m_getp >= m_endp, 0))
+	if (__builtin_expect(m_getp >= m_endp || this->remaining() < size || nread == 0, 0))
 		IO_RAISE(Namebase, Corrupted, "unexpected end of stream");
 }
 
@@ -1333,10 +1339,13 @@ Codec::decodeIndex(ByteStream& strm, unsigned index)
 	uint32_t whiteId			= strm.uint16() | (whiteBlackHigh >> 4) << 16;
 	uint32_t blackId			= strm.uint16() | (whiteBlackHigh & 0x0f) << 16;
 
-	NamebasePlayer* whitePlayer =
-		::check(static_cast<NamebasePlayer*>(m_playerList->lookup(whiteId)->entry));
-	NamebasePlayer* blackPlayer =
-		::check(static_cast<NamebasePlayer*>(m_playerList->lookup(blackId)->entry));
+	NameList::Node* whiteNode = m_playerList->lookup(whiteId);
+	NameList::Node* blackNode = m_playerList->lookup(blackId);
+	if (!whiteNode || !blackNode)
+		IO_RAISE(Index, Corrupted, "index file is broken");
+
+	NamebasePlayer* whitePlayer = ::check(static_cast<NamebasePlayer*>(whiteNode->entry));
+	NamebasePlayer* blackPlayer = ::check(static_cast<NamebasePlayer*>(blackNode->entry));
 
 	whitePlayer->incrRef(); blackPlayer->incrRef();
 
@@ -1349,9 +1358,15 @@ Codec::decodeIndex(ByteStream& strm, unsigned index)
 	uint32_t siteId				= strm.uint16() | (((eventSiteRnd_High >> 2) & 7) << 16);
 	uint32_t roundId				= strm.uint16() | ((eventSiteRnd_High & 3) << 16);
 
-	NamebaseEvent* event	= ::check(static_cast<NamebaseEvent*>(m_eventList->lookup(eventId)->entry));
-	NamebaseSite*  site	= ::check(static_cast<NamebaseSite* >(m_siteList->lookup(siteId)->entry));
-	NamebaseEntry* round	= ::check(static_cast<NamebaseEntry*>(m_roundList->lookup(roundId)->entry));
+	NameList::Node* eventNode = m_eventList->lookup(eventId);
+	NameList::Node* siteNode  = m_siteList->lookup(siteId);
+	NameList::Node* roundNode = m_roundList->lookup(roundId);
+	if (!eventNode || !siteNode || !roundNode)
+		IO_RAISE(Index, Corrupted, "index file is broken");
+
+	NamebaseEvent* event	= ::check(static_cast<NamebaseEvent*>(eventNode->entry));
+	NamebaseSite*  site	= ::check(static_cast<NamebaseSite* >(siteNode->entry));
+	NamebaseEntry* round	= ::check(static_cast<NamebaseEntry*>(roundNode->entry));
 
 	m_roundLookup[index] = round;
 
@@ -1691,9 +1706,13 @@ Codec::reloadNamebase(	ByteIStream& bstrm,
 
 		str.set_size(length);
 
+		NameList::Node* reloadNode = shadowBase.lookup(index);
+		if (!reloadNode || !reloadNode->entry)
+			IO_RAISE(Namebase, Corrupted, "namebase file is broken");
+
 		if (str.is_7bit())
 		{
-			base.rename(shadowBase.lookup(index)->entry, str);
+			base.rename(reloadNode->entry, str);
 		}
 		else
 		{
@@ -1705,7 +1724,7 @@ Codec::reloadNamebase(	ByteIStream& bstrm,
 				m_codec->forceValidUtf8(name);
 			}
 
-			base.rename(shadowBase.lookup(index)->entry, name);
+			base.rename(reloadNode->entry, name);
 		}
 	}
 
@@ -1880,8 +1899,10 @@ Codec::readNamebase(	ByteIStream& bstrm,
 {
 	typedef Namebase::Type Type;
 
+	if (count > limit)
+		IO_RAISE(Namebase, Corrupted, "namebase file is broken");
+
 	M_ASSERT(count >= base.size());
-	M_ASSERT(count <= limit);
 	M_ASSERT(m_codec);
 	M_ASSERT(m_codec->hasEncoding());
 
@@ -2002,11 +2023,10 @@ Codec::readNamebase(	ByteIStream& bstrm,
 
 					// NOTE: we don't trust the frequency value, it is
 					// probably faulty due to a bug in Scid.
-					shadowBase.append(
-						str,
-						index,
-						base.insertPlayer(name, index, country, title, type, sex, 0, limit),
-						*m_codec);
+					NamebaseEntry* entry = base.insertPlayer(name, index, country, title, type, sex, 0, limit);
+					if (!entry)
+						IO_RAISE(Namebase, Corrupted, "namebase file is broken");
+					shadowBase.append(str, index, entry, *m_codec);
 				}
 				break;
 
@@ -2014,20 +2034,29 @@ Codec::readNamebase(	ByteIStream& bstrm,
 				{
 					tmp.assign(name.c_str(), name.size());
 					country::Code country = Reader::extractCountryFromSite(tmp);
-					shadowBase.append(str, index, base.insertSite(name, index, country, limit), *m_codec);
+					NamebaseEntry* entry = base.insertSite(name, index, country, limit);
+					if (!entry)
+						IO_RAISE(Namebase, Corrupted, "namebase file is broken");
+					shadowBase.append(str, index, entry, *m_codec);
 				}
 				break;
 
 			case Namebase::Event:
-				shadowBase.append(
-					str,
-					index,
-					base.insertEvent(name, index, limit, namebase(Namebase::Site).emptySite()),
-					*m_codec);
+				{
+					NamebaseEntry* entry = base.insertEvent(name, index, limit, namebase(Namebase::Site).emptySite());
+					if (!entry)
+						IO_RAISE(Namebase, Corrupted, "namebase file is broken");
+					shadowBase.append(str, index, entry, *m_codec);
+				}
 				break;
 
 			case Namebase::Round:
-				shadowBase.append(str, index, base.insert(name, index, limit), *m_codec);
+				{
+					NamebaseEntry* entry = base.insert(name, index, limit);
+					if (!entry)
+						IO_RAISE(Namebase, Corrupted, "namebase file is broken");
+					shadowBase.append(str, index, entry, *m_codec);
+				}
 				break;
 		}
 

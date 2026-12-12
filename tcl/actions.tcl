@@ -1730,7 +1730,12 @@ proc ::action::html::Invoke {surface operation arguments} {
             }
         }
         online {
-            if {$value ni {q r b n} || ![::online::view::exists $target] || ![winfo ismapped $target.promo]} {error "no pending online promotion"}
+            if {$value ni {q r b n} || ![::online::view::exists $target] \
+                || ![info exists ::online::view::${target}::V(promoOpen)] \
+                || ![set ::online::view::${target}::V(promoOpen)]} {
+                error "no pending online promotion"
+            }
+            set ::online::view::${target}::V(promoOpen) 0
             set ::online::view::${target}::V(promo) $value
         }
         move {

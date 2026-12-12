@@ -471,15 +471,7 @@ proc MakePieces {	prefix pieceSet pieceList size scale contour boostContour shad
 				set sh [image create photo -width $sampleSize -height $sampleSize]
 				$sh copy piece(bg)
 				::scidb::tk::image recolor $shadowColor $sh
-				set s [expr {$sampleSize - 1}]
-				set offs 1
-				for {set i 0} {$i < $shadowSize} {incr i} {
-					piece(sh) copy $sh \
-						-from 0 0 $s $s \
-						-to $offs $offs $sampleSize $sampleSize \
-						-compositingrule overlay
-					incr s -1; incr offs 1
-				}
+				::scidb::tk::image smear $shadowSize $sh piece(sh)
 				::scidb::tk::image boost $opacity $shadowOpacity piece(sh)
 				if {$shadowDiffuse eq "quadratic"} { ::scidb::tk::image diffuse $shadowOpacity piece(sh) }
 				image delete $sh

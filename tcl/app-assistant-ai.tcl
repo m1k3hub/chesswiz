@@ -36,7 +36,7 @@ proc ::application::assistant::SearchTournamentsDone {token res} {
 	set q [dict get $res query]
 	set fb [expr {[dict exists $res fallback] && [dict get $res fallback]}]
 	if {![llength $items]} {
-		catch { Resolve $token "No Lichess Broadcast tournaments found matching \"$q\". You can still download recent master games via TWIC (download_games source=twic) or any direct PGN URL." }
+		catch { ResolveOrDefer $token "No Lichess Broadcast tournaments found matching \"$q\". You can still download recent master games via TWIC (download_games source=twic) or any direct PGN URL." }
 		return
 	}
 	set lines {}
@@ -52,7 +52,7 @@ proc ::application::assistant::SearchTournamentsDone {token res} {
 		lappend lines $line
 	}
 	lappend lines "Use download_games(source=\"broadcast\", broadcast=\"<id>\") to import any of these tournaments."
-	catch { Resolve $token [join $lines "\n"] }
+	catch { ResolveOrDefer $token [join $lines "\n"] }
 }
 
 
@@ -85,13 +85,13 @@ proc ::application::assistant::DoDownloadGames {source issues lichess url {site 
 
 proc ::application::assistant::TournamentDownloadFound {token base res} {
 	if {![dict get $res ok]} {
-		catch { Resolve $token "error: [dict get $res error]" }
+		catch { ResolveOrDefer $token "error: [dict get $res error]" }
 		return
 	}
 	set items [dict get $res results]
 	set fb [expr {[dict exists $res fallback] && [dict get $res fallback]}]
 	if {![llength $items]} {
-		catch { Resolve $token "No Lichess Broadcast tournament found matching \"[dict get $res query]\". Try download_games(source=\"twic\") for recent master events, or pass a direct PGN URL." }
+		catch { ResolveOrDefer $token "No Lichess Broadcast tournament found matching \"[dict get $res query]\". Try download_games(source=\"twic\") for recent master events, or pass a direct PGN URL." }
 		return
 	}
 	if {$fb} {
@@ -107,7 +107,7 @@ proc ::application::assistant::TournamentDownloadFound {token base res} {
 			[list -source broadcast -broadcast $id] \
 			[namespace code [list TournamentBroadcastDone $token $base $name $id]]
 	} err]} {
-		catch { Resolve $token "error: $err" }
+		catch { ResolveOrDefer $token "error: $err" }
 	}
 }
 
@@ -119,7 +119,7 @@ proc ::application::assistant::TournamentBroadcastDone {token base name id resul
 	} else {
 		set reply "error downloading \"$name\": [dict get $result error]"
 	}
-	catch { Resolve $token $reply }
+	catch { ResolveOrDefer $token $reply }
 }
 
 
@@ -129,7 +129,7 @@ proc ::application::assistant::DownloadGamesDone {token base result} {
 	} else {
 		set reply "error: [dict get $result error]"
 	}
-	catch { Resolve $token $reply }
+	catch { ResolveOrDefer $token $reply }
 	return
 }
 

@@ -273,5 +273,25 @@ tcltest::test ctxegress-gate-failure {a gate error withholds as unknown} -setup 
 	::scidb::test::ctxegress::Cleanup
 } -result {0 unknown 1}
 
+tcltest::test ctxegress-deterministic-private-never-calls-classifier {deterministic private context records are held without calling the classifier} -setup {
+	::scidb::test::ctxegress::Setup
+	::scidb::test::ctxegress::stub {ok 1 label public confidence 0.99 source classifier}
+	set ::scidb::test::ctxegress::DirectRes {}
+} -body {
+	::context::Ask C5 [dict create kind player name {[White "Carlsen, Magnus"]} base /db/one.sci]
+	::scidb::test::ctxegress::Pump
+	::ai::egress::OnContextClassified {[White "Carlsen, Magnus"]} \
+		[list apply {{d} { set ::scidb::test::ctxegress::DirectRes $d }}] \
+		{ok 1 label public confidence 0.99 source classifier}
+	list \
+		[llength $::scidb::test::ctxegress::Calls] \
+		[llength $::scidb::test::ctxegress::Delivered] \
+		[dict get $::scidb::test::ctxegress::DirectRes label] \
+		[dict get $::scidb::test::ctxegress::DirectRes source]
+} -cleanup {
+	unset -nocomplain ::scidb::test::ctxegress::DirectRes
+	::scidb::test::ctxegress::Cleanup
+} -result {0 0 hold rules}
+
 ::tcltest::cleanupTests
 return

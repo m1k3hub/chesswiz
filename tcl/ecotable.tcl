@@ -216,6 +216,13 @@ proc open {parent args} {
 	bind $tb <<TableSelected>>	[namespace code [list SelectEco $dlg %d]]
 	bind $tb <<TableActivated>> [namespace code [list HandleSelection $dlg %d]]
 	bind $dlg <Escape> [list $dlg.cancel invoke]
+	unset -nocomplain eco_
+	wm protocol $dlg WM_DELETE_WINDOW [list set [namespace current]::eco_ ""]
+	bind $dlg <Destroy> [list apply {{w var} {
+		if {$w eq [winfo toplevel $w]} {
+			if {![info exists $var]} { set $var "" }
+		}
+	}} %W [namespace current]::eco_]
 	wm grid $dlg 400 [::scrolledtable::computeHeight $tb 1] 1 [::scrolledtable::linespace $tb]
 	wm minsize $dlg 400 6
 	::widget::dialogGeometry $dlg $parent -init 1000x30 -heightincr -1
@@ -224,13 +231,21 @@ proc open {parent args} {
 	wm resizable $dlg true true
 	wm deiconify $dlg
 	Update $dlg yes
-	::scrolledtable::focus $tb
-	::ttk::grabWindow $dlg
-	tkwait variable [namespace current]::eco_
-	::ttk::releaseGrab $dlg
-	set TableOptions(normal:$opts(-id)) [::scrolledtable::getOptions eco:$opts(-id)]
-	destroy $dlg
-	return $eco_
+	if {[winfo exists $dlg] && ![info exists eco_]} {
+		::scrolledtable::focus $tb
+		::ttk::grabWindow $dlg
+		tkwait variable [namespace current]::eco_
+		if {[winfo exists $dlg]} {
+			catch { ::ttk::releaseGrab $dlg }
+			set TableOptions(normal:$opts(-id)) [::scrolledtable::getOptions eco:$opts(-id)]
+			destroy $dlg
+		} else {
+			catch { ::ttk::RestoreGrab $dlg }
+		}
+	} elseif {[winfo exists $dlg]} {
+		destroy $dlg
+	}
+	return [expr {[info exists eco_] ? $eco_ : ""}]
 }
 
 

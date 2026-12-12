@@ -858,13 +858,22 @@ Match::parseComment(char const* s, Error& error)
 					return s;
 
 				case '\\':
-					switch (*(++t))
+					if (!*(++t))
+					{
+						error = Unterminated_String;
+						return s;
+					}
+					switch (*t)
 					{
 						case 'n':	comment.append('\n'); break;
 						case 't':	comment.append('\t'); break;
 						default:		comment.append(*t); break;
 					}
 					++t;
+					break;
+
+				default:
+					comment.append(*t++);
 					break;
 			}
 		}

@@ -496,7 +496,7 @@ proc ::application::assistant::coach::ClearDrillHint {} {
 		set Priv(drillHintTimer) {}
 	}
 	if {$Priv(drillHintSq) >= 0 && [info exists ::application::board::board]} {
-		catch { ::board::diagram::unhilite $::application::board::board $Priv(drillHintSq) suggested }
+		catch { ::board::diagram::hilite $::application::board::board $Priv(drillHintSq) off }
 		set Priv(drillHintSq) -1
 	}
 }
@@ -644,14 +644,14 @@ proc ::application::assistant::coach::CheckCandidateMove {san} {
 	set userCpAfter $cpBefore
 	set refLine ""
 	if {[string tolower $userUci] ne [string tolower $bestUci]
-	 && [string tolower $userUci] ne [string tolower $playedUci]
-	 && $fenAfter ne ""} {
-		if {![catch { EvalFen $fenAfter 12 1 } ev]} {
-			set userCpAfter [expr {-[dict get $ev cpl]}]
-			if {[dict exists $ev multipv] && [llength [dict get $ev multipv]]} {
-				set pv [dict get [lindex [dict get $ev multipv] 0] pv]
-				set refLine [PvToNumberedSan $fenAfter $pv 4]
-			}
+	 && [string tolower $userUci] ne [string tolower $playedUci]} {
+		if {$fenAfter eq "" || [catch { EvalFen $fenAfter 12 1 } ev]} {
+			return [dict create ok 0 error "Could not evaluate '$san' with the chess engine."]
+		}
+		set userCpAfter [expr {-[dict get $ev cpl]}]
+		if {[dict exists $ev multipv] && [llength [dict get $ev multipv]]} {
+			set pv [dict get [lindex [dict get $ev multipv] 0] pv]
+			set refLine [PvToNumberedSan $fenAfter $pv 4]
 		}
 	}
 
@@ -913,12 +913,25 @@ proc ::application::assistant::DoCoachDrill {action side max_items depth move} {
 
 proc ::application::assistant::coach::OnDrillReviewDone {token side maxItems payload} {
 	if {[dict get $payload error] ne ""} {
-		::application::assistant::Resolve $token "error: could not review game for drill: [dict get $payload error]"
+		set errReply "error: could not review game for drill: [dict get $payload error]"
+		if {![::application::assistant::Resolve $token $errReply]} {
+			catch { ::application::assistant::Append assistant $errReply }
+		}
 		return
 	}
 	set results [dict get $payload results]
 	set reply [BeginDrillWithResults $results $side $maxItems]
-	::application::assistant::Resolve $token $reply
+	if {![::application::assistant::Resolve $token $reply]} {
+		catch { ::application::assistant::Append assistant $reply }
+		if {[drillActive?] && [llength [info commands ::application::assistant::AppendChips]]} {
+			catch {
+				::application::assistant::AppendChips [list \
+					[list "Socratic Hint" [list ::application::assistant::coach::ClickDrillAction hint]] \
+					[list "Show Best Move" [list ::application::assistant::coach::ClickDrillAction reveal]] \
+					[list "End Drill" [list ::application::assistant::coach::ClickDrillAction stop]]]
+			}
+		}
+	}
 }
 
 
@@ -957,16 +970,22 @@ proc ::application::assistant::coach::WriteBoardNotes {plies notesByPly} {
 	if {[llength [info commands ::application::assistant::undo::snapshotGame]]} {
 		catch { ::application::assistant::undo::snapshotGame "coach-annotate game" }
 	}
+	set savedKey ""
+	catch { set savedKey [::scidb::game::query current] }
 	set written 0
 	dict for {ply txt} $notesByPly {
 		if {$ply < 0 || $ply >= [llength $plies]} continue
 		set key [lindex [lindex $plies $ply] 0]
 		if {$key ne ""} {
-			if {![catch { ::scidb::game::update addcomment $key after $txt }]} {
+			if {![catch {
+				::scidb::game::go key $key
+				::scidb::game::update addcomment $key after $txt
+			}]} {
 				incr written
 			}
 		}
 	}
+	if {$savedKey ne ""} { catch { ::scidb::game::go key $savedKey } }
 	catch { ::application::pgn::refresh }
 	return $written
 }
@@ -1061,8 +1080,7 @@ proc ::application::assistant::coach::FinishPublishCard {header plies results su
 	set started [::share::publishGameCard $parent $header $plies $results $summary {*}$pubOpts]
 	if {![dict get $started ok]} {
 		set err [expr {[dict exists $started error] ? [dict get $started error] : "publish failed"}]
-		if {$existingToken ne ""} { return "error: $err" }
-		::application::assistant::Resolve $token "error: $err"
+		return "error: $err"
 	}
 	return $token
 }
@@ -1074,10 +1092,10 @@ proc ::application::assistant::coach::OnCardPublished {token accNote noteCount w
 		set url [dict get $reply url]
 		set Priv(lastCardUrl) $url
 		set msg "Published Coach-Annotated Game Card & copied to clipboard: $url$accNote — includes $noteCount coach note(s)[expr {$written ? " ($written saved into game notation)" : ""}]."
-		::application::assistant::Resolve $token $msg
+		::application::assistant::ResolveOrDefer $token $msg
 	} else {
 		set err [expr {[dict exists $reply error] && [dict get $reply error] ne "" ? [dict get $reply error] : "unknown error"}]
-		::application::assistant::Resolve $token "error: could not publish Coach Game Card: $err"
+		::application::assistant::ResolveOrDefer $token "error: could not publish Coach Game Card: $err"
 	}
 }
 
@@ -1440,6 +1458,9 @@ proc ::application::assistant::DoTournamentCompanion {query broadcast event focu
 	namespace upvar ::application::assistant::coach Priv CPriv
 
 	lassign [ActiveBase] base variant
+	if {$base eq ""} {
+		return "error: no active database is open"
+	}
 
 	# If query or broadcast is specified, confirm download first (same pattern as opponent_brief)
 	if {$query ne "" || $broadcast ne ""} {
@@ -1454,11 +1475,19 @@ proc ::application::assistant::DoTournamentCompanion {query broadcast event focu
 			return $token
 		}
 		if {$query ne ""} {
-			::application::download::searchBroadcasts $query \
-				[list ::application::assistant::coach::OnTournamentSearchDone $token $base $variant $event $focus $open_top]
+			if {[catch {
+				::application::download::searchBroadcasts $query \
+					[list ::application::assistant::coach::OnTournamentSearchDone $token $base $variant $event $focus $open_top]
+			} err]} {
+				return "error: $err"
+			}
 		} else {
-			::application::download::run $base [list -source broadcast -broadcast $broadcast] \
-				[list ::application::assistant::coach::OnTournamentDownloaded $token $base $variant $event $focus $open_top $broadcast]
+			if {[catch {
+				::application::download::run $base [list -source broadcast -broadcast $broadcast] \
+					[list ::application::assistant::coach::OnTournamentDownloaded $token $base $variant $event $focus $open_top $broadcast]
+			} err]} {
+				return "error: $err"
+			}
 		}
 		return $token
 	}
@@ -1469,13 +1498,13 @@ proc ::application::assistant::DoTournamentCompanion {query broadcast event focu
 
 proc ::application::assistant::coach::OnTournamentSearchDone {token base variant event focus openTop res} {
 	if {![dict get $res ok]} {
-		::application::assistant::Resolve $token "error: [dict get $res error]"
+		::application::assistant::ResolveOrDefer $token "error: [dict get $res error]"
 		return
 	}
 	set items [dict get $res results]
 	set fb [expr {[dict exists $res fallback] && [dict get $res fallback]}]
 	if {![llength $items]} {
-		::application::assistant::Resolve $token "No Lichess Broadcast found matching \"[dict get $res query]\". Try a broader tournament name or inspect the active database."
+		::application::assistant::ResolveOrDefer $token "No Lichess Broadcast found matching \"[dict get $res query]\". Try a broader tournament name or inspect the active database."
 		return
 	}
 	if {$fb} {
@@ -1484,20 +1513,24 @@ proc ::application::assistant::coach::OnTournamentSearchDone {token base variant
 			lappend lines "  - [dict get $item name] (broadcast id: [dict get $item id])"
 		}
 		lappend lines "Pass broadcast='<id>' to import one of these and launch the Live Tournament Companion."
-		::application::assistant::Resolve $token [join $lines "\n"]
+		::application::assistant::ResolveOrDefer $token [join $lines "\n"]
 		return
 	}
 	set top [lindex $items 0]
 	set id   [dict get $top id]
 	set name [dict get $top name]
-	::application::download::run $base [list -source broadcast -broadcast $id] \
-		[list ::application::assistant::coach::OnTournamentDownloaded $token $base $variant $event $focus $openTop $name]
+	if {[catch {
+		::application::download::run $base [list -source broadcast -broadcast $id] \
+			[list ::application::assistant::coach::OnTournamentDownloaded $token $base $variant $event $focus $openTop $name]
+	} err]} {
+		::application::assistant::ResolveOrDefer $token "error downloading tournament \"$name\": $err"
+	}
 }
 
 
 proc ::application::assistant::coach::OnTournamentDownloaded {token base variant event focus openTop name result} {
 	if {![dict get $result ok]} {
-		::application::assistant::Resolve $token "error downloading tournament \"$name\": [dict get $result error]"
+		::application::assistant::ResolveOrDefer $token "error downloading tournament \"$name\": [dict get $result error]"
 		return
 	}
 	set imported [expr {[dict exists $result imported] ? [dict get $result imported] : [dict get $result files]}]
@@ -1510,7 +1543,7 @@ proc ::application::assistant::coach::OnTournamentDownloaded {token base variant
 		if {[llength $matched] > 0} { set ev $name }
 	}
 	set report [analyzeTournament $base $variant $ev $focus $openTop $note]
-	::application::assistant::Resolve $token $report
+	::application::assistant::ResolveOrDefer $token $report
 }
 
 
@@ -1753,6 +1786,9 @@ proc ::application::assistant::coach::ClickNextModelChip {} {
 proc ::application::assistant::DoModelGameFinder {player structure side min_elo open_model} {
 	namespace upvar ::application::assistant::coach Priv CPriv
 	lassign [ActiveBase] base variant
+	if {$base eq ""} {
+		return "error: no active database is open"
+	}
 
 	# Default to remembered user if no player or structure was given
 	if {$player eq ""} {
@@ -1928,10 +1964,12 @@ proc ::application::assistant::coach::StageRepertoireLine {moves color title not
 		}
 	}
 
-	# Probe active DB opening stats at the tabiya if available
+	# Probe active DB opening stats at the tabiya if available (sync only;
+	# never leak an async \x00later:* token into the repertoire report).
 	set dbLine ""
 	if {[llength [info commands ::application::assistant::DoPositionMoves]]} {
 		if {![catch { ::application::assistant::DoPositionMoves 5 } pm]
+		 && ![string match "\x00later:*" $pm]
 		 && ![string match "error:*" $pm]
 		 && ![string match "*no moves*" [string tolower $pm]]} {
 			set firstLines [lrange [split $pm "\n"] 0 4]
@@ -2080,6 +2118,9 @@ proc ::application::assistant::coach::ExtractOpeningSignature {base variant numb
 proc ::application::assistant::coach::RunTrapDoctor {player color maxMoves openTrap} {
 	variable Priv
 	lassign [::application::assistant::ActiveBase] base variant
+	if {$base eq ""} {
+		return "error: no active database is open"
+	}
 
 	if {$player eq ""} {
 		catch { set player [string trim $::application::ai::Settings(me)] }
@@ -2265,13 +2306,14 @@ proc ::application::assistant::coach::ClearSparringHint {} {
 		set Priv(sparringHintTimer) {}
 	}
 	if {$Priv(sparringHintSq) >= 0 && [info exists ::application::board::board]} {
-		catch { ::board::diagram::unhilite $::application::board::board $Priv(sparringHintSq) suggested }
+		catch { ::board::diagram::hilite $::application::board::board $Priv(sparringHintSq) off }
 		set Priv(sparringHintSq) -1
 	}
 }
 
 
-# Synchronous Syzygy 7-man tablebase lookup (returns dict {ok 1 wdl win|draw|loss bestSan ... bestUci ... dtm ... moves ...} or {ok 0}).
+# Non-blocking Syzygy 7-man tablebase lookup (pumps the event loop via async
+# http::geturl -command + bounded vwait; returns dict {ok 1 wdl ...} or {ok 0}).
 proc ::application::assistant::coach::ProbeSyzygy {fen} {
 	variable Priv
 	set pieces [regexp -all {[KQRBNPkqrbnp]} [lindex [split $fen " "] 0]]
@@ -2288,8 +2330,32 @@ proc ::application::assistant::coach::ProbeSyzygy {fen} {
 		return [dict create ok 0 reason "http/tls unavailable"]
 	}
 	set url "$::application::assistant::TablebaseUrl?[::http::formatQuery fen $fen]"
-	if {[catch { set tok [::http::geturl $url -timeout 5000 -binary 1] } err]} {
+	set waitVar [namespace current]::_syzygyDone_[incr Priv(syzygySeq)]
+	set $waitVar ""
+	if {[catch {
+		set tok [::http::geturl $url -timeout 5000 -binary 1 \
+			-command [list apply {{var t} {
+				if {[info exists $var]} { set $var $t }
+			}} $waitVar]]
+	} err]} {
+		unset -nocomplain $waitVar
 		return [dict create ok 0 reason $err]
+	}
+	set timer [after 5500 [list apply {{var t} {
+		if {[info exists $var] && [set $var] eq ""} {
+			catch { ::http::reset $t timeout }
+			if {[info exists $var] && [set $var] eq ""} { set $var timeout }
+		}
+	}} $waitVar $tok]]
+	if {[set $waitVar] eq ""} {
+		vwait $waitVar
+	}
+	catch { after cancel $timer }
+	set doneVal [set $waitVar]
+	unset -nocomplain $waitVar
+	if {$doneVal eq "" || $doneVal eq "timeout"} {
+		catch { ::http::cleanup $tok }
+		return [dict create ok 0 reason "timeout"]
 	}
 	set status [::http::status $tok]
 	set code   [::http::ncode $tok]
@@ -2301,9 +2367,13 @@ proc ::application::assistant::coach::ProbeSyzygy {fen} {
 	if {[catch { set d [::json::json2dict $data] }]} {
 		return [dict create ok 0 reason "bad json"]
 	}
+	if {![dict exists $d category]} {
+		return [dict create ok 0 reason "missing category"]
+	}
 	set cat [dict get $d category]
-	set wdl [dict get {win win cursed-win draw maybe-win win syzygy-win win draw draw
-		blessed-loss draw loss loss maybe-loss loss syzygy-loss loss unknown unknown} $cat]
+	set catMap {win win cursed-win draw maybe-win win syzygy-win win draw draw
+		blessed-loss draw loss loss maybe-loss loss syzygy-loss loss unknown unknown}
+	set wdl [expr {[dict exists $catMap $cat] ? [dict get $catMap $cat] : "unknown"}]
 	set checkmate [expr {[dict exists $d checkmate] && [dict get $d checkmate] eq "true"}]
 	set stalemate [expr {[dict exists $d stalemate] && [dict get $d stalemate] eq "true"}]
 	set dtm ""
@@ -2325,14 +2395,22 @@ proc ::application::assistant::coach::ProbeSyzygy {fen} {
 proc ::application::assistant::coach::OraclePosition {fen} {
 	variable Priv
 	set tb [ProbeSyzygy $fen]
-	if {[dict exists $tb ok] && [dict get $tb ok]} {
-		return $tb
+	set tbUsable [expr {[dict exists $tb ok] && [dict get $tb ok]}]
+	if {$tbUsable} {
+		set tbWdl [expr {[dict exists $tb wdl] ? [dict get $tb wdl] : "unknown"}]
+		set tbCm  [expr {[dict exists $tb checkmate] && [dict get $tb checkmate]}]
+		set tbSm  [expr {[dict exists $tb stalemate] && [dict get $tb stalemate]}]
+		if {$tbWdl ne "unknown" || $tbCm || $tbSm} {
+			return $tb
+		}
 	}
-	# Stockfish fallback (offline or > 7 pieces)
+	# Stockfish fallback (offline, > 7 pieces, or unknown Syzygy category)
 	if {$Priv(evalCmd) eq "" && [llength [info commands ::ai::engine::available]] && ![::ai::engine::available]} {
+		if {$tbUsable} { return $tb }
 		return [dict create ok 0 error "no tablebase or chess engine available"]
 	}
 	if {[catch { EvalFen $fen 14 2 } ev]} {
+		if {$tbUsable} { return $tb }
 		return [dict create ok 0 error $ev]
 	}
 	set cpl [dict get $ev cpl]
@@ -2358,15 +2436,17 @@ proc ::application::assistant::coach::OraclePosition {fen} {
 
 proc ::application::assistant::coach::FlipWdl {wdl} {
 	switch -- $wdl {
-		win  { return loss }
-		loss { return win }
-		default { return draw }
+		win     { return loss }
+		loss    { return win }
+		draw    { return draw }
+		default { return unknown }
 	}
 }
 
 
 proc ::application::assistant::coach::LoadEndgameFromDb {player} {
 	lassign [::application::assistant::ActiveBase] base variant
+	if {$base eq ""} { return {} }
 	set numbers [CollectDbGames $base $variant "" 500]
 	if {![llength $numbers]} { return {} }
 	set pLow [string tolower [string trim $player]]
@@ -2404,7 +2484,7 @@ proc ::application::assistant::coach::LoadEndgameFromDb {player} {
 }
 
 
-proc ::application::assistant::coach::StartEndgameSparring {position customFen player} {
+proc ::application::assistant::coach::StartEndgameSparring {position customFen player {overrideTitle ""} {overrideConcept ""} {overrideGoal ""}} {
 	variable Priv
 
 	# Turn off conflicting board-capture modes cleanly
@@ -2412,7 +2492,7 @@ proc ::application::assistant::coach::StartEndgameSparring {position customFen p
 	if {[llength [info commands ::gamereview::StopRetry]]} { catch { ::gamereview::StopRetry } }
 
 	set presets [EndgamePresets]
-	set title ""; set fen ""; set concept ""; set presetGoal ""
+	set title ""; set fen ""; set concept ""; set presetGoal ""; set savedPreset ""
 	if {$customFen ne ""} {
 		set fen $customFen
 		set title "Custom Endgame Sparring"
@@ -2432,11 +2512,15 @@ proc ::application::assistant::coach::StartEndgameSparring {position customFen p
 		set concept [dict get $dbEg concept]
 	} else {
 		set p [dict get $presets $position]
+		set savedPreset $position
 		set title      [dict get $p title]
 		set fen        [dict get $p fen]
 		set concept    [dict get $p concept]
 		set presetGoal [dict get $p goal]
 	}
+	if {$overrideTitle ne ""} { set title $overrideTitle }
+	if {$overrideConcept ne ""} { set concept $overrideConcept }
+	if {$overrideGoal ne ""} { set presetGoal $overrideGoal }
 
 	set oracle [OraclePosition $fen]
 	if {![dict get $oracle ok]} {
@@ -2458,10 +2542,11 @@ proc ::application::assistant::coach::StartEndgameSparring {position customFen p
 
 	set userColor [expr {[lindex [split $fen " "] 1] eq "b" ? "black" : "white"}]
 	set goal [expr {$presetGoal ne "" ? $presetGoal : [dict get $oracle wdl]}]
-	if {$goal eq "loss"} { set goal draw }
+	if {$goal eq "loss" || $goal eq "unknown"} { set goal draw }
 
 	set Priv(sparringActive) 1
 	set Priv(sparringState) [dict create \
+		preset $savedPreset \
 		title $title \
 		startFen $fen \
 		currentFen $fen \
@@ -2470,6 +2555,8 @@ proc ::application::assistant::coach::StartEndgameSparring {position customFen p
 		concept $concept \
 		movesPlayed 0 \
 		slips 0 \
+		lastOracleFen $fen \
+		lastOracle $oracle \
 		source [dict get $oracle source]]
 
 	set srcLbl [expr {[dict get $oracle source] eq "syzygy" ? "7-man Syzygy tablebase (perfect play)" : "Stockfish endgame engine"}]
@@ -2489,88 +2576,148 @@ proc ::application::assistant::coach::EvaluateAndReplySparring {san} {
 	if {!$Priv(sparringActive) || ![dict size $Priv(sparringState)]} {
 		return [dict create ok 0 error "No endgame sparring session is active."]
 	}
-	set st $Priv(sparringState)
-	set curFen [dict get $st currentFen]
-	set goal   [dict get $st goal]
-
-	# 1. Verify move legality
-	if {[catch { ::scidb::ai::moveFacts $san $curFen } facts]
-	 || ![regexp {"san":"([^"]+)"} $facts -> cleanSan]
-	 || ![regexp {"uci":"([^"]+)"} $facts -> userUci]
-	 || ![regexp {"fenAfter":"([^"]+)"} $facts -> fenAfter]} {
-		return [dict create ok 0 illegal 1 error "'$san' is not a legal move in this endgame position."]
+	if {[info exists Priv(sparringBusy)] && $Priv(sparringBusy)} {
+		return [dict create ok 0 busy 1 error "Still checking your previous move."]
 	}
+	set Priv(sparringBusy) 1
+	try {
+		set st $Priv(sparringState)
+		set curFen [dict get $st currentFen]
+		set goal   [dict get $st goal]
 
-	# 2. Check exact WDL/eval BEFORE and AFTER user's move
-	set beforeOracle [OraclePosition $curFen]
-	set afterOracle  [OraclePosition $fenAfter]
-	if {![dict get $afterOracle ok]} {
-		return [dict create ok 0 error "Could not evaluate position after $cleanSan."]
-	}
-
-	# Opponent is to move in $fenAfter, so flip WDL back to user's POV!
-	set userWdlAfter [FlipWdl [dict get $afterOracle wdl]]
-	set slipped 0
-	if {$goal eq "win" && $userWdlAfter ne "win"} {
-		set slipped 1
-	} elseif {$goal eq "draw" && $userWdlAfter eq "loss"} {
-		set slipped 1
-	}
-
-	if {$slipped} {
-		set slips [expr {[dict get $st slips] + 1}]
-		dict set Priv(sparringState) slips $slips
-		set oppBest [dict get $afterOracle bestSan]
-		set bestUser [expr {[dict exists $beforeOracle bestSan] ? [dict get $beforeOracle bestSan] : ""}]
-		set msg "Hold on! $cleanSan throws away the $goal (position becomes a $userWdlAfter)[expr {$oppBest ne "" ? " — opponent punishes with $oppBest!" : "."}] Board stayed before your slip so you can retry."
-		return [dict create ok 1 preserved 0 finished 0 slipped 1 userSan $cleanSan \
-			newWdl $userWdlAfter oppRefutation $oppBest bestMove $bestUser \
-			source [dict get $afterOracle source] message $msg]
-	}
-
-	# Move preserved the goal! Play user's move on the board!
-	ClearSparringHint
-	if {[llength [info commands ::gamereview::ClearBoardArrows]]} {
-		catch { ::gamereview::ClearBoardArrows }
-	}
-	catch { ::scidb::game::move $cleanSan; ::scidb::game::go 1 }
-	set movesPlayed [expr {[dict get $st movesPlayed] + 1}]
-	dict set Priv(sparringState) movesPlayed $movesPlayed
-	dict set Priv(sparringState) currentFen $fenAfter
-
-	# Check immediate game over (checkmate or stalemate!)
-	if {[dict get $afterOracle checkmate]} {
-		set Priv(sparringActive) 0
-		return [dict create ok 1 preserved 1 finished 1 outcome checkmate userSan $cleanSan \
-			oppSan "" message "Checkmate with $cleanSan! You converted [dict get $st title] in $movesPlayed move(s) with [dict get $st slips] slip(s)!"]
-	}
-	if {[dict get $afterOracle stalemate]} {
-		set Priv(sparringActive) 0
-		return [dict create ok 1 preserved 1 finished 1 outcome stalemate userSan $cleanSan \
-			oppSan "" message "Stalemate reached after $cleanSan — draw secured!"]
-	}
-
-	# Play opponent's optimal resistance reply!
-	set oppSan [dict get $afterOracle bestSan]
-	set oppUci [dict get $afterOracle bestUci]
-	set fenAfterOpp $fenAfter
-	if {$oppSan ne ""} {
-		if {![catch { ::scidb::ai::moveFacts $oppSan $fenAfter } oFacts]
-		 && [regexp {"fenAfter":"([^"]+)"} $oFacts -> nextF]} {
-			set fenAfterOpp $nextF
-			catch { ::scidb::game::move $oppSan; ::scidb::game::go 1 }
-			dict set Priv(sparringState) currentFen $fenAfterOpp
+		# 1. Verify move legality
+		if {[catch { ::scidb::ai::moveFacts $san $curFen } facts]
+		 || ![regexp {"san":"([^"]+)"} $facts -> cleanSan]
+		 || ![regexp {"uci":"([^"]+)"} $facts -> userUci]
+		 || ![regexp {"fenAfter":"([^"]+)"} $facts -> fenAfter]} {
+			return [dict create ok 0 illegal 1 error "'$san' is not a legal move in this endgame position."]
 		}
-	}
-	catch { ::application::pgn::refresh }
 
-	set dtmNote ""
-	if {[dict exists $afterOracle dtm] && [dict get $afterOracle dtm] ne ""} {
-		set dtmNote " (mate in [dict get $afterOracle dtm])"
+		# 2. Check exact WDL/eval BEFORE (cached when available) and AFTER user's move
+		if {[dict exists $st lastOracleFen] && [dict get $st lastOracleFen] eq $curFen && [dict exists $st lastOracle]} {
+			set beforeOracle [dict get $st lastOracle]
+		} else {
+			set beforeOracle [OraclePosition $curFen]
+			if {!$Priv(sparringActive)} {
+				return [dict create ok 0 error "Endgame sparring session was stopped."]
+			}
+		}
+		set afterOracle [OraclePosition $fenAfter]
+		if {!$Priv(sparringActive)} {
+			return [dict create ok 0 error "Endgame sparring session was stopped."]
+		}
+		if {![dict get $afterOracle ok]} {
+			return [dict create ok 0 error "Could not evaluate position after $cleanSan."]
+		}
+
+		# Opponent is to move in $fenAfter, so flip WDL back to user's POV!
+		set userWdlAfter [FlipWdl [dict get $afterOracle wdl]]
+		set slipped 0
+		if {$userWdlAfter eq "unknown"} {
+			set slipped 0
+		} elseif {$goal eq "win" && $userWdlAfter ne "win"} {
+			set slipped 1
+		} elseif {$goal eq "draw" && $userWdlAfter eq "loss"} {
+			set slipped 1
+		}
+
+		if {$slipped} {
+			set slips [expr {[dict get $st slips] + 1}]
+			dict set Priv(sparringState) slips $slips
+			set oppBest [dict get $afterOracle bestSan]
+			set bestUser [expr {[dict exists $beforeOracle bestSan] ? [dict get $beforeOracle bestSan] : ""}]
+			set msg "Hold on! $cleanSan throws away the $goal (position becomes a $userWdlAfter)[expr {$oppBest ne "" ? " — opponent punishes with $oppBest!" : "."}] Board stayed before your slip so you can retry."
+			return [dict create ok 1 preserved 0 finished 0 slipped 1 userSan $cleanSan \
+				newWdl $userWdlAfter oppRefutation $oppBest bestMove $bestUser \
+				source [dict get $afterOracle source] message $msg]
+		}
+
+		# Move preserved the goal! Play user's move on the board!
+		ClearSparringHint
+		if {[llength [info commands ::gamereview::ClearBoardArrows]]} {
+			catch { ::gamereview::ClearBoardArrows }
+		}
+		catch { ::scidb::game::move $cleanSan; ::scidb::game::go 1 }
+		set movesPlayed [expr {[dict get $st movesPlayed] + 1}]
+		dict set Priv(sparringState) movesPlayed $movesPlayed
+		dict set Priv(sparringState) currentFen $fenAfter
+
+		# Check immediate game over (checkmate, stalemate, or insufficient material)
+		if {[dict get $afterOracle checkmate]} {
+			set Priv(sparringActive) 0
+			return [dict create ok 1 preserved 1 finished 1 outcome checkmate userSan $cleanSan \
+				oppSan "" message "Checkmate with $cleanSan! You converted [dict get $st title] in $movesPlayed move(s) with [dict get $st slips] slip(s)!"]
+		}
+		if {[dict get $afterOracle stalemate]} {
+			set Priv(sparringActive) 0
+			return [dict create ok 1 preserved 1 finished 1 outcome stalemate userSan $cleanSan \
+				oppSan "" message "Stalemate reached after $cleanSan — draw secured!"]
+		}
+		if {[llength [info commands ::playengine::insufficientMaterial]]} {
+			set insuff 0
+			catch { set insuff [::playengine::insufficientMaterial $fenAfter] }
+			if {$insuff} {
+				set Priv(sparringActive) 0
+				return [dict create ok 1 preserved 1 finished 1 outcome insufficient_material userSan $cleanSan \
+					oppSan "" message "Draw by insufficient material after $cleanSan!"]
+			}
+		}
+
+		# Play opponent's optimal resistance reply!
+		set oppSan [dict get $afterOracle bestSan]
+		set oppUci [dict get $afterOracle bestUci]
+		set fenAfterOpp $fenAfter
+		if {$oppSan ne ""} {
+			if {![catch { ::scidb::ai::moveFacts $oppSan $fenAfter } oFacts]
+			 && [regexp {"fenAfter":"([^"]+)"} $oFacts -> nextF]} {
+				set fenAfterOpp $nextF
+				catch { ::scidb::game::move $oppSan; ::scidb::game::go 1 }
+				dict set Priv(sparringState) currentFen $fenAfterOpp
+				dict unset Priv(sparringState) lastOracleFen
+				dict unset Priv(sparringState) lastOracle
+			}
+		}
+		catch { ::application::pgn::refresh }
+
+		# Check whether opponent's reply ended the game (checkmate, stalemate, or insufficient material)
+		set oppOver 0
+		catch { set oppOver [::scidb::game::query over?] }
+		if {$oppOver} {
+			set oppCheck 0
+			if {[llength [info commands ::playengine::inCheck]]} {
+				catch { set oppCheck [::playengine::inCheck $fenAfterOpp] }
+			}
+			set Priv(sparringActive) 0
+			if {$oppCheck} {
+				return [dict create ok 1 preserved 1 finished 1 outcome checkmate_opponent userSan $cleanSan \
+					oppSan $oppSan currentFen $fenAfterOpp source [dict get $afterOracle source] \
+					message "Opponent replied $oppSan# — checkmate! Sparring session ended ([dict get $st title], $movesPlayed move(s), [dict get $st slips] slip(s))."]
+			}
+			return [dict create ok 1 preserved 1 finished 1 outcome stalemate userSan $cleanSan \
+				oppSan $oppSan currentFen $fenAfterOpp source [dict get $afterOracle source] \
+				message "Opponent replied $oppSan — stalemate reached! Sparring session ended."]
+		}
+		if {[llength [info commands ::playengine::insufficientMaterial]]} {
+			set insuff 0
+			catch { set insuff [::playengine::insufficientMaterial $fenAfterOpp] }
+			if {$insuff} {
+				set Priv(sparringActive) 0
+				return [dict create ok 1 preserved 1 finished 1 outcome insufficient_material userSan $cleanSan \
+					oppSan $oppSan currentFen $fenAfterOpp source [dict get $afterOracle source] \
+					message "Opponent replied $oppSan — draw by insufficient material! Sparring session ended."]
+			}
+		}
+
+		set dtmNote ""
+		if {[dict exists $afterOracle dtm] && [dict get $afterOracle dtm] ne ""} {
+			set dtmNote " (mate in [dict get $afterOracle dtm])"
+		}
+		set msg "Good move ($cleanSan preserves the $goal$dtmNote)! Opponent defends with $oppSan. Your turn!"
+		return [dict create ok 1 preserved 1 finished 0 slipped 0 userSan $cleanSan \
+			oppSan $oppSan currentFen $fenAfterOpp source [dict get $afterOracle source] message $msg]
+	} finally {
+		set Priv(sparringBusy) 0
 	}
-	set msg "Good move ($cleanSan preserves the $goal$dtmNote)! Opponent defends with $oppSan. Your turn!"
-	return [dict create ok 1 preserved 1 finished 0 slipped 0 userSan $cleanSan \
-		oppSan $oppSan currentFen $fenAfterOpp source [dict get $afterOracle source] message $msg]
 }
 
 
@@ -2663,7 +2810,12 @@ proc ::application::assistant::DoEndgameSparring {action position fen player mov
 				return "No previous endgame sparring session to reset."
 			}
 			set st $CPriv(sparringState)
-			return [::application::assistant::coach::StartEndgameSparring current [dict get $st startFen] ""]
+			set preset [expr {[dict exists $st preset] ? [dict get $st preset] : ""}]
+			if {$preset ne "" && [dict exists [::application::assistant::coach::EndgamePresets] $preset]} {
+				return [::application::assistant::coach::StartEndgameSparring $preset "" ""]
+			}
+			return [::application::assistant::coach::StartEndgameSparring current [dict get $st startFen] "" \
+				[dict get $st title] [dict get $st concept] [dict get $st goal]]
 		}
 		status {
 			if {!$CPriv(sparringActive)} { return "No endgame sparring session is currently active." }

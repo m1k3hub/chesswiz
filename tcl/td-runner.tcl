@@ -201,6 +201,7 @@ proc ::td::runner::Start {spec} {
 	UseSlot $id
 	set S(active) 1
 	Setup $id
+	if {![namespace exists "::td::runner::$id"] || !$S(active)} { return $id }
 	if {$S(phase) eq "play"} { StartTurn $id [::scidb::pos::stm] }
 	return $id
 }
@@ -267,8 +268,11 @@ proc ::td::runner::DriveMove {id side} {
 	variable MoveTimeout
 	upvar 0 [StateName $id] S
 	if {!$S(active) || $S(phase) ne "play" || $S(side) ne $side} { return }
-	if {[Connect $id $side]} { set S(pending:$side) 1; return }
-	if {$S(pipeState:$side) ne "ready"} { return }
+	if {[Connect $id $side]} {
+		if {[namespace exists "::td::runner::$id"] && $S(active)} { set S(pending:$side) 1 }
+		return
+	}
+	if {![namespace exists "::td::runner::$id"] || !$S(active) || $S(pipeState:$side) ne "ready"} { return }
 	UseSlot $id
 	set fen [::scidb::pos::fen]
 	StartSegment $id $side [clock milliseconds]
@@ -536,7 +540,8 @@ proc ::td::runner::FlagFall {id side} {
 	upvar 0 [StateName $id] S
 	UseSlot $id
 	set name [EngineName $id $side]
-	if {[::playengine::insufficientMaterial [::scidb::pos::fen]]} {
+	set winner [expr {$side eq "w" ? "b" : "w"}]
+	if {![::playengine::hasMatingMaterial [::scidb::pos::fen] $winner]} {
 		EndGame $id 1/2-1/2 time "$name ran out of time, but the opponent cannot mate"
 	} else {
 		EndGame $id [expr {$side eq "w" ? "0-1" : "1-0"}] time "$name loses on time"

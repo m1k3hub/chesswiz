@@ -50,12 +50,10 @@ proc RatingModeLabel {mode} {
 proc RatingModeFromLabel {label} {
 	variable mc
 
-	switch -- $label {
-		$mc::RatingModeBlack { return black }
-		$mc::RatingModeAverage { return average }
-		$mc::RatingModeBoth { return both }
-		default { return white }
-	}
+	if {$label eq $mc::RatingModeBlack} { return black }
+	if {$label eq $mc::RatingModeAverage} { return average }
+	if {$label eq $mc::RatingModeBoth} { return both }
+	return white
 }
 
 

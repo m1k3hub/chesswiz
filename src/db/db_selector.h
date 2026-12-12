@@ -105,6 +105,7 @@ public:
 					order::ID order = order::Ascending);
 
 	void reverse(Database const& db);
+	void reverse(Database const& db, unsigned numEntries);
 	void reset(Database const& db);
 	void swap(Selector& selector);
 	void update(Filter const& filter);

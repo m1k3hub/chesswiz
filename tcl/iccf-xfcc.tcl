@@ -131,16 +131,43 @@ proc initTls {} {
 # Configuration
 # ======================================================================
 
+proc ValidateEndpoint {endpoint} {
+	set url [string trim $endpoint]
+	if {[regexp -nocase {^https://[^/\s]+(?:/.*)?$} $url]} {
+		return $url
+	}
+	# Allow loopback http:// for local testing, or explicit opt-in via env.
+	if {[regexp -nocase {^http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]+)?(?:/.*)?$} $url]} {
+		return $url
+	}
+	if {[info exists ::env(SCIDB_ICCF_ALLOW_INSECURE_HTTP)]
+	 && $::env(SCIDB_ICCF_ALLOW_INSECURE_HTTP) ne ""
+	 && $::env(SCIDB_ICCF_ALLOW_INSECURE_HTTP) ne "0"
+	 && [regexp -nocase {^http://[^/\s]+(?:/.*)?$} $url]} {
+		return $url
+	}
+	error "ICCF XFCC endpoint must use https:// (got '$url')"
+}
+
+
+proc ExtractHost {endpoint} {
+	if {[regexp -nocase {^https?://([^/\s]+)} [string trim $endpoint] -> host]} {
+		return $host
+	}
+	return ""
+}
+
+
 proc configure {username password {endpoint ""}} {
 	variable Config
 
+	if {[string length $endpoint]} {
+		set validUrl [ValidateEndpoint $endpoint]
+		set Config(endpoint) $validUrl
+		set Config(host) [ExtractHost $validUrl]
+	}
 	set Config(username) $username
 	set Config(password) $password
-	if {[string length $endpoint]} {
-		set Config(endpoint) $endpoint
-		# Extract host from endpoint URL
-		set Config(host) [regsub {^https?://([^/]+)/.*} $endpoint {\1}]
-	}
 	set Config(configured) [expr {[string length $username] && [string length $password]}]
 	if {$Config(configured)} { initTls }
 }
@@ -193,7 +220,7 @@ proc buildMakeAMove {gameId move movecount args} {
 	array set opts $args
 
 	return [soapEnvelope "    <MakeAMove xmlns=\"$NS\">
-      <username>$Config(username)</username>
+      <username>[xmlEncode $Config(username)]</username>
       <password>[xmlEncode $Config(password)]</password>
       <gameId>[xmlEncode $gameId]</gameId>
       <resign>$opts(resign)</resign>
@@ -213,10 +240,14 @@ proc buildMakeAMove {gameId move movecount args} {
 
 proc soapRequest {soapAction body} {
 	variable Config
+	variable ReqSeq
 	variable mc::ConnectionFailed
 	variable mc::TlsNotAvailable
 
-	if {![initTls]} {
+	if {[catch { set endpoint [ValidateEndpoint $Config(endpoint)] } err]} {
+		error [format $ConnectionFailed $err]
+	}
+	if {[string match -nocase https://* $endpoint] && ![initTls]} {
 		error $TlsNotAvailable
 	}
 
@@ -225,20 +256,46 @@ proc soapRequest {soapAction body} {
 		"SOAPAction" "$soapAction" \
 	]
 
+	set waitVar [namespace current]::_soapDone_[incr ReqSeq]
+	set $waitVar ""
+	set token ""
 	if {[catch {
-		set token [::http::geturl $Config(endpoint) \
-			-timeout 30000 \
+		set token [::http::geturl $endpoint \
+			-timeout 15000 \
 			-headers $headers \
-			-query $body \
+			-query [encoding convertto utf-8 $body] \
+			-command [list apply {{var tok} {
+				if {[info exists $var]} { set $var $tok }
+			}} $waitVar] \
 		]
 	} err]} {
+		unset -nocomplain $waitVar
 		error [format $ConnectionFailed $err]
 	}
 
-	set status [::http::status $token]
-	set code [::http::ncode $token]
-	set data [::http::data $token]
-	::http::cleanup $token
+	set timer [after 16000 [list apply {{var tok} {
+		if {[info exists $var] && [set $var] eq ""} {
+			catch { ::http::reset $tok timeout }
+			if {[info exists $var] && [set $var] eq ""} { set $var timeout }
+		}
+	}} $waitVar $token]]
+
+	try {
+		if {[set $waitVar] eq ""} {
+			vwait $waitVar
+		}
+		set doneVal [set $waitVar]
+		if {$doneVal eq "" || $doneVal eq "timeout"} {
+			error [format $ConnectionFailed "request timed out"]
+		}
+		set status [::http::status $token]
+		set code [::http::ncode $token]
+		set data [::http::data $token]
+	} finally {
+		catch { after cancel $timer }
+		unset -nocomplain $waitVar
+		if {$token ne ""} { catch { ::http::cleanup $token } }
+	}
 
 	if {$status ne "ok" || ($code != 200 && $code != 500)} {
 		error [format $ConnectionFailed "HTTP $code $status"]
@@ -414,8 +471,8 @@ proc resultToPgn {result} {
 		"WhiteWinAdjudicated"	{ return "1-0" }
 		"BlackWinAdjudicated"	{ return "0-1" }
 		"DrawAdjudicated"		{ return "1/2-1/2" }
-		"WhiteDefaulted"			{ return "1-0" }
-		"BlackDefaulted"			{ return "0-1" }
+		"WhiteDefaulted"			{ return "0-1" }
+		"BlackDefaulted"			{ return "1-0" }
 		default					{ return "*" }
 	}
 }
@@ -449,29 +506,86 @@ proc obfuscate {s} {
 proc deobfuscate {s} {
 	set result {}
 	for {set i 0} {$i + 3 < [string length $s]} {incr i 4} {
-		scan [string range $s $i [expr {$i + 3}]] %x code
+		if {[scan [string range $s $i [expr {$i + 3}]] %x code] != 1} { continue }
 		append result [format %c [expr {$code ^ 0x5A}]]
 	}
 	return $result
 }
 
 
-proc loadCredentials {username password {endpoint ""}} {
-	# Called from options file source — password is obfuscated
-	variable Config
-	set Config(username) $username
-	set Config(password) [deobfuscate $password]
-	if {[string length $endpoint]} { set Config(endpoint) $endpoint }
-	set Config(host) [regsub {^https?://([^/]+)/.*} $Config(endpoint) {\1}]
-	set Config(configured) [expr {[string length $username] && [string length $password]}]
+proc SecretPath {} {
+	if {[info exists ::scidb::dir::user] && $::scidb::dir::user ne ""} {
+		return [file join $::scidb::dir::user iccf-credentials]
+	}
+	return ""
 }
 
 
-# Register with options system — but we need a custom writer
-# since writeItem doesn't obfuscate the password
+proc SaveSecret {password} {
+	set path [SecretPath]
+	if {$path eq ""} { return }
+	catch {
+		file mkdir [file dirname $path]
+		if {$password eq ""} {
+			file delete -force -- $path
+			return
+		}
+		set tmp "${path}.tmp.[pid]"
+		set ch [::open $tmp {WRONLY CREAT TRUNC} 0600]
+		try {
+			fconfigure $ch -encoding utf-8
+			puts -nonewline $ch [obfuscate $password]
+		} finally {
+			catch { close $ch }
+		}
+		catch { file attributes $tmp -permissions 0600 }
+		file rename -force -- $tmp $path
+		catch { file attributes $path -permissions 0600 }
+	}
+}
+
+
+proc LoadSecret {} {
+	set path [SecretPath]
+	if {$path eq "" || ![file readable $path]} { return "" }
+	set data ""
+	catch {
+		set ch [::open $path r]
+		try {
+			fconfigure $ch -encoding utf-8
+			set data [read $ch]
+		} finally {
+			catch { close $ch }
+		}
+	}
+	return [deobfuscate [string trim $data]]
+}
+
+
+proc loadCredentials {username password {endpoint ""}} {
+	# Called from options file source — password may be stored in 0600 secret file
+	variable Config
+	set Config(username) $username
+	if {[string length $password]} {
+		set Config(password) [deobfuscate $password]
+	} else {
+		set Config(password) [LoadSecret]
+	}
+	if {[string length $endpoint]} {
+		if {![catch { ValidateEndpoint $endpoint } validUrl]} {
+			set Config(endpoint) $validUrl
+		}
+	}
+	set Config(host) [ExtractHost $Config(endpoint)]
+	set Config(configured) [expr {[string length $Config(username)] && [string length $Config(password)]}]
+}
+
+
+# Register with options system — keep password out of world-readable options.dat
 proc WriteConfig {chan} {
 	variable Config
-	puts $chan [list ::iccf::xfcc::loadCredentials $Config(username) [obfuscate $Config(password)] $Config(endpoint)]
+	SaveSecret $Config(password)
+	puts $chan [list ::iccf::xfcc::loadCredentials $Config(username) "" $Config(endpoint)]
 }
 ::options::hookWriter [namespace current]::WriteConfig
 
@@ -483,6 +597,7 @@ proc WriteConfig {chan} {
 
 proc openSettings {parent} {
 	variable Config
+	variable Draft
 	variable mc
 
 	set dlg $parent.iccfSettings
@@ -490,6 +605,10 @@ proc openSettings {parent} {
 		raise $dlg
 		return $dlg
 	}
+
+	set Draft(username) $Config(username)
+	set Draft(password) $Config(password)
+	set Draft(endpoint) $Config(endpoint)
 
 	set dlg [tk::toplevel $parent.iccfSettings -class Dialog]
 	wm title $dlg "ICCF XFCC Settings"
@@ -499,11 +618,11 @@ proc openSettings {parent} {
 	set f [ttk::frame $dlg.f -padding 12]
 
 	ttk::label $f.userlbl -text "ICCF Username:"
-	ttk::entry $f.user -width 30 -textvariable [namespace current]::Config(username)
+	ttk::entry $f.user -width 30 -textvariable [namespace current]::Draft(username)
 	ttk::label $f.passlbl -text "ICCF Password:"
-	ttk::entry $f.pass -width 30 -textvariable [namespace current]::Config(password) -show "*"
+	ttk::entry $f.pass -width 30 -textvariable [namespace current]::Draft(password) -show "*"
 	ttk::label $f.endptlbl -text "Endpoint:"
-	ttk::entry $f.endpt -width 40 -textvariable [namespace current]::Config(endpoint)
+	ttk::entry $f.endpt -width 40 -textvariable [namespace current]::Draft(endpoint)
 
 	grid $f.userlbl -row 1 -column 1 -sticky w -pady 2
 	grid $f.user    -row 1 -column 2 -sticky ew -pady 2
@@ -532,7 +651,19 @@ proc openSettings {parent} {
 
 proc SaveAndClose {dlg} {
 	variable Config
+	variable Draft
+	if {[catch { ValidateEndpoint $Draft(endpoint) } validUrl]} {
+		if {[llength [info commands ::dialog::warning]]} {
+			::dialog::warning -parent $dlg -message $validUrl
+		}
+		return
+	}
+	set Config(username) $Draft(username)
+	set Config(password) $Draft(password)
+	set Config(endpoint) $validUrl
+	set Config(host) [ExtractHost $validUrl]
 	set Config(configured) [expr {[string length $Config(username)] && [string length $Config(password)]}]
+	SaveSecret $Config(password)
 	if {$Config(configured)} { initTls }
 	destroy $dlg
 }

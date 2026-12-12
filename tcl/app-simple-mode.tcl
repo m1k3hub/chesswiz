@@ -90,9 +90,9 @@ proc ::simplemode::ApplySimple {} {
 		 && [winfo exists $::application::Vars(board:twm)]} {
 			set twm $::application::Vars(board:twm)
 			foreach p {tree explorer} {
-				if {$p in [$twm leaves]} {
+				if {$p in [$twm leaves] && [$twm isdocked $p]} {
 					lappend Priv(savedPanes) $p
-					catch { $twm hide $p }
+					catch { ::application::twm::ChangeState $twm $p }
 				}
 			}
 		}
@@ -115,7 +115,9 @@ proc ::simplemode::RestoreClassic {} {
 		 && [winfo exists $::application::Vars(board:twm)]} {
 			set twm $::application::Vars(board:twm)
 			foreach p $Priv(savedPanes) {
-				catch { $twm show $p }
+				if {$p ni [$twm leaves]} {
+					catch { ::application::twm::ChangeState $twm $p }
+				}
 			}
 		}
 		set Priv(savedPanes) {}

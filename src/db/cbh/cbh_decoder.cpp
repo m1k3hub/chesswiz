@@ -783,6 +783,8 @@ Decoder::dispatchMove(unsigned lc, unsigned decodeCount, Move& move, bool skipVa
 					//              X2 = (fromFile<<3) | (color ? 0xC6 : 0x01)
 					//              piece nibble: 0=Q, 1=R, 2=B, 3=N;
 					//              color: 1=white, 0=black
+					if (m_gStrm.remaining() < 2)
+						return Token_Pop;
 					Byte b1 = m_gStrm.get();
 					Byte b2 = m_gStrm.get();
 
@@ -815,6 +817,8 @@ Decoder::dispatchMove(unsigned lc, unsigned decodeCount, Move& move, bool skipVa
 				}
 				else
 				{
+					if (m_gStrm.remaining() < 2)
+						return Token_Pop;
 					unsigned word = ::MoveNumberLookup[Byte(m_gStrm.get() - decodeCount)] << 8;
 					word |= ::MoveNumberLookup[Byte(m_gStrm.get() - decodeCount)];
 					move = m_position.doMove(word & 63, (word >> 6) & 63, ((word >> 12) & 3) + piece::Queen);

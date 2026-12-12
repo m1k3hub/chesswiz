@@ -142,7 +142,10 @@ MarkSet::extractFromComment(mstl::string& comment)
 				char const* e = mark.parseScidbMark(q);
 
 				if (e == q)
-					break;
+				{
+					q = ::strchr(q + 1, '[');
+					continue;
+				}
 
 				if (mark.isEmpty())
 				{

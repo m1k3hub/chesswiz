@@ -440,12 +440,14 @@ struct ByteIStream : public ByteStream
 	ByteIStream(mstl::fstream& strm);
 	void underflow(unsigned size);
 	mstl::istream& m_strm;
+	unsigned m_bufsize;
 };
 
 
 ByteIStream::ByteIStream(mstl::fstream& strm)
 	:ByteStream(strm.bufsize())
 	,m_strm(strm)
+	,m_bufsize(strm.bufsize())
 {
 	m_getp = m_endp;	// force underflow
 }
@@ -454,15 +456,19 @@ ByteIStream::ByteIStream(mstl::fstream& strm)
 void
 ByteIStream::underflow(unsigned size)
 {
-	M_ASSERT(size <= capacity());
+	M_ASSERT(size <= m_bufsize);
 
-	unsigned remaining = this->remaining();
+	if (size > m_bufsize)
+		IO_RAISE(Namebase, Corrupted, "unexpected end of stream");
+
+	unsigned remaining = m_getp < m_endp ? unsigned(m_endp - m_getp) : 0;
 	::memmove(m_base, m_getp, remaining);
 	m_getp = m_base + remaining;
-	m_endp = m_getp + m_strm.readsome(reinterpret_cast<char*>(m_getp), capacity() - remaining);
+	size_t nread = m_strm.readsome(reinterpret_cast<char*>(m_getp), m_bufsize - remaining);
+	m_endp = m_getp + nread;
 	m_getp -= remaining;
 
-	if (__builtin_expect(m_getp >= m_endp, 0))
+	if (__builtin_expect(m_getp >= m_endp || this->remaining() < size || nread == 0, 0))
 		IO_RAISE(Namebase, Corrupted, "unexpected end of stream");
 }
 
@@ -1304,6 +1310,11 @@ Codec::readIndexHeader(mstl::fstream& fstrm, unsigned* retNumGames)
 
 	shouldCompact(flags & maintenance::Compact);
 
+	uint64_t fileSize = fstrm.size();
+	uint64_t headerEnd = sizeof(header) + 8;
+	if (fileSize < headerEnd || uint64_t(numGames) > (fileSize - headerEnd) / sizeof(IndexEntry))
+		IO_RAISE(Index, Corrupted, "corrupted game count");
+
 	GameInfoList& infoList = gameInfoList();
 	infoList.resize(retNumGames ? 1 : numGames);
 	if (retNumGames)
@@ -1835,6 +1846,8 @@ Codec::readNamebases(mstl::fstream& stream, util::Progress& progress)
 	m_progressReportAfter	= m_progressFrequency;
 	m_progressCount			= 0;
 
+	bool seen[Namebase::Round] = { false, false, false, false };
+
 	for (unsigned i = 0; i < U_NUMBER_OF(::NamebaseTags); ++i)
 	{
 		Namebase::Type type;
@@ -1851,6 +1864,10 @@ Codec::readNamebases(mstl::fstream& stream, util::Progress& progress)
 			default:		IO_RAISE(Namebase, Corrupted, "unexpected tag entry");
 		}
 
+		if (seen[type])
+			IO_RAISE(Namebase, Corrupted, "duplicate namebase section");
+		seen[type] = true;
+
 		Namebase& base = namebase(type);
 
 		unsigned size = bstrm.uint24();
@@ -1862,9 +1879,12 @@ Codec::readNamebases(mstl::fstream& stream, util::Progress& progress)
 //if (i == 0) nextId = 1;
 #endif
 
-		m_lookup[i].resize(nextId);
+		if (size > 0 && nextId == 0)
+			IO_RAISE(Namebase, Corrupted, "invalid namebase nextId");
 
-		switch (i)
+		m_lookup[type].resize(nextId);
+
+		switch (type)
 		{
 			case Namebase::Event:		readEventbase(bstrm, namebase(type), size, progress); break;
 			case Namebase::Site:			readSitebase(bstrm, namebase(type), size, progress); break;
@@ -1876,7 +1896,7 @@ Codec::readNamebases(mstl::fstream& stream, util::Progress& progress)
 		m_progressCount += size;
 		progress.update(m_progressCount);
 		m_progressReportAfter = m_progressFrequency - (m_progressCount % m_progressFrequency);
-		base.setPrepared(maxFreq, nextId - 1, maxUsage);
+		base.setPrepared(maxFreq, nextId > 0 ? nextId - 1 : 0, maxUsage);
 	}
 }
 

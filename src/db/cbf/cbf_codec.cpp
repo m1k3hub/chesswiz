@@ -311,41 +311,46 @@ Codec::mapPlayerName(mstl::string& str)
 	}
 	else
 	{
-		mstl::vector<unsigned> indices;
+		mstl::string result;
+		mstl::string chunk;
 
 		for (unsigned i = 0; i < str.size(); ++i)
 		{
+			piece::Type pt = piece::None;
+
 			switch (Byte(str[i]))
 			{
-				case 0xa2: str[i] = 'K'; indices.push_back(i); break;
-				case 0xa3: str[i] = 'Q'; indices.push_back(i); break;
-				case 0xa4: str[i] = 'N'; indices.push_back(i); break;
-				case 0xa5: str[i] = 'B'; indices.push_back(i); break;
-				case 0xa6: str[i] = 'R'; indices.push_back(i); break;
-				case 0xa7: str[i] = 'P'; indices.push_back(i); break;
+				case 0xa2: pt = piece::King;   break;
+				case 0xa3: pt = piece::Queen;  break;
+				case 0xa4: pt = piece::Knight; break;
+				case 0xa5: pt = piece::Bishop; break;
+				case 0xa6: pt = piece::Rook;   break;
+				case 0xa7: pt = piece::Pawn;   break;
 			}
-		}
 
-		toUtf8(str);
-
-		mstl::string piece;
-		unsigned k = 0;
-
-		for (unsigned i = 0; i < indices.size(); ++i)
-		{
-			switch (str[indices[i] + k])
+			if (pt != piece::None)
 			{
-				case 'K': piece = piece::utf8::asString(piece::King  ); break;
-				case 'Q': piece = piece::utf8::asString(piece::Queen ); break;
-				case 'R': piece = piece::utf8::asString(piece::Rook  ); break;
-				case 'B': piece = piece::utf8::asString(piece::Bishop); break;
-				case 'N': piece = piece::utf8::asString(piece::Knight); break;
-				case 'P': piece = piece::utf8::asString(piece::Pawn  ); break;
+				if (!chunk.empty())
+				{
+					toUtf8(chunk);
+					result.append(chunk);
+					chunk.clear();
+				}
+				result.append(piece::utf8::asString(pt));
 			}
-
-			str.replace(indices[i] + k, 1, piece);
-			k += piece.size() - 1;
+			else
+			{
+				chunk.append(str[i]);
+			}
 		}
+
+		if (!chunk.empty())
+		{
+			toUtf8(chunk);
+			result.append(chunk);
+		}
+
+		str.swap(result);
 	}
 }
 
@@ -479,7 +484,7 @@ Codec::preloadIndexData(unsigned offset)
 		IO_RAISE(Game, Corrupted, "unexpected end of file");
 
 	::xorBuffer(hdr, sizeof(hdr), 101);
-	buf[11] ^= 0x0e + (buf[4] & 0x3f) + (buf[5] & 0x3f);
+	hdr[11] ^= 0x0e + (hdr[4] & 0x3f) + (hdr[5] & 0x3f);
 
 	Byte crc1 = hdr[0]*0x25 + hdr[5] + hdr[9];
 	Byte crc2 = hdr[3]*0x1ec1*(hdr[8] + 1)*hdr[0];
@@ -514,6 +519,10 @@ Codec::readIndexData(mstl::string const& indexFilename, util::Progress& progress
 	if ((m_numGames = ByteStream::uint32(record)) > 0)
 		m_numGames -= 1;
 
+	uint64_t idxSize = strm.size();
+	if (idxSize < sizeof(record) || uint64_t(m_numGames) > (idxSize - sizeof(record)) / sizeof(record))
+		IO_RAISE(Index, Corrupted, "unexpected end of file");
+
 	if (m_numGames > 0)
 	{
 		ProgressWatcher watcher(progress, m_numGames);
@@ -529,6 +538,7 @@ Codec::readIndexData(mstl::string const& indexFilename, util::Progress& progress
 		infoList.reserve(m_numGames);
 
 		unsigned prevOffset = 0;
+		uint64_t gameFileSize = m_gameStream.size();
 
 		for (unsigned i = 0; i < m_numGames; ++i)
 		{
@@ -542,15 +552,23 @@ Codec::readIndexData(mstl::string const& indexFilename, util::Progress& progress
 				IO_RAISE(Index, Corrupted, "unexpected end of file");
 
 			unsigned offset = ByteStream::uint32(record) - (i + 2);
+			if (offset > gameFileSize)
+				IO_RAISE(Index, Corrupted, "corrupted game offset");
 			decodeIndexData(infoList.push_back(), offset, site);
 
 			if (i > 0)
+			{
+				if (offset < prevOffset)
+					IO_RAISE(Index, Corrupted, "corrupted game offset");
 				m_recordLengths[i - 1] = offset - prevOffset;
+			}
 
 			prevOffset = offset;
 		}
 
-		m_recordLengths[m_numGames - 1] = m_gameStream.size() - prevOffset;
+		if (prevOffset > gameFileSize)
+			IO_RAISE(Index, Corrupted, "corrupted game offset");
+		m_recordLengths[m_numGames - 1] = unsigned(gameFileSize - prevOffset);
 	}
 
 	strm.close();
@@ -577,7 +595,7 @@ Codec::decodeIndexData(GameInfo& info, unsigned offset, NamebaseSite* site)
 		IO_RAISE(Game, Corrupted, "unexpected end of file");
 
 	::xorBuffer(hdr, sizeof(hdr), 101);
-	buf[11] ^= 0x0e + (buf[4] & 0x3f) + (buf[5] & 0x3f);
+	hdr[11] ^= 0x0e + (hdr[4] & 0x3f) + (hdr[5] & 0x3f);
 
 	Byte crc1 = hdr[0]*0x25 + hdr[5] + hdr[9];
 	Byte crc2 = hdr[3]*0x1ec1*(hdr[8] + 1)*hdr[0];
@@ -766,13 +784,44 @@ Codec::prepareDecoding(GameInfo const& info, unsigned gameIndex, ByteStream& str
 
 unsigned
 Codec::doDecoding(::util::BlockFileReader* reader, // not used
-						GameInfo const&,
+						GameInfo const& info,
 						uint16_t* line,
 						unsigned length,
 						Board& startBoard,
 						bool useStartBoard)
 {
+	Byte hdr[14];
+
+	if (!m_gameStream.seek_and_read(info.gameOffset(), mstl::ios_base::beg, hdr, sizeof(hdr)))
+		return 0;
+
+	::xorBuffer(hdr, sizeof(hdr), 101);
+	hdr[11] ^= 0x0e + (hdr[4] & 0x3f) + (hdr[5] & 0x3f);
+
+	Byte crc1 = hdr[0]*0x25 + hdr[5] + hdr[9];
+	Byte crc2 = hdr[3]*0x1ec1*(hdr[8] + 1)*hdr[0];
+	if (crc1 != hdr[13] && crc2 != hdr[13])
+		return 0;
+
+	unsigned playersLen = hdr[4] & 0x3f;
+	unsigned sourceLen  = hdr[5] & 0x3f;
+	unsigned moveLen    = (unsigned(hdr[2]) << 8) + hdr[3];
+	unsigned textLen    = (unsigned(hdr[6]) << 8) + hdr[7];
+	unsigned endPos     = 14 + playersLen + sourceLen + moveLen
+								 + (textLen > 0 ? textLen - 1 : 0)
+								 + ((hdr[10] & 1) ? 33 : 0);
+
+	if (uint64_t(info.gameOffset()) + endPos > m_gameStream.size())
+		return 0;
+
 	ByteStream bstrm;
+	bstrm.reserve(endPos);
+	bstrm.provide(endPos);
+
+	if (!m_gameStream.seek_and_read(info.gameOffset(), mstl::ios_base::beg, bstrm.base(), endPos))
+		return 0;
+
+	::memcpy(bstrm.base(), hdr, sizeof(hdr));
 	return Decoder(bstrm, *m_codec).doDecoding(line, length, startBoard, useStartBoard);
 }
 

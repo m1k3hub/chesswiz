@@ -886,13 +886,18 @@ bool tb_init(const char *path)
   pathString = (char*)malloc(strlen(p) + 1);
   strcpy(pathString, p);
   numPaths = 0;
-  for (int i = 0;; i++) {
+  for (int i = 0; pathString[i]; i++) {
     if (pathString[i] != SEP_CHAR)
       numPaths++;
     while (pathString[i] && pathString[i] != SEP_CHAR)
       i++;
     if (!pathString[i]) break;
     pathString[i] = 0;
+  }
+  if (numPaths == 0) {
+    free(pathString);
+    pathString = NULL;
+    return true;
   }
   paths = (char**)malloc(numPaths * sizeof(*paths));
   for (int i = 0, j = 0; i < numPaths; i++) {

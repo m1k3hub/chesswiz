@@ -99,6 +99,9 @@ Decoder::decodeAnnotation(ByteStream& strm)
 			return;
 	}
 
+	if (!strm.remaining())
+		return;
+
 	if (Byte estimation = strm.get())
 	{
 		static nag::ID Lookup[] =
@@ -126,6 +129,9 @@ Decoder::decodeAnnotation(ByteStream& strm)
 			return;
 	}
 
+	if (!strm.remaining())
+		return;
+
 	if (Byte remark = strm.get())
 	{
 		static nag::ID Lookup[] =
@@ -144,6 +150,9 @@ Decoder::decodeAnnotation(ByteStream& strm)
 		else if (remark == 0xff)
 			return;
 	}
+
+	if (!strm.remaining())
+		return;
 
 	Byte c(strm.get());
 
@@ -362,6 +371,8 @@ Decoder::decodeMainline(ByteStream& moves, uint16_t* line, unsigned length, Boar
 				{
 					if (!startBoard)
 					{
+						if (index >= length)
+							return index;
 						line[index++] = move.index();
 					}
 					else if (startBoard->isEqualZHPosition(m_position.board()))
@@ -382,18 +393,22 @@ Decoder::decodeMainline(ByteStream& moves, uint16_t* line, unsigned length, Boar
 void
 Decoder::prepareDecoding(ByteStream& moveArea, ByteStream* textArea)
 {
+	if (m_strm.size() < 14)
+		throwCorruptData();
+
 	Byte* buf = m_strm.base();
 
-	unsigned moveAreaLength	= (buf[2] << 8) + buf[3];
+	unsigned moveAreaLength	= (unsigned(buf[2]) << 8) + buf[3];
 	unsigned playersLen		= buf[4] & 0x3f;
 	unsigned sourceLen		= buf[5] & 0x3f;
-	unsigned totalMoveNum	= (buf[2] << 8) + buf[3];
+	unsigned totalMoveNum	= (unsigned(buf[2]) << 8) + buf[3];
+	unsigned textAreaLen		= (unsigned(buf[6]) << 8) + buf[7];
 	unsigned movePos			= playersLen + sourceLen + 14;
 	unsigned textPos			= movePos + totalMoveNum;
-	unsigned boardPos			= textPos + (buf[6] << 8) + buf[7] - 1;
+	unsigned boardPos			= textAreaLen > 0 ? (textPos + textAreaLen - 1) : textPos;
 	unsigned endPos			= buf[10] & 1 ? boardPos + 33 : boardPos;
 
-	if (endPos > m_strm.size())
+	if (boardPos < textPos || endPos < boardPos || endPos > m_strm.size())
 		throwCorruptData();
 
 	ByteStream boardArea(buf + boardPos, m_strm.end());

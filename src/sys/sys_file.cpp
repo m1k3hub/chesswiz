@@ -183,7 +183,7 @@ Mapping::Mapping(char const* filename, Mode mode)
 	,m_capacity(0)
 	,m_writeable(mode & Writeable)
 	,m_file(INVALID_HANDLE_VALUE)
-	,m_mapping(INVALID_HANDLE_VALUE)
+	,m_mapping(0)
 {
 	M_REQUIRE(filename);
 	M_REQUIRE(!(mode & Executable));
@@ -207,7 +207,7 @@ Mapping::Mapping(char const* filename, Mode mode)
 							mode & Writeable ? PAGE_READWRITE : PAGE_READONLY,
 							0,
 							0,
-							filename);
+							0);
 
 	if (m_mapping == 0)
 	{
@@ -257,15 +257,19 @@ Mapping::~Mapping()
 	if (m_address)
 		UnmapViewOfFile(m_address);
 
-	CloseHandle(m_mapping);
+	if (m_mapping && m_mapping != INVALID_HANDLE_VALUE)
+		CloseHandle(m_mapping);
 
-	if (m_size != m_capacity)
+	if (m_file != INVALID_HANDLE_VALUE)
 	{
-		SetFilePointer(m_file, m_size, 0, FILE_BEGIN);
-		SetEndOfFile(m_file);
-	}
+		if (m_size != m_capacity)
+		{
+			SetFilePointer(m_file, m_size, 0, FILE_BEGIN);
+			SetEndOfFile(m_file);
+		}
 
-	::CloseHandle(m_file);
+		::CloseHandle(m_file);
+	}
 }
 
 

@@ -1368,15 +1368,23 @@ proc ::gamereview::onRetryMove {san} {
 
 	# Evaluate the user's retried position if it isn't the exact best/played move
 	set userCpAfter $cpBefore
-	if {[string tolower $userUci] ne [string tolower $bestUci]
-	 && [string tolower $userUci] ne [string tolower $playedUci]
-	 && $fenAfter ne ""} {
-		if {![catch { EvalPosition $fenAfter } ev]} {
+	set evalFailed 0
+	if {$userUci eq ""} {
+		set evalFailed 1
+	} elseif {[string tolower $userUci] ne [string tolower $bestUci]
+	 && [string tolower $userUci] ne [string tolower $playedUci]} {
+		if {$fenAfter eq "" || [catch { EvalPosition $fenAfter } ev]} {
+			set evalFailed 1
+		} else {
 			set userCpAfter [expr {-[dict get $ev cpl]}]
 		}
 	}
 
-	set grade [gradeRetryMove $userUci $bestUci $playedUci $cpBefore $userCpAfter $bestSan]
+	if {$evalFailed} {
+		set grade [dict create passed 0 cpl -1 message "Could not evaluate move — try again."]
+	} else {
+		set grade [gradeRetryMove $userUci $bestUci $playedUci $cpBefore $userCpAfter $bestSan]
+	}
 	set passed [dict get $grade passed]
 	set msg    [dict get $grade message]
 

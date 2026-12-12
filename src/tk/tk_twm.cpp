@@ -879,7 +879,7 @@ template <> int Quants::computeRelativeSize<Horz,Max>(int size) const
 { return max.computeRelativeSize<Horz>(size); }
 
 template <> int Quants::computeRelativeSize<Vert,Max>(int size) const
-{ return max.computeRelativeSize<Horz>(size); }
+{ return max.computeRelativeSize<Vert>(size); }
 
 template <> int Quants::computeRelativeSize<Horz,Actual>(int size) const
 { return actual.computeRelativeSize<Horz>(size); }
@@ -897,7 +897,7 @@ template <> int Quants::computePercentage<Horz,Max>(int size) const
 { return max.computePercentage<Horz>(size); }
 
 template <> int Quants::computePercentage<Vert,Max>(int size) const
-{ return max.computePercentage<Horz>(size); }
+{ return max.computePercentage<Vert>(size); }
 
 template <> int Quants::computePercentage<Horz,Actual>(int size) const
 { return actual.computePercentage<Horz>(size); }
@@ -912,11 +912,11 @@ Quants::setActual(int width, int height)
 	if (min.abs.width)
 		width = mstl::max(width, min.abs.width);
 	if (max.abs.width)
-		width = mstl::min(width, min.abs.width);
+		width = mstl::min(width, max.abs.width);
 	if (min.abs.height)
 		height = mstl::max(height, min.abs.height);
 	if (max.abs.height)
-		height = mstl::min(height, min.abs.height);
+		height = mstl::min(height, max.abs.height);
 
 	actual.abs.width = width;
 	actual.abs.height = height;
@@ -1261,6 +1261,7 @@ public:
 	void updateDimen(int x, int y, int width, int height);
 	void perform(Node* toplevel = nullptr);
 	void adjust();
+	void clearTimerToken() { m_timerToken = nullptr; }
 	void setupDimensions(Quants const& dimen);
 	void show();
 	void ready();
@@ -1582,8 +1583,17 @@ Perform(ClientData clientData)
 {
 	Node* root = static_cast<Node*>(clientData);
 
-	if (root->exists())
-		root->perform();
+	if (s_liveNodes.find(root) == s_liveNodes.end())
+		return;
+
+	try
+	{
+		if (root->exists())
+			root->perform();
+	}
+	catch (...)
+	{
+	}
 }
 
 
@@ -1596,8 +1606,17 @@ ApplyZoom(ClientData clientData)
 {
 	Node* root = static_cast<Node*>(clientData);
 
-	if (s_liveNodes.find(root) != s_liveNodes.end() && root->exists())
-		root->applyZoom();
+	if (s_liveNodes.find(root) == s_liveNodes.end())
+		return;
+
+	try
+	{
+		if (root->exists())
+			root->applyZoom();
+	}
+	catch (...)
+	{
+	}
 }
 
 
@@ -1606,8 +1625,19 @@ Adjust(ClientData clientData)
 {
 	Node* root = static_cast<Node*>(clientData);
 
-	if (root->exists())
-		root->adjust();
+	if (s_liveNodes.find(root) == s_liveNodes.end())
+		return;
+
+	root->clearTimerToken();
+
+	try
+	{
+		if (root->exists())
+			root->adjust();
+	}
+	catch (...)
+	{
+	}
 }
 
 
@@ -2486,6 +2516,13 @@ Node::Node(Node const& node)
 Node::~Node()
 {
 	::s_liveNodes.erase(this);
+	Tcl_CancelIdleCall(::Perform, this);
+	Tcl_CancelIdleCall(::ApplyZoom, this);
+	if (m_timerToken)
+	{
+		Tcl_DeleteTimerHandler(m_timerToken);
+		m_timerToken = nullptr;
+	}
 
 	if (!isRoot() && exists())
 		::fprintf(stderr, "window '%s' is not withdrawn\n", id());
@@ -3252,15 +3289,28 @@ Node::expand() const
 		return (weight<Horz>() ? Horz : 0) | (weight<Vert>() ? Vert : 0);
 	
 	int result = None;
+	bool first = true;
 
 	for (unsigned i = 0; i < numChilds(); ++i)
 	{
 		if (child(i)->isPacked())
 		{
 			if (isNotebookOrMultiWindow())
-				result &= child(i)->expand();
+			{
+				if (first)
+				{
+					result = child(i)->expand();
+					first = false;
+				}
+				else
+				{
+					result &= child(i)->expand();
+				}
+			}
 			else
+			{
 				result |= child(i)->expand();
+			}
 		}
 	}
 
@@ -3998,8 +4048,11 @@ Node::destroyed(bool finalize)
 		Tcl_CancelIdleCall(Perform, this);
 		Tcl_CancelIdleCall(ApplyZoom, this);
 	}
-	if (isToplevel())
+	if (isToplevel() && m_timerToken)
+	{
 		Tcl_DeleteTimerHandler(m_timerToken);
+		m_timerToken = nullptr;
+	}
 
 	if (finalize)
 	{
@@ -4017,11 +4070,11 @@ Node::destroyed(bool finalize)
 		}
 		else if (m_isDeleted)
 		{
-			Childs::iterator i = m_deleted.find(this);
-			if (i != m_deleted.end())
+			Childs::iterator i = m_root->m_deleted.find(this);
+			if (i != m_root->m_deleted.end())
 			{
-				delete *i;
-				m_deleted.erase(i);
+				m_root->m_deleted.erase(i);
+				delete this;
 			}
 		}
 	}
@@ -4739,10 +4792,12 @@ Node::findRelation(structure::Node const* parent, tcl::List const& childs) const
 		{
 			if (Node const* node = m_root->findUid(tcl::asString(leaves2[k])))
 			{
-				if (node->hasAncestor(m_parent->m_parent ? m_parent->m_parent : m_parent))
+				if (node->hasAncestor(m_parent))
 				{
-					while (node->m_parent != m_parent)
+					while (node && node->m_parent != m_parent)
 						node = node->m_parent;
+					if (!node)
+						continue;
 					if (parent->findIndex(childs) > int(i))
 						node = node->findAfter();
 					return node;
@@ -7690,7 +7745,7 @@ Node::performAllActiveNodes(Flag flag)
 			{
 				case F_Unpack:
 					M_ASSERT(node->m_savedParent);
-					if (node->m_savedParent->m_selected == this)
+					if (node->m_savedParent->m_selected == node)
 						node->m_savedParent->m_selected = nullptr;
 					if (node->m_savedParent->exists())
 						node->performUnpack(node->m_savedParent);
@@ -7837,7 +7892,7 @@ Node::performDeiconifyFloats()
 			toplevel->performRestructureRecursively();
 			toplevel->performCreateRecursively();
 			toplevel->performFinalizeCreateRecursively();
-			toplevel->updateAllHeaders();
+			m_root->updateAllHeaders();
 			toplevel->performDimensionsRecursively();
 			toplevel->computeDimensionsRecursively();
 			if (toplevel->finished())
@@ -8031,6 +8086,7 @@ Node::perform(Node* toplevel)
 void
 Node::adjust()
 {
+	m_timerToken = nullptr;
 	if (m_root->m_zoom && toplevel() == m_root) return;
 	M_ASSERT(isToplevel());
 	M_ASSERT(finished());

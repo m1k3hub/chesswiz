@@ -353,14 +353,14 @@ proc OpenRepertoireReport {parent file variant} {
 		pack $dlg.controls.prep -side right -padx {0 6}
 		pack $dlg.controls.refresh -side right -padx {0 6}
 
-		foreach {row col key label} {
-			0 0 type $mc::RepertoireType
-			0 2 games $mc::RepertoireGames
-			1 0 deleted $mc::RepertoireDeleted
-			1 2 status $mc::RepertoireStatus
-			2 0 topOpening $mc::RepertoireTopOpening
-			2 2 coverage $mc::RepertoireCoverage
-		} {
+		foreach {row col key label} [list \
+			0 0 type $mc::RepertoireType \
+			0 2 games $mc::RepertoireGames \
+			1 0 deleted $mc::RepertoireDeleted \
+			1 2 status $mc::RepertoireStatus \
+			2 0 topOpening $mc::RepertoireTopOpening \
+			2 2 coverage $mc::RepertoireCoverage \
+		] {
 			ttk::label $dlg.summary.l_$key -text $label
 			ttk::label $dlg.summary.v_$key \
 				-textvariable [namespace current]::RepertoireReportData($dlg,$key)

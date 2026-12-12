@@ -94,7 +94,7 @@ private:
 	typedef mstl::exception Exception;
 	class Synchonize;
 
-	bool doStart(Runnable runnable);
+	bool doStart(Runnable runnable, Signal signal, bool registerSignal);
 
 	bool createThread();
 	bool cancelThread();

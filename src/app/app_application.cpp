@@ -313,12 +313,18 @@ Application::~Application() throw()
 
 	for (EngineList::iterator i = m_engineList.begin(); i != m_engineList.end(); ++i)
 	{
-		(*i)->deactivate();
-		delete *i;
+		if (*i)
+		{
+			(*i)->deactivate();
+			delete *i;
+		}
 	}
 
 	for (ThreadList::iterator i = m_threadList.begin(); i != m_threadList.end(); ++i)
-		delete *i;
+	{
+		if (*i != &m_treeAdmin)
+			delete *i;
+	}
 
 	m_gameMap.clear();
 }
@@ -869,14 +875,13 @@ Application::close(mstl::string const& name)
 	}
 
 	multiCursor->close();
+	m_cursorMap.erase(name);
 
 	if (m_subscriber)
 	{
 		for (Cursors::const_iterator i = cursors.begin(); i != cursors.end(); ++i)
 			m_subscriber->updateDatabaseInfo(i->name, i->variant);
 	}
-
-	m_cursorMap.erase(name);
 }
 
 
@@ -3043,8 +3048,7 @@ Application::finalize()
 bool
 Application::engineExists(unsigned id) const
 {
-	M_REQUIRE(id < maxEngineId());
-	return m_engineList[id];
+	return id < m_engineList.size() && m_engineList[id] != nullptr;
 }
 
 

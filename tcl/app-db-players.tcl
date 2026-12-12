@@ -1593,16 +1593,51 @@ proc OpenPrepReport {parent base variant playerIndex} {
 
 
 proc AnalyzePrepReportPosition {dlg} {
-	# Get current position from prep report
+	# Load selected (or first) game from prep report for analysis
 	variable PrepReportData
+	variable mc
 
+	if {![info exists PrepReportData($dlg,file)]
+	 || ![info exists PrepReportData($dlg,variant)]
+	 || ![info exists PrepReportData($dlg,view)]} {
+		return
+	}
 	set base $PrepReportData($dlg,file)
 	set variant $PrepReportData($dlg,variant)
-	set playerIndex $PrepReportData($dlg,playerIndex)
+	set view $PrepReportData($dlg,view)
+	set number [SelectedPrepGameNumber $dlg 0]
+	if {$number < 0} {
+		set count 0
+		catch { set count [::scidb::view::count games $base $variant $view] }
+		if {$count <= 0} {
+			::dialog::info -parent $dlg -message $mc::PrepNoRecentSelection
+			return
+		}
+		if {[catch {
+			set info [::scidb::db::get gameInfo 0 $view $base $variant]
+			set number [expr {[::gamestable::column $info number] - 1}]
+		} err]} {
+			::dialog::warning -parent $dlg -message "Failed to load position for analysis: $err"
+			return
+		}
+	}
+	if {![string is integer -strict $number] || $number < 0} {
+		::dialog::info -parent $dlg -message $mc::PrepNoRecentSelection
+		return
+	}
 
-	# Load the player position for analysis
-	if {![::scidb::game::load $base $variant 0]} {
-		::ui::message "Failed to load position for analysis"
+	if {[catch {
+		set pos [::game::new \
+			$PrepReportData($dlg,table) \
+			-base $base \
+			-variant $variant \
+			-view $view \
+			-number $number]
+	} err]} {
+		::dialog::warning -parent $dlg -message "Failed to load position for analysis: $err"
+		return
+	}
+	if {![string is integer -strict $pos] || $pos < 0} {
 		return
 	}
 
@@ -2083,8 +2118,8 @@ proc BuildOpponentDossier {parent base variant playerIndex} {
 	# Bind double-click to open games
 	bind $whiteTree <Double-1> [namespace code [list OpenDossierOpening $dlg $base $variant $playerIndex $whiteTree white]]
 	bind $blackTree <Double-1> [namespace code [list OpenDossierOpening $dlg $base $variant $playerIndex $blackTree black]]
-	bind $whiteTree <ButtonPress-3> [namespace code [list PopupDossierOpeningMenu $dlg $whiteTree %X %x %Y]]
-	bind $blackTree <ButtonPress-3> [namespace code [list PopupDossierOpeningMenu $dlg $blackTree %X %x %Y]]
+	bind $whiteTree <ButtonPress-3> [namespace code [list PopupDossierOpeningMenu $dlg $whiteTree %X %y %Y]]
+	bind $blackTree <ButtonPress-3> [namespace code [list PopupDossierOpeningMenu $dlg $blackTree %X %y %Y]]
 	bind $recentList <Double-1> [namespace code [list OpenDossierRecentGame $dlg $base $variant $playerIndex $recentList]]
 	bind $recentList <ButtonPress-3> [namespace code [list PopupDossierRecentMenu $dlg %X %y %Y]]
 	bind $dlg <Destroy> [namespace code [list HandleOpponentDossierDestroy $dlg %W]]
@@ -2213,7 +2248,7 @@ proc BuildDossierSummary {textWidget playerIndex stats base variant} {
 	$textWidget insert end "Overall Statistics\n" heading
 	lassign $totalStats wins losses draws pct
 	if {$gameCount > 0} {
-		$textWidget insert end "Games: $gameCount  Score: [format %.1f $pct]%  " normal
+		$textWidget insert end "Games: $gameCount  Score: [PrepReportPercent $pct]%  " normal
 		$textWidget insert end "($wins-$losses-$draws)\n\n" normal
 	}
 	$textWidget insert end "Date Range: [PrepReportRangeText $firstDate $lastDate]\n\n" normal
@@ -2223,7 +2258,7 @@ proc BuildDossierSummary {textWidget playerIndex stats base variant} {
 	lassign $whiteStats wWins wLosses wDraws wPct
 	set whiteGames [expr {$wWins + $wLosses + $wDraws}]
 	if {$whiteGames > 0} {
-		$textWidget insert end "Games: $whiteGames  Score: [format %.1f $wPct]%\n" normal
+		$textWidget insert end "Games: $whiteGames  Score: [PrepReportPercent $wPct]%\n" normal
 	}
 	set topWhite [DossierTopOpeningText $whiteRows]
 	if {[string length $topWhite]} {
@@ -2235,7 +2270,7 @@ proc BuildDossierSummary {textWidget playerIndex stats base variant} {
 	lassign $blackStats bWins bLosses bDraws bPct
 	set blackGames [expr {$bWins + $bLosses + $bDraws}]
 	if {$blackGames > 0} {
-		$textWidget insert end "Games: $blackGames  Score: [format %.1f $bPct]%\n" normal
+		$textWidget insert end "Games: $blackGames  Score: [PrepReportPercent $bPct]%\n" normal
 	}
 	set topBlack [DossierTopOpeningText $blackRows]
 	if {[string length $topBlack]} {

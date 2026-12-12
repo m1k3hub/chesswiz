@@ -160,7 +160,7 @@ proc ::ai::provider::jsonObject {pairs} {
 		if {!$first} { append out "," }
 		set first 0
 		append out "\"[jsonEscape $k]\":"
-		if {[string is integer -strict $v] || [string is double -strict $v]
+		if {[regexp {^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$} $v]
 		 || $v eq "true" || $v eq "false"} {
 			append out $v
 		} else {
@@ -1744,9 +1744,17 @@ proc ::ai::provider::ResolveFrontier {command} {
 		if {$status ne "ok" || $code != 200} { error "the model scores did not load ($status $code)" }
 		set qualified [QualifiedModels [json::json2dict $data]]
 		set ollamaUp 0
+		set pulled {}
 		lassign [CoFetch $FrontierLocal/api/tags 3000] status code data
 		if {$status eq "ok" && $code == 200} {
 			set ollamaUp 1
+			if {![catch { json::json2dict $data } tags] && [dict exists $tags models]} {
+				foreach m [dict get $tags models] {
+					if {![catch { dict get $m name } mname] && $mname ne ""} {
+						lappend pulled $mname
+					}
+				}
+			}
 		}
 		set reachable {}
 		set setup {}

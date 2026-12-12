@@ -272,7 +272,6 @@ feedLine( db::Consumer& consumer,
       mstl::string text;
       db::Comment comment;
       Annotation annotation;
-      unsigned itemNag = nag::Null;
 
       if (annotationsOk)
       {
@@ -285,8 +284,22 @@ feedLine( db::Consumer& consumer,
          {
             if (!text.empty())
                text += '\n';
-            if (items[nextItem].nag && itemNag == nag::Null)
-               itemNag = items[nextItem].nag;
+            if (items[nextItem].nag && items[nextItem].nag < nag::Scidb_Last)
+            {
+               nag::ID id = nag::ID(items[nextItem].nag);
+               if (!annotation.contains(id))
+                  annotation.add(id);
+            }
+            for (unsigned ei = 0; ei < items[nextItem].extraNags.size(); ++ei)
+            {
+               uint16_t enag = items[nextItem].extraNags[ei];
+               if (enag && enag < nag::Scidb_Last)
+               {
+                  nag::ID id = nag::ID(enag);
+                  if (!annotation.contains(id))
+                     annotation.add(id);
+               }
+            }
             text += items[nextItem].text;
             ++nextItem;
          }
@@ -297,11 +310,9 @@ feedLine( db::Consumer& consumer,
 
       board.prepareForPrint(move, variant::Normal, Board::ExternalRepresentation);
 
-      if (itemNag != nag::Null || !comment.isEmpty())
+      if (!annotation.isEmpty() || !comment.isEmpty())
       {
          MarkSet marks;
-         if (itemNag != nag::Null)
-            annotation = Annotation(nag::ID(itemNag));
          consumer.putMove(move, annotation, db::Comment(), comment, marks);
       }
       else
@@ -1237,6 +1248,7 @@ Codec::getEvent(unsigned id)
 NamebaseEntry*
 Codec::getAnnotator(uint64_t id)
 {
+	Namebase& annotatorBase = namebase(Namebase::Annotator);
 	NamebaseEntry* entry = 0;
 
 	if (id < (uint64_t(1) << 32))
@@ -1244,13 +1256,16 @@ Codec::getAnnotator(uint64_t id)
 		BaseMap::iterator p = m_playerMap.find(unsigned(id));
 
 		if (p != m_playerMap.end() && !p->second->name().empty())
-			entry = p->second;
+		{
+			mstl::string name(p->second->name());
+			entry = annotatorBase.insert(name, (1 << 24) - 1);
+		}
 	}
 
 	if (entry == 0)
-		entry = namebase(Namebase::Annotator).emptyAnnotator();
+		return annotatorBase.emptyAnnotator();
 
-	entry->incrRef();
+	annotatorBase.incrRef(entry);
 	return entry;
 }
 

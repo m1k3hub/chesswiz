@@ -27,6 +27,7 @@
 
 #include <string.h>
 #include <assert.h>
+#include <exception>
 
 #include <tcl.h>
 #include <tk.h>
@@ -127,7 +128,7 @@ ChannelReader::skip(size_t nbytes)
 	if (::Tcl_Eof(m_chan))
 		return false;
 
-	return ::Tcl_Seek(m_chan, nbytes, SEEK_CUR) == Tcl_WideInt(nbytes);
+	return ::Tcl_Seek(m_chan, nbytes, SEEK_CUR) != -1;
 }
 
 } // namespace
@@ -160,7 +161,8 @@ process_image(	Tcl_Interp* ti,
 	// should have an option like "-fancy";
 	// at the moment we always want fancy upsampling (but only 2h:1v is working!)
 	JPEG::Image image(true);
-	image.processHeader(reader);
+	if (!image.processHeader(reader))
+		throw JPEG::Exception("does not appear to be a JPEG stream");
 
 	if (src_x >= image.width() || src_y >= image.height())
 		return TCL_OK;
@@ -236,6 +238,10 @@ file_read_jpeg(Tcl_Interp* ti,
 	{
 		return handle_exception(ti, exc);
 	}
+	catch (std::exception const& exc)
+	{
+		return handle_exception(ti, exc);
+	}
 }
 
 
@@ -248,6 +254,9 @@ file_match_jpeg(Tcl_Channel chan, char const*, Tcl_Obj*, int* width, int* height
 		return process_header(ti, reader, width, height);
 	}
 	catch (JPEG::Exception const& exc)
+	{
+	}
+	catch (std::exception const&)
 	{
 	}
 
@@ -266,6 +275,9 @@ str_read_jpeg(	Tcl_Interp* ti,
 {
 	int length;
 	unsigned char* data = Tcl_GetByteArrayFromObj(dataObj, &length);
+
+	if (length < int(sizeof(JPEG::Image::Magic)))
+		return TCL_ERROR;
 
 	JPEG::Image::Magic magic;
 	memcpy(&magic, data, sizeof(JPEG::Image::Magic));
@@ -291,6 +303,10 @@ str_read_jpeg(	Tcl_Interp* ti,
 		return handle_exception(ti, exc);
 	}
 	catch (util::BasicException const& exc)
+	{
+		return handle_exception(ti, exc);
+	}
+	catch (std::exception const& exc)
 	{
 		return handle_exception(ti, exc);
 	}
@@ -331,6 +347,9 @@ str_match_jpeg(Tcl_Obj* dataObj, Tcl_Obj*, int* width, int* height, Tcl_Interp* 
 	{
 	}
 	catch (util::BasicException const&)
+	{
+	}
+	catch (std::exception const&)
 	{
 	}
 

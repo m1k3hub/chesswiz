@@ -131,12 +131,13 @@ memblock<T>::operator=(memblock&& mb)
 {
 	if (this != &mb)
 	{
-#if 0 // NOTE: since compiler version 8.1 this is not compiling anymore
-		memblock::~memblock();
-#else
-		this->memblock::~memblock();
-#endif
-		*this = mstl::move(mb);
+		operator delete(m_start);
+		m_start = mb.m_start;
+		m_finish = mb.m_finish;
+		m_end_of_storage = mb.m_end_of_storage;
+		mb.m_start = nullptr;
+		mb.m_finish = nullptr;
+		mb.m_end_of_storage = nullptr;
 	}
 	return *this;
 }

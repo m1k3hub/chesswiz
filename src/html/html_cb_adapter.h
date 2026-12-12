@@ -188,6 +188,19 @@ public:
 			return;
 		}
 
+		if (scheme == "scidb-open")
+		{
+			mstl::string::size_type colon = uri.find(':');
+			mstl::string target = (colon != mstl::string::npos)
+				? mstl::string(uri, colon + 1, uri.size() - colon - 1)
+				: mstl::string();
+			if (!isSafeScidbOpenPath(target))
+			{
+				status = Ref_Dropped;
+				return;
+			}
+		}
+
 		if (::strcmp(tag, "img") == 0)
 		{
 			// ChessBase writes Windows paths with backslashes and
@@ -289,19 +302,20 @@ cbPreprocess(	mstl::string const& raw,
 		char			quote		= '"';
 		char const*	openQ		= 0;
 
-		if (hit - base >= 12 && ::strncasecmp(hit - 11, "javascript:", 11) == 0
+		if (hit - p >= 12 && ::strncasecmp(hit - 11, "javascript:", 11) == 0
 			&& (hit[-12] == '"' || hit[-12] == '\''))
 		{
 			inHrefJs = true;
 			openQ = hit - 12;
 			quote = hit[-12];
 		}
-		else if (hit - base >= 13 && hit[-1] == '['
-			&& ::strncasecmp(hit - 12, "href=", 5) == 0)
+		else if (hit - p >= 7 && hit[-1] == '['
+			&& (hit[-2] == '"' || hit[-2] == '\'')
+			&& ::strncasecmp(hit - 7, "href=", 5) == 0)
 		{
 			inHrefBr = true;
-			openQ = hit - 11;	// the '['
-			quote = '"';
+			openQ = hit - 2;	// the opening quote before '['
+			quote = hit[-2];
 		}
 
 		CbLink link;
@@ -319,7 +333,7 @@ cbPreprocess(	mstl::string const& raw,
 		// emit everything before the construct; inside an href value
 		// (javascript: or bracket form) emit up to AND INCLUDING the
 		// opening quote (the URI is replaced from there)
-		if (inHrefJs || inHrefBr)
+		if ((inHrefJs || inHrefBr) && openQ >= p)
 			out.append(p, unsigned(openQ - p) + 1);
 		else
 			out.append(p, unsigned(hit - p));
@@ -383,14 +397,26 @@ cbPreprocess(	mstl::string const& raw,
 				if (!numeric)
 					file = link.args[a];
 			}
-			if (!file.empty())
+			if (!file.empty() && isSafeScidbOpenPath(file))
 			{
-				out.append("<a href=\"scidb-open:");
-				cbAppendAttrValue(out, file);
-				out.append("\">");
-				cbAppendAttrValue(out, cbBasename(file));
-				out.append("</a>");
+				if (inHrefJs || inHrefBr)
+				{
+					out.append("scidb-open:");
+					cbAppendAttrValue(out, file);
+				}
+				else
+				{
+					out.append("<a href=\"scidb-open:");
+					cbAppendAttrValue(out, file);
+					out.append("\">");
+					cbAppendAttrValue(out, cbBasename(file));
+					out.append("</a>");
+				}
 				++rewritten;
+			}
+			else if (!file.empty())
+			{
+				++unresolved;
 			}
 			p = after;
 		}
@@ -407,16 +433,25 @@ cbPreprocess(	mstl::string const& raw,
 
 				if (resolver.resolve(file, resolved))
 				{
-					out.append("<a href=\"scidb-media:");
-					cbAppendAttrValue(out, resolved);
-					out.append("\">");
-					cbAppendAttrValue(out, cbBasename(file));
-					out.append("</a>");
+					if (inHrefJs || inHrefBr)
+					{
+						out.append("scidb-media:");
+						cbAppendAttrValue(out, resolved);
+					}
+					else
+					{
+						out.append("<a href=\"scidb-media:");
+						cbAppendAttrValue(out, resolved);
+						out.append("\">");
+						cbAppendAttrValue(out, cbBasename(file));
+						out.append("</a>");
+					}
 					++rewritten;
 				}
 				else
 				{
-					cbAppendAttrValue(out, cbBasename(file)); // plain text, reported
+					if (!(inHrefJs || inHrefBr))
+						cbAppendAttrValue(out, cbBasename(file)); // plain text, reported
 					++unresolved;
 				}
 
@@ -424,19 +459,31 @@ cbPreprocess(	mstl::string const& raw,
 			}
 			else
 			{
-				// no file argument: emit as visible, bracketed text
-				out.append("[CBLink(");
-				out.append(p < after ? mstl::string(hit, unsigned(after - hit)) : mstl::string());
-				out.append(")]");
+				// no file argument: emit as visible, bracketed text (outside href)
+				if (!(inHrefJs || inHrefBr))
+				{
+					char const* inner = hit + PrefixLen;
+					char const* innerEnd = (after > inner && after[-1] == ')') ? after - 1 : after;
+					out.append("[CBLink(");
+					if (innerEnd > inner)
+						out.append(inner, unsigned(innerEnd - inner));
+					out.append(")]");
+				}
 				p = after;
 			}
 		}
 		else
 		{
-			// unknown kind: keep visible as bracketed text (never lost)
-			out.append("[CBLink(");
-			out.append(hit + PrefixLen, unsigned(after - (hit + PrefixLen)));
-			out.append(")]");
+			// unknown kind: keep visible as bracketed text (outside href)
+			if (!(inHrefJs || inHrefBr))
+			{
+				char const* inner = hit + PrefixLen;
+				char const* innerEnd = (after > inner && after[-1] == ')') ? after - 1 : after;
+				out.append("[CBLink(");
+				if (innerEnd > inner)
+					out.append(inner, unsigned(innerEnd - inner));
+				out.append(")]");
+			}
 			p = after;
 		}
 

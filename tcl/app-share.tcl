@@ -69,7 +69,33 @@ proc ::share::HtmlEscape {s} {
 
 
 proc ::share::JsonEscape {s} {
-	set s [string map {\\ \\\\ \" \\\" \n \\n \r \\r \t \\t </ <\/} $s]
+	set s [string map [list \
+		"\\" "\\\\" \
+		"\"" "\\\"" \
+		"\b" "\\b" \
+		"\f" "\\f" \
+		"\n" "\\n" \
+		"\r" "\\r" \
+		"\t" "\\t" \
+		"</" "<\\/" \
+		"<!--" "\\u003c!--" \
+		"\u2028" "\\u2028" \
+		"\u2029" "\\u2029" \
+	] $s]
+	if {[regexp {[\x00-\x1f]} $s]} {
+		set out ""
+		set len [string length $s]
+		for {set i 0} {$i < $len} {incr i} {
+			set ch [string index $s $i]
+			scan $ch %c code
+			if {$code < 32} {
+				append out [format {\u%04x} $code]
+			} else {
+				append out $ch
+			}
+		}
+		set s $out
+	}
 	return "\"$s\""
 }
 
@@ -661,7 +687,7 @@ proc ::share::OnPublishReply {parent doneCmd result} {
 	if {[dict exists $result data] && [dict get $result data] ne ""} {
 		set parsed [parsePublishReply [dict get $result data]]
 	}
-	if {[dict get $result ok] && [dict get $parsed ok] && [dict get $parsed url] ne ""} {
+	if {[dict get $result ok] && [dict get $parsed ok] && [regexp {^https://[^\s]+$} [dict get $parsed url]]} {
 		set url [dict get $parsed url]
 		set Priv(lastPublishedUrl) $url
 		catch {
@@ -723,6 +749,7 @@ proc ::share::ShowPublishedLinkDialog {parent url} {
 
 
 proc ::share::OpenUrl {url} {
+	if {![regexp {^https://[^\s]+$} $url]} { return }
 	if {[llength [info commands ::web::open]]} {
 		catch { ::web::open .application $url }
 	}
@@ -833,7 +860,8 @@ proc ::share::OnReleaseReply {dlg result} {
 		return
 	}
 	set latest [dict get $info tag]
-	set Priv(dlUrl) [dict get $info url]
+	set relUrl [dict get $info url]
+	set Priv(dlUrl) [expr {[regexp {^https://[^\s]+$} $relUrl] ? $relUrl : $::share::DownloadUrl}]
 	if {[compareVersions $CurrentVersion $latest] < 0} {
 		$Priv(statusLbl) configure -text [format $mc::UpdateAvail $latest $CurrentVersion]
 		$Priv(dlBtn) configure -state normal
@@ -846,6 +874,7 @@ proc ::share::OnReleaseReply {dlg result} {
 proc ::share::OpenDownloadPage {} {
 	variable Priv
 	set url $Priv(dlUrl)
+	if {![regexp {^https://[^\s]+$} $url]} { return }
 	if {[llength [info commands ::web::open]]} {
 		catch { ::web::open .application $url }
 	}

@@ -633,6 +633,8 @@ Book::Book(mstl::string const& ctgFilename)
 	mstl::string ctoFilename(misc::file::rootname(ctgFilename) + ".cto");
 	mstl::string ctbFilename(misc::file::rootname(ctgFilename) + ".ctb");
 
+	if (!sys::file::access(ctgFilename, sys::file::Readable))
+		IO_RAISE(BookFile, Open_Failed, "cannot open file: %s", ctgFilename.c_str());
 	if (!sys::file::access(ctoFilename, sys::file::Readable))
 		IO_RAISE(BookFile, Open_Failed, "cannot open file: %s", ctoFilename.c_str());
 	if (!sys::file::access(ctbFilename, sys::file::Readable))
@@ -656,7 +658,21 @@ Book::Book(mstl::string const& ctgFilename)
 	bstrm >> m_pageBounds.upper;
 
 	m_ctgMapping = new Mapping(ctgFilename, sys::file::Readable);
+	if (!m_ctgMapping->isOpen())
+	{
+		delete m_ctgMapping;
+		m_ctgMapping = 0;
+		IO_RAISE(BookFile, Open_Failed, "cannot open file: %s", ctgFilename.c_str());
+	}
 	m_ctoMapping = new Mapping(ctoFilename, sys::file::Readable);
+	if (!m_ctoMapping->isOpen())
+	{
+		delete m_ctgMapping;
+		delete m_ctoMapping;
+		m_ctgMapping = 0;
+		m_ctoMapping = 0;
+		IO_RAISE(BookFile, Open_Failed, "cannot open file: %s", ctoFilename.c_str());
+	}
 
 	m_ctgStrm.setup(m_ctgMapping->address(), m_ctgMapping->size());
 	m_ctoStrm.setup(m_ctoMapping->address(), m_ctoMapping->size());
@@ -768,7 +784,7 @@ Book::getPageIndex(unsigned hash)
 		{
 			int32_t pageIndex;
 
-			if (mstl::mul4(key) + 16 + sizeof(pageIndex) >= m_ctoStrm.capacity())
+			if (uint64_t(key) * 4 + 16 + sizeof(pageIndex) > m_ctoStrm.capacity())
 				return -1;
 
 			m_ctoStrm.seekg(mstl::mul4(key) + 16);
@@ -826,21 +842,29 @@ Book::lookupEntry(unsigned pageIndex, CTGSignature const& sig, CTGEntry& entry)
 {
 	uint16_t numPositions;
 
-	if (::mul4096(pageIndex + 1) + sizeof(numPositions) >= m_ctgStrm.capacity())
+	uint64_t pageOffset = (uint64_t(pageIndex) + 1) * 4096;
+	if (pageOffset + sizeof(numPositions) > m_ctgStrm.capacity())
 		return false;
 
-	m_ctgStrm.seekg(::mul4096(pageIndex + 1));
+	m_ctgStrm.seekg(unsigned(pageOffset));
 	m_ctgStrm >> numPositions;
 
 	uint8_t const* data = m_ctgStrm.data();
 
 	for (unsigned i = 0; i < numPositions; ++i)
 	{
-		unsigned			entrySize = ::mod32(*data);
-		uint8_t const*	nextEntry = data + entrySize + data[entrySize] + 33;
-
-		if (nextEntry >= m_ctgStrm.end())
+		if (data >= m_ctgStrm.end())
 			return false;
+
+		unsigned entrySize = ::mod32(*data);
+		if (size_t(m_ctgStrm.end() - data) <= entrySize)
+			return false;
+
+		unsigned moveBytes = data[entrySize];
+		if (size_t(m_ctgStrm.end() - data) < size_t(entrySize) + moveBytes + 33)
+			return false;
+
+		uint8_t const* nextEntry = data + entrySize + moveBytes + 33;
 
 		if (sig.equal(data, entrySize))
 			return fillEntry(data + entrySize, entry);

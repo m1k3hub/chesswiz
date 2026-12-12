@@ -54,7 +54,7 @@ struct Rect
 	int height;
 };
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__WIN32__)
 # include <tkWinInt.h>
 #endif
 
@@ -64,7 +64,7 @@ extern "C" int chesswizAquaWorkAreas(Tk_Window, int*, int);
 extern "C" double chesswizAquaDpi(Tk_Window);
 #endif
 
-#if defined(__WIN32__)
+#if defined(_WIN32) || defined(__WIN32__)
 struct WorkAreaList
 {
 	enum { MaxMonitors = 32 };
@@ -93,7 +93,7 @@ static Tcl_Command tk_cmd = 0;
 //#define GET_EXTENTS_IMMEDIATELY
 
 
-#if !defined(__WIN32__) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(__WIN32__) && !defined(__APPLE__)
 
 # include <X11/Xlib.h>
 # include <X11/Xutil.h>
@@ -425,13 +425,13 @@ raiseWindow(Tk_Window tkwin)
 
 	if (1)
 	{
-		Atom retAtom;
-		int actualFormatReturn;
-		unsigned long nitemsReturn;
-		unsigned long bytesAfterReturn;
-		unsigned char *data;
+		Atom retAtom = None;
+		int actualFormatReturn = 0;
+		unsigned long nitemsReturn = 0;
+		unsigned long bytesAfterReturn = 0;
+		unsigned char *data = nullptr;
 
-		XGetWindowProperty(
+		if (XGetWindowProperty(
 			display,
 			rootWindow,
 			atom,
@@ -442,10 +442,12 @@ raiseWindow(Tk_Window tkwin)
 			&actualFormatReturn,
 			&nitemsReturn,
 			&bytesAfterReturn,
-			&data);
-
-		activeWindow = *((Window *)data);
-		XFree(data);
+			&data) == Success && data)
+		{
+			if (nitemsReturn >= 1 && actualFormatReturn == 32)
+				activeWindow = *((Window *)data);
+			XFree(data);
+		}
 	}
 
 	::memset(&xev, 0, sizeof(xev));
@@ -750,10 +752,8 @@ requestDesktopProperties(Tcl_Interp* ti, Tk_Window tkwin)
 		Window root = XDefaultRootWindow(display);
 		XSendEvent(display, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &xev);
 
-		// XXX clientdata is correct?
-		Tk_CreateGenericHandler(handleDesktopProperties, ClientData(xaAtom));
-
 #ifdef GET_EXTENTS_IMMEDIATELY
+		Tk_CreateGenericHandler(handleDesktopProperties, ClientData(extents));
 		Tcl_TimerToken timer = Tcl_CreateTimerHandler(250, timeoutProc, ti);
 
 		m_timeout = false;
@@ -762,7 +762,16 @@ requestDesktopProperties(Tcl_Interp* ti, Tk_Window tkwin)
 			Tcl_DoOneEvent(TCL_ALL_EVENTS);
 
 		Tcl_DeleteTimerHandler(timer);
-		Tk_DeleteGenericHandler(handleDesktopProperties, ClientData(xaAtom));
+		Tk_DeleteGenericHandler(handleDesktopProperties, ClientData(extents));
+#else
+		static Atom registeredExtents = None;
+		if (registeredExtents != extents)
+		{
+			if (registeredExtents != None)
+				Tk_DeleteGenericHandler(handleDesktopProperties, ClientData(registeredExtents));
+			Tk_CreateGenericHandler(handleDesktopProperties, ClientData(extents));
+			registeredExtents = extents;
+		}
 #endif
 	}
 }
@@ -846,14 +855,14 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 	}
 	else if (strcasecmp(subcmd, "startup") == 0)
 	{
-#if !defined(__WIN32__) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(__WIN32__) && !defined(__APPLE__)
 		getDefaultExtents(m_extents);
 		requestDesktopProperties(ti, tkwin);
 #endif
 	}
 	else if (strcasecmp(subcmd, "desktop") == 0)
 	{
-#if !defined(__WIN32__) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(__WIN32__) && !defined(__APPLE__)
 		setCurrentDesktop(tkmain, getDesktop(tkwin));
 #endif
 	}
@@ -861,7 +870,7 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 	{
 		bool result = true;
 
-#if !defined(__WIN32__) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(__WIN32__) && !defined(__APPLE__)
 		int desktop1 = getCurrentDesktop(Tk_Display(tkwin));
 		int desktop2 = getDesktop(tkwin);
 
@@ -874,7 +883,7 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 	else if (strcasecmp(subcmd, "dpi") == 0)
 	{
 		double dpi = 0.0;
-#if defined(__WIN32__)
+#if defined(_WIN32) || defined(__WIN32__)
 		Tk_MakeWindowExist(tkwin);
 		HWND hwnd = TkWinGetHWND(Tk_WindowId(tkwin));
 		// Resolve dynamically so older Windows versions still start.
@@ -966,7 +975,7 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 		Tcl_Obj* list = Tcl_NewListObj(0, 0);
 		Tcl_IncrRefCount(list);
 
-#if defined(__WIN32__)
+#if defined(_WIN32) || defined(__WIN32__)
 		Tk_MakeWindowExist(tkwin);
 		WorkAreaList monitors = {};
 		monitors.hostIndex = -1;
@@ -1101,7 +1110,7 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 	{
 		Rect result;
 
-#if defined(__WIN32__)
+#if defined(_WIN32) || defined(__WIN32__)
 		Tk_MakeWindowExist(tkwin);
 		MONITORINFO info = {};
 		info.cbSize = sizeof(info);
@@ -1135,7 +1144,7 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 	}
 	else if (strcasecmp(subcmd, "frame") == 0 || strcasecmp(subcmd, "frameextents") == 0)
 	{
-#if !defined(__WIN32__) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(__WIN32__) && !defined(__APPLE__)
 		// Walk from Tk's client through its wrapper to the WM frame. Unlike
 		// the global default extents, this measures this window's decorations.
 		Display* display = Tk_Display(tkwin);
@@ -1184,7 +1193,7 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 	{
 		Rect result;
 
-#if defined(__WIN32__)
+#if defined(_WIN32) || defined(__WIN32__)
 		// Border and title bar of the wrapper window Tk puts around a
 		// toplevel; same order as _NET_FRAME_EXTENTS: left right top bottom.
 		Tk_MakeWindowExist(tkwin);
@@ -1214,7 +1223,7 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 
 		return TCL_OK;
 	}
-#if !defined(__WIN32__) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(__WIN32__) && !defined(__APPLE__)
 	else if (	strcasecmp(subcmd, "frameless") == 0
 				|| strcasecmp(subcmd, "dialog") == 0
 				|| strcasecmp(subcmd, "normal") == 0
@@ -1295,7 +1304,7 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 	{
 		if (!Tk_IsTopLevel(tkwin))
 			return tcl_error(ti, "'%s' isn't a top level window", path);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__WIN32__)
 		Tcl_Obj* args[] =
 		{
 			Tcl_NewStringObj("wm", -1), Tcl_NewStringObj("attributes", -1),
@@ -1339,7 +1348,7 @@ cmdWM(ClientData, Tcl_Interp *ti, int objc, Tcl_Obj* const objv[])
 void
 tk::window_manager_init(Tcl_Interp* ti)
 {
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__WIN32__) || defined(__APPLE__)
 	static bool logged = false;
 	if (!logged && ::getenv("CHESSWIZ_LOG"))
 	{

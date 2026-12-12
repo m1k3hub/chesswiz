@@ -520,7 +520,7 @@ struct Thread::Synchonize
 		M_ASSERT(!thread->isMainThread());
 
 		Map::iterator i = m_map.find(thread->threadId());
-		if (i != m_map.end())
+		if (i != m_map.end() && i->second == thread)
 			m_map.erase(i);
 	}
 
@@ -565,8 +565,10 @@ struct Thread::Synchonize
 		Serialize serialize;
 		int signal;
 
-		Tcl_Read(sync->m_chan, serialize.str, sizeof(serialize));
-		Tcl_Read(sync->m_chan, reinterpret_cast<char*>(&signal), sizeof(int));
+		if (Tcl_Read(sync->m_chan, serialize.str, sizeof(serialize)) != int(sizeof(serialize)))
+			return;
+		if (Tcl_Read(sync->m_chan, reinterpret_cast<char*>(&signal), sizeof(int)) != int(sizeof(int)))
+			return;
 
 		Map::iterator it = sync->m_map.find(serialize.id);
 		if (it != sync->m_map.end() && it->second)
@@ -773,11 +775,19 @@ Thread::Thread(ThreadId threadId)
 {
 	initialize();
 	initCondition();
+
+	Guard::initLock(m_lock);
+	atomic_set(&m_cancel, 0);
+	atomic_set(&m_running, 0);
 }
 
 
 Thread::Thread()
-	:m_exception(0)
+	:m_threadId()
+#ifdef __WIN32__
+	,m_threadHandle(0)
+#endif
+	,m_exception(0)
 	,m_wakeUp(false)
 {
 	initialize();
@@ -833,17 +843,15 @@ Thread::mainThread()
 
 
 bool
-Thread::doStart(Runnable runnable)
+Thread::doStart(Runnable runnable, Signal signal, bool registerSignal)
 {
-	m_runnable = runnable;
-
-	// discard a stale exception from a previous run (also fixes the leak)
-	delete m_exception;
-	m_exception = 0;
-
 #ifndef NDEBUG
 	if (::m_noThreads)
 	{
+		m_runnable = runnable;
+		m_signal = signal;
+		delete m_exception;
+		m_exception = 0;
 		m_runnable();
 		return true;
 	}
@@ -853,13 +861,28 @@ Thread::doStart(Runnable runnable)
 
 	cancelThread();
 
+	m_runnable = runnable;
+	m_signal = signal;
+
+	// discard a stale exception from a previous run (also fixes the leak)
+	delete m_exception;
+	m_exception = 0;
+
+	if (registerSignal && m_synchronize == 0)
+		m_synchronize = new Synchonize;
+
 	// we do not need a memory barrier
 	atomic_set(&m_cancel, 0);
 	atomic_set(&m_running, 1);
 
 	bool rc = createThread();
 
-	if (!rc)
+	if (rc)
+	{
+		if (registerSignal)
+			m_synchronize->addThread(this);
+	}
+	else
 	{
 		atomic_set(&m_cancel, 1);
 		atomic_set(&m_running, 0);
@@ -874,8 +897,7 @@ Thread::start(Runnable runnable)
 {
 	M_REQUIRE(this != mainThread());
 
-	m_signal = Signal();
-	return doStart(runnable);
+	return doStart(runnable, Signal(), false);
 }
 
 
@@ -884,13 +906,7 @@ Thread::start(Runnable runnable, Signal signal)
 {
 	M_REQUIRE(this != mainThread());
 
-	if (m_synchronize == 0)
-		m_synchronize = new Synchonize;
-
-	m_signal = signal;
-	m_synchronize->addThread(this);
-
-	return doStart(runnable);
+	return doStart(runnable, signal, true);
 }
 
 
@@ -898,7 +914,14 @@ void
 Thread::finishThread()
 {
 	if (m_signal)
-		m_synchronize->signal(m_threadId, -1);
+	{
+#ifdef __WIN32__
+		ThreadId selfId = GetCurrentThreadId();
+#else
+		ThreadId selfId = pthread_self();
+#endif
+		m_synchronize->signal(selfId, -1);
+	}
 }
 
 
@@ -936,6 +959,7 @@ Thread::stop()
 void
 Thread::join()
 {
+	Guard guard(m_lock);
 	cancelThread();
 }
 
@@ -1005,7 +1029,8 @@ Thread::awake()
 void
 Thread::sendSignal(int signal)
 {
-	m_signal(signal);
+	if (m_signal)
+		m_signal(signal);
 }
 
 // vi:set ts=3 sw=3:

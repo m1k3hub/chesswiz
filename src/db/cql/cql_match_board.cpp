@@ -63,7 +63,7 @@ struct RayHorizontal
 
 	unsigned matchLeft(Square s, uint64_t ray, uint64_t empty)
 	{
-		for (unsigned index = 2; index < m_designators.size(); ++index)
+		for (unsigned index = 1; index < m_designators.size(); ++index)
 		{
 			uint64_t pieces = m_designators[index].find(m_board) & ray;
 
@@ -87,7 +87,7 @@ struct RayHorizontal
 
 	unsigned matchRight(Square s, uint64_t ray, uint64_t empty)
 	{
-		for (unsigned index = 2; index < m_designators.size(); ++index)
+		for (unsigned index = 1; index < m_designators.size(); ++index)
 		{
 			uint64_t pieces = m_designators[index].find(m_board) & ray;
 
@@ -109,9 +109,10 @@ struct RayHorizontal
 		return 1;
 	}
 
-	bool match(RayCondition cond = &isAlwaysTrue)
+	unsigned match(RayCondition cond = &isAlwaysTrue)
 	{
-		M_ASSERT(m_designators.size() >= 2);
+		if (m_designators.size() < 2)
+			return 0;
 
 		uint64_t pieces = m_designators[0].find(m_board);
 
@@ -131,7 +132,7 @@ struct RayHorizontal
 			{
 				Square s = lsbClear(r);
 
-				if (r && cond(m_board.piece(s)))
+				if (cond(m_board.piece(s)))
 				{
 					uint64_t bit	= set1Bit(s);
 					uint64_t rl		= ray & (bit - 1);	// left from square s
@@ -166,7 +167,7 @@ struct RayVertical
 
 	unsigned matchBelow(Square s, uint64_t ray, uint64_t empty)
 	{
-		for (unsigned index = 2; index < m_designators.size(); ++index)
+		for (unsigned index = 1; index < m_designators.size(); ++index)
 		{
 			uint64_t pieces = m_designators[index].find(m_board) & ray;
 
@@ -190,7 +191,7 @@ struct RayVertical
 
 	unsigned matchAbove(Square s, uint64_t ray, uint64_t empty)
 	{
-		for (unsigned index = 2; index < m_designators.size(); ++index)
+		for (unsigned index = 1; index < m_designators.size(); ++index)
 		{
 			uint64_t pieces = m_designators[index].find(m_board) & ray;
 
@@ -212,9 +213,10 @@ struct RayVertical
 		return 1;
 	}
 
-	bool match(RayCondition cond = &isAlwaysTrue)
+	unsigned match(RayCondition cond = &isAlwaysTrue)
 	{
-		M_ASSERT(m_designators.size() >= 2);
+		if (m_designators.size() < 2)
+			return 0;
 
 		uint64_t pieces = m_designators[0].find(m_board);
 
@@ -234,7 +236,7 @@ struct RayVertical
 			{
 				Square s = lsbClear(r);
 
-				if (r && cond(m_board.piece(s)))
+				if (cond(m_board.piece(s)))
 				{
 					uint64_t bit	= set1Bit(s);
 					uint64_t rb		= ray & (bit - 1);	// below square s
@@ -269,7 +271,7 @@ struct RayDiagonal
 
 	unsigned matchBelow(Square s, uint64_t ray, uint64_t empty, uint64_t diagonal)
 	{
-		for (unsigned index = 2; index < m_designators.size(); ++index)
+		for (unsigned index = 1; index < m_designators.size(); ++index)
 		{
 			uint64_t pieces = m_designators[index].find(m_board) & ray;
 
@@ -293,7 +295,7 @@ struct RayDiagonal
 
 	unsigned matchAbove(Square s, uint64_t ray, uint64_t empty, uint64_t diagonal)
 	{
-		for (unsigned index = 2; index < m_designators.size(); ++index)
+		for (unsigned index = 1; index < m_designators.size(); ++index)
 		{
 			uint64_t pieces = m_designators[index].find(m_board) & ray;
 
@@ -315,9 +317,10 @@ struct RayDiagonal
 		return 1;
 	}
 
-	bool match(uint64_t const* maskDiagonal, RayCondition cond = &isAlwaysTrue)
+	unsigned match(uint64_t const* maskDiagonal, RayCondition cond = &isAlwaysTrue)
 	{
-		M_ASSERT(m_designators.size() >= 2);
+		if (m_designators.size() < 2)
+			return 0;
 		M_ASSERT(maskDiagonal);
 
 		uint64_t pieces = m_designators[0].find(m_board);
@@ -333,10 +336,10 @@ struct RayDiagonal
 		{
 			Square s = lsbClear(pieces);
 
-			if (pieces && cond(m_board.piece(s)))
+			if (cond(m_board.piece(s)))
 			{
 				uint64_t	diagonal = maskDiagonal[s];
-				uint64_t	ray		= pieces & diagonal;
+				uint64_t	ray		= diagonal;
 				uint64_t bit		= set1Bit(s);
 				uint64_t rb			= ray & (bit - 1);	// below square s
 				uint64_t ra			= ray & ~(rb | bit);	// above square s
@@ -482,7 +485,7 @@ NoCheck::match(GameInfo const& info, Board const& board, Variant variant, unsign
 bool
 NoDoubleCheck::match(GameInfo const& info, Board const& board, Variant variant, unsigned flags)
 {
-	return !board.isInCheck() && (board.checkState(variant) & Board::DoubleCheck) == 0;
+	return !board.isInCheck() || (board.checkState(variant) & Board::DoubleCheck) == 0;
 }
 
 
@@ -576,7 +579,7 @@ CheckCount::match(GameInfo const& info, Board const& board, Variant variant, uns
 	if (variant != variant::ThreeCheck)
 		return false;
 
-	if (m_bcount < 4)
+	if (m_bcount >= 4)
 		return board.checksGiven(White) == m_wcount || board.checksGiven(Black) == m_wcount;
 
 	return board.checksGiven(White) == m_wcount && board.checksGiven(Black) == m_bcount;

@@ -718,12 +718,15 @@ cmdFilter(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 					m_dictionary->filterNativeCountry(op, ::country::fromString(Tcl_GetString(val)));
 					break;
 
-				case 'f':
+				case 'o': // organization
 					if (strcasecmp(attr, "organization") == 0)
 					{
 						organization::ID organization = organization::fromString(Tcl_GetString(val));
 						m_dictionary->filterOrganization(op, organization);
 					}
+					break;
+
+				case 'f':
 					if (strcasecmp(attr, "federation") == 0)
 					{
 						m_dictionary->filterFederation(op, ::country::fromString(Tcl_GetString(val)));
@@ -828,6 +831,7 @@ cmdFilter(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 						}
 #endif
 					}
+					break;
 				}
 
 				case 'b': // birthYear
@@ -989,7 +993,7 @@ cmdSort(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 			case 'A': attribute = ::app::PlayerDictionary::AcfId;
 #endif
 			case 'D': attribute = ::app::PlayerDictionary::DsbId; break;
-			case 'E': attribute = ::app::PlayerDictionary::EcfId;
+			case 'E': attribute = ::app::PlayerDictionary::EcfId; break;
 			case 'F': attribute = ::app::PlayerDictionary::FideID; break;
 			case 'I': attribute = ::app::PlayerDictionary::IccfId; break;
 

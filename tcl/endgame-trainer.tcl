@@ -656,17 +656,20 @@ proc ::endtrainer::AfterUserMove {} {
 
 	if {[CheckGoal]} { return }
 	set fen [::scidb::pos::fen]
-	Probe $fen [list ::endtrainer::JudgeMove $fen]
+	set Priv(phase) probing
+	BoardInput off
+	set seq $Priv(seq)
+	Probe $fen [list ::endtrainer::JudgeMove $seq $fen]
 }
 
 
 # The verdict of the position the user moved into (the engine to move).
-proc ::endtrainer::JudgeMove {fen answer} {
+proc ::endtrainer::JudgeMove {seq fen answer} {
 	variable Priv
 	variable HoldMoves
 	variable mc
 
-	if {!$Priv(active) || $Priv(phase) ne "user"} { return }
+	if {!$Priv(active) || $Priv(phase) ne "probing" || $seq != $Priv(seq)} { return }
 	if {[::scidb::pos::fen] ne $fen} { return }
 
 	set after [VerdictOf $answer]
@@ -974,7 +977,7 @@ proc ::endtrainer::InsufficientMaterial {fen} {
 		}
 	}
 	if {$minors <= 1} { return 1 }
-	return [expr {[llength $bishops] == 2 && [lindex $bishops 0] == [lindex $bishops 1]}]
+	return [expr {$minors == 2 && [llength $bishops] == 2 && [lindex $bishops 0] == [lindex $bishops 1]}]
 }
 
 

@@ -1792,7 +1792,7 @@ cmdMove(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 	mstl::string san(stringFromObj(objc, objv, 1));
 	Move move = game.parseMove(san);
 
-	if (!move || !game.currentBoard().checkMove(move, game.variant()))
+	if (!move || !game.currentBoard().isValidMove(move, game.variant(), move::DontAllowIllegalMove))
 		return error(CmdMove, nullptr, nullptr, "illegal move '%s'", san.c_str());
 
 	game.addMove(move);

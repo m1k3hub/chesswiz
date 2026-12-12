@@ -223,6 +223,7 @@ typedef struct
 	z_stream		mZStream;		/* Zlib inflate/deflate stream state */
 	int				mZStreamInit;	/* Stream has been initialized */
 	int				mZStreamDir;	/* PNG_ENCODE/PNG_DECODE */
+	int				mZStreamEnd;	/* Z_STREAM_END already reached */
 
 	/* Image Header Information */
 
@@ -369,6 +370,7 @@ PNGInit(Tcl_Interp* interp, PNGImage* pPNG,
 
 	pPNG -> mChannel = chan;
 	pPNG -> mAlpha = 1.0;
+	pPNG -> mZStreamDir = dir;
 
 	/*
 	 * If decoding from a -data string object, increment its reference
@@ -498,7 +500,7 @@ PNGCleanup(PNGImage* pPNG)
 #define PNG64_DONE        0x82
 #define PNG64_BAD         0x83
 
-static Byte gspFrom64[] =
+static Byte gspFrom64[256] =
 {
 	0x82, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x80, 0x80, 0x83,
 	0x80, 0x80, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83,
@@ -521,7 +523,7 @@ static Byte gspFrom64[] =
 	0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83,
 	0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83,
 	0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83, 0x83,
-	0x83, 0x83, 0x83
+	0x83, 0x83, 0x83, 0x83
 };
 
 static int
@@ -1987,37 +1989,49 @@ DecodeLine(Tcl_Interp* interp, PNGImage* pPNG)
 		{
 			uLong pixels	= 0;
 
-			while ((!pixels || (pPNG -> mCurrLine >= pPNG -> mBlock.height)) &&
-				(pPNG->mPhase<7))
+			if (pPNG -> mPhase >= 7)
 			{
-				pPNG -> mPhase++;
-
-				switch (pPNG -> mPhase)
+				pPNG -> mPhase = 8;
+			}
+			else
+			{
+				while ((!pixels || (pPNG -> mCurrLine >= pPNG -> mBlock.height)) &&
+					(pPNG->mPhase<7))
 				{
-				case 2:
-					pixels = (pPNG -> mBlock.width + 3) >> 3;
-					pPNG -> mCurrLine	= 0;
-					break;
-				case 3:
-					pixels = (pPNG -> mBlock.width + 3) >> 2;
-					pPNG -> mCurrLine	= 4;
-					break;
-				case 4:
-					pixels = (pPNG -> mBlock.width + 1) >> 2;
-					pPNG -> mCurrLine	= 0;
-					break;
-				case 5:
-					pixels = (pPNG -> mBlock.width + 1) >> 1;
-					pPNG -> mCurrLine	= 2;
-					break;
-				case 6:
-					pixels = (pPNG -> mBlock.width) >> 1;
-					pPNG -> mCurrLine	= 0;
-					break;
-				case 7:
-					pPNG -> mCurrLine	= 1;
-					pixels				= pPNG -> mBlock.width;
-					break;
+					pPNG -> mPhase++;
+
+					switch (pPNG -> mPhase)
+					{
+					case 2:
+						pixels = (pPNG -> mBlock.width + 3) >> 3;
+						pPNG -> mCurrLine	= 0;
+						break;
+					case 3:
+						pixels = (pPNG -> mBlock.width + 3) >> 2;
+						pPNG -> mCurrLine	= 4;
+						break;
+					case 4:
+						pixels = (pPNG -> mBlock.width + 1) >> 2;
+						pPNG -> mCurrLine	= 0;
+						break;
+					case 5:
+						pixels = (pPNG -> mBlock.width + 1) >> 1;
+						pPNG -> mCurrLine	= 2;
+						break;
+					case 6:
+						pixels = (pPNG -> mBlock.width) >> 1;
+						pPNG -> mCurrLine	= 0;
+						break;
+					case 7:
+						pPNG -> mCurrLine	= 1;
+						pixels				= pPNG -> mBlock.width;
+						break;
+					}
+				}
+
+				if (!pixels || pPNG -> mCurrLine >= pPNG -> mBlock.height)
+				{
+					pPNG -> mPhase = 8;
 				}
 			}
 
@@ -2068,6 +2082,13 @@ ReadIDAT(Tcl_Interp* interp, PNGImage* pPNG, int chunkSz, uLong crc)
 
 	/* Process IDAT contents until there is no more in this chunk */
 
+	if (pPNG -> mZStreamEnd && chunkSz)
+	{
+		Tcl_SetResult(interp, (char*)"Extra data after end of zlib stream",
+			TCL_STATIC);
+		return TCL_ERROR;
+	}
+
 	while (chunkSz)
 	{
 		int blockSz = PNG_MIN(chunkSz, PNG_BLOCK_SZ);
@@ -2085,13 +2106,15 @@ ReadIDAT(Tcl_Interp* interp, PNGImage* pPNG, int chunkSz, uLong crc)
 		pPNG -> mZStream.avail_in = blockSz;
 		pPNG -> mZStream.next_in = pInput;
 
+		int decodedLine;
 		do {
+			decodedLine = 0;
+
 			zresult = inflate(&pPNG -> mZStream, Z_NO_FLUSH);
 
 			switch (zresult)
 			{
 			case Z_STREAM_ERROR:
-				break;
 			case Z_NEED_DICT:
 			case Z_DATA_ERROR:
 			case Z_MEM_ERROR:
@@ -2105,7 +2128,8 @@ ReadIDAT(Tcl_Interp* interp, PNGImage* pPNG, int chunkSz, uLong crc)
 			{
 				Byte*	temp;
 
-				if (pPNG -> mPhase > 7)
+				if (pPNG -> mPhase > 7
+					|| (!pPNG -> mInterlace && pPNG -> mCurrLine >= pPNG -> mBlock.height))
 				{
 					Tcl_SetResult(interp,
 						(char*)"Extra data after final scan line of final phase",
@@ -2127,24 +2151,40 @@ ReadIDAT(Tcl_Interp* interp, PNGImage* pPNG, int chunkSz, uLong crc)
 
 				/* Next pass through, inflate into the new current line */
 
-				pPNG -> mZStream.avail_out	= (uInt)pPNG -> mPhaseSz;
+				pPNG -> mZStream.avail_out	= (pPNG -> mPhase > 7
+					|| (!pPNG -> mInterlace && pPNG -> mCurrLine >= pPNG -> mBlock.height))
+					? 1 : (uInt)pPNG -> mPhaseSz;
 				pPNG -> mZStream.next_out	= pPNG -> mpThisLine;
+				decodedLine = 1;
 			}
-		} while (pPNG -> mZStream.avail_in);
+
+			if (Z_STREAM_END == zresult)
+			{
+				pPNG -> mZStreamEnd = 1;
+				if (pPNG -> mZStream.avail_in || chunkSz)
+				{
+					Tcl_SetResult(interp, (char*)"Extra data after end of zlib stream",
+						TCL_STATIC);
+					return TCL_ERROR;
+				}
+				break;
+			}
+
+			if (Z_BUF_ERROR == zresult)
+			{
+				if (pPNG -> mZStream.avail_in)
+				{
+					Tcl_SetResult(interp, (char*)"zlib inflation failed", TCL_STATIC);
+					return TCL_ERROR;
+				}
+				break;
+			}
+		} while (pPNG -> mZStream.avail_in || decodedLine);
 
 		/* Check for end of zlib stream */
 
 		if (Z_STREAM_END == zresult)
-		{
-			if (chunkSz)
-			{
-				Tcl_SetResult(interp, (char*)"Extra data after end of zlib stream",
-					TCL_STATIC);
-				return TCL_ERROR;
-			}
-
 			break;
-		}
 	}
 
 	if (CheckCRC(interp, pPNG, crc) == TCL_ERROR)
@@ -2461,6 +2501,10 @@ PNGDecode(Tcl_Interp* interp, PNGImage* pPNG, Tcl_Obj* pObjFmt,
 		return TCL_ERROR;
 	}
 
+	memset(pPNG -> mpLastLine, 0, pPNG -> mLineSz);
+	memset(pPNG -> mpThisLine, 0, pPNG -> mLineSz);
+	memset(pPNG -> mBlock.pixelPtr, 0, pPNG -> mBlockSz);
+
 	/*
 	 * Determine size of the first phase if interlaced.  Phase size should
 	 * always be <= line size, so probably not necessary to check for
@@ -2501,6 +2545,13 @@ PNGDecode(Tcl_Interp* interp, PNGImage* pPNG, Tcl_Obj* pObjFmt,
 		if (ReadChunkHeader(interp, pPNG, &chunkSz, &chunkType,
 				&crc) == TCL_ERROR)
 			return TCL_ERROR;
+	}
+
+	if ((pPNG -> mInterlace && pPNG -> mPhase <= 7)
+		|| (!pPNG -> mInterlace && pPNG -> mCurrLine < pPNG -> mBlock.height))
+	{
+		Tcl_SetResult(interp, (char*)"Unexpected end of image data", TCL_STATIC);
+		return TCL_ERROR;
 	}
 
 	/* Now skip the remaining chunks which we're also not interested in. */

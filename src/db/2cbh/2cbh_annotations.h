@@ -45,10 +45,11 @@ namespace cb2
 
 struct CbaItem
 {
-   CbaItem():position(0), nag(0) {}
+   CbaItem():position(0), nag(0), hasText(false) {}
 
    uint32_t		position;	///< flattened walk position (comment after ply `position`)
    uint16_t		nag;		///< 0 = plain text; otherwise the paired PGN NAG (?, ??, ?!)
+   mstl::vector<uint16_t> extraNags; ///< additional NAGs on the same move
    mstl::string	text;		///< comment text (UTF-8), empty when not decodable
    bool			hasText;	///< false = the payload is not valid UTF-8 (skipped)
 };

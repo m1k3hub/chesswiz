@@ -186,25 +186,22 @@ PlayerDictionary::search(util::Pattern const& namePattern, unsigned startIndex) 
 	unsigned k = 0;
 	unsigned i = 0;
 
-	if (startIndex < numEntries)
+	if (startIndex < count())
 	{
-		for ( ; k < startIndex; ++i)
+		for ( ; i < numEntries && k < startIndex; ++i)
 		{
 			if (m_filter.test(m_selector[i]))
 				++k;
 		}
 	}
-	else
-	{
-		i = mstl::min(startIndex, numEntries);
-	}
-	
-	unsigned n = i == 0 ? numEntries : i - 1;
 
-	while (true)
+	for (unsigned step = 0; step < numEntries; ++step)
 	{
 		if (i == numEntries)
-			i = k = 0;
+		{
+			i = 0;
+			k = 0;
+		}
 
 		unsigned index = m_selector[i];
 
@@ -216,8 +213,7 @@ PlayerDictionary::search(util::Pattern const& namePattern, unsigned startIndex) 
 			++k;
 		}
 
-		if (++i == n)
-			break;
+		++i;
 	}
 
 	return -1;

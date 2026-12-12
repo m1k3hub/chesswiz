@@ -727,41 +727,46 @@ Codec::mapPlayerName(mstl::string& str)
 	}
 	else
 	{
-		mstl::vector<unsigned> indices;
+		mstl::string result;
+		mstl::string chunk;
 
 		for (unsigned i = 0; i < str.size(); ++i)
 		{
+			piece::Type pt = piece::None;
+
 			switch (Byte(str[i]))
 			{
-				case 0xa2: str[i] = 'K'; indices.push_back(i); break;
-				case 0xa3: str[i] = 'Q'; indices.push_back(i); break;
-				case 0xa4: str[i] = 'N'; indices.push_back(i); break;
-				case 0xa5: str[i] = 'B'; indices.push_back(i); break;
-				case 0xa6: str[i] = 'R'; indices.push_back(i); break;
-				case 0xa7: str[i] = 'P'; indices.push_back(i); break;
+				case 0xa2: pt = piece::King;   break;
+				case 0xa3: pt = piece::Queen;  break;
+				case 0xa4: pt = piece::Knight; break;
+				case 0xa5: pt = piece::Bishop; break;
+				case 0xa6: pt = piece::Rook;   break;
+				case 0xa7: pt = piece::Pawn;   break;
 			}
-		}
 
-		toUtf8(str);
-
-		mstl::string piece;
-		unsigned k = 0;
-
-		for (unsigned i = 0; i < indices.size(); ++i)
-		{
-			switch (str[indices[i] + k])
+			if (pt != piece::None)
 			{
-				case 'K': piece = piece::utf8::asString(piece::King  ); break;
-				case 'Q': piece = piece::utf8::asString(piece::Queen ); break;
-				case 'R': piece = piece::utf8::asString(piece::Rook  ); break;
-				case 'B': piece = piece::utf8::asString(piece::Bishop); break;
-				case 'N': piece = piece::utf8::asString(piece::Knight); break;
-				case 'P': piece = piece::utf8::asString(piece::Pawn  ); break;
+				if (!chunk.empty())
+				{
+					toUtf8(chunk);
+					result.append(chunk);
+					chunk.clear();
+				}
+				result.append(piece::utf8::asString(pt));
 			}
-
-			str.replace(indices[i] + k, 1, piece);
-			k += piece.size() - 1;
+			else
+			{
+				chunk.append(str[i]);
+			}
 		}
+
+		if (!chunk.empty())
+		{
+			toUtf8(chunk);
+			result.append(chunk);
+		}
+
+		str.swap(result);
 	}
 }
 
@@ -795,6 +800,7 @@ Codec::doOpen(	mstl::string const& rootname,
 
 	setEncoding(encoding);
 	setVariant(variant::Normal);
+	m_rootname = rootname;
 
 	m_numGames = readHeader(rootname);
 
@@ -866,9 +872,14 @@ Codec::readTournamentData(mstl::string const& rootname, util::Progress& progress
 	city.assign(160, '\0');
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
 	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
-	strm.seekg((strm.size() % RecordSize) - sizeof(hdr), mstl::ios_base::cur);
+	uint64_t rem = fsize % RecordSize;
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted tournament header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -902,7 +913,6 @@ Codec::readTournamentData(mstl::string const& rootname, util::Progress& progress
 
 			name.set_size(::strippedLen(name, 40));
 			mapPlayerName(name);
-			toUtf8(name);
 
 			strm.read(city.data(), 30);
 			city.set_size(::strippedLen(city, 30));
@@ -1004,9 +1014,14 @@ Codec::readPlayerData(mstl::string const& rootname, util::Progress& progress)
 	openFile(strm, filename, Readonly);
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-	strm.seekg((strm.size() % RecordSize) - sizeof(hdr), mstl::ios_base::cur);
-	uint32_t nrecs	= mstl::bo::swapLE(hdr[0]);
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
+	uint64_t rem = fsize % RecordSize;
+	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted player header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -1088,9 +1103,14 @@ Codec::readAnnotatorData(mstl::string const& rootname, util::Progress& progress)
 	openFile(strm, filename, Readonly);
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-	strm.seekg((strm.size()%RecordSize) - sizeof(hdr), mstl::ios_base::cur);
-	uint32_t nrecs	= mstl::bo::swapLE(hdr[0]);
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
+	uint64_t rem = fsize % RecordSize;
+	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted namebase header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -1114,7 +1134,7 @@ Codec::readAnnotatorData(mstl::string const& rootname, util::Progress& progress)
 
 		if (addr == ::Deleted)
 		{
-			strm.seekg(RecordSize, mstl::ios_base::cur);
+			strm.seekg(RecordSize - 4, mstl::ios_base::cur);
 		}
 		else
 		{
@@ -1155,9 +1175,14 @@ Codec::readSourceData(mstl::string const& rootname, util::Progress& progress)
 	openFile(strm, filename, Readonly);
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-	strm.seekg((strm.size()%RecordSize) - sizeof(hdr), mstl::ios_base::cur);
-	uint32_t nrecs	= mstl::bo::swapLE(hdr[0]);
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
+	uint64_t rem = fsize % RecordSize;
+	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted namebase header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -1282,9 +1307,14 @@ Codec::readTeamData(mstl::string const& rootname, util::Progress& progress)
 	openFile(strm, filename, Readonly);
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-	strm.seekg((strm.size()%RecordSize) - sizeof(hdr), mstl::ios_base::cur);
-	uint32_t nrecs	= mstl::bo::swapLE(hdr[0]);
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
+	uint64_t rem = fsize % RecordSize;
+	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted namebase header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -1368,11 +1398,11 @@ Codec::readTeamData(mstl::string const& rootname, util::Progress& progress)
 	strm.close();
 
 	m_teamRefMap.reserve(m_teamRecords);
-	unsigned rem = m_teamStream.size() % m_teamRecordSize;
+	unsigned teamRem = m_teamRecordSize ? (m_teamStream.size() % m_teamRecordSize) : 0;
 	for (unsigned i = 0; i < m_teamRecords; ++i)
 	{
 		uint32_t buf[2] = { 0xffffffffu, 0xffffffffu };
-		unsigned offset = rem + i * m_teamRecordSize;
+		unsigned offset = teamRem + i * m_teamRecordSize;
 		if (m_teamStream.seekg(offset, mstl::ios_base::beg))
 			m_teamStream.read(reinterpret_cast<Byte*>(buf), sizeof(buf));
 		m_teamRefMap.push_back(
@@ -1428,9 +1458,14 @@ Codec::preloadTournamentData(mstl::string const& rootname, util::Progress& progr
 	city.assign(160, '\0');
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
 	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
-	strm.seekg((strm.size() % RecordSize) - sizeof(hdr), mstl::ios_base::cur);
+	uint64_t rem = fsize % RecordSize;
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted tournament header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -1487,9 +1522,14 @@ Codec::preloadPlayerData(mstl::string const& rootname, util::Progress& progress)
 	openFile(strm, filename, Readonly);
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-	strm.seekg((strm.size() % RecordSize) - sizeof(hdr), mstl::ios_base::cur);
-	uint32_t nrecs	= mstl::bo::swapLE(hdr[0]);
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
+	uint64_t rem = fsize % RecordSize;
+	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted player header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -1548,9 +1588,14 @@ Codec::preloadAnnotatorData(mstl::string const& rootname, util::Progress& progre
 	openFile(strm, filename, Readonly);
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-	strm.seekg((strm.size()%RecordSize) - sizeof(hdr), mstl::ios_base::cur);
-	uint32_t nrecs	= mstl::bo::swapLE(hdr[0]);
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
+	uint64_t rem = fsize % RecordSize;
+	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted namebase header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -1573,7 +1618,7 @@ Codec::preloadAnnotatorData(mstl::string const& rootname, util::Progress& progre
 
 		if (addr == ::Deleted)
 		{
-			strm.seekg(RecordSize, mstl::ios_base::cur);
+			strm.seekg(RecordSize - 4, mstl::ios_base::cur);
 		}
 		else
 		{
@@ -1608,9 +1653,14 @@ Codec::reloadTournamentData(mstl::string const& rootname, util::Progress& progre
 	city.assign(160, '\0');
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
 	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
-	strm.seekg((strm.size() % RecordSize) - sizeof(hdr), mstl::ios_base::cur);
+	uint64_t rem = fsize % RecordSize;
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted tournament header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -1686,9 +1736,14 @@ Codec::reloadPlayerData(mstl::string const& rootname, util::Progress& progress)
 	openFile(strm, filename, Readonly);
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-	strm.seekg((strm.size() % RecordSize) - sizeof(hdr), mstl::ios_base::cur);
-	uint32_t nrecs	= mstl::bo::swapLE(hdr[0]);
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
+	uint64_t rem = fsize % RecordSize;
+	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted player header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -1752,9 +1807,14 @@ Codec::reloadAnnotatorData(mstl::string const& rootname, util::Progress& progres
 	openFile(strm, filename, Readonly);
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-	strm.seekg((strm.size()%RecordSize) - sizeof(hdr), mstl::ios_base::cur);
-	uint32_t nrecs	= mstl::bo::swapLE(hdr[0]);
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
+	uint64_t rem = fsize % RecordSize;
+	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted namebase header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -1777,7 +1837,7 @@ Codec::reloadAnnotatorData(mstl::string const& rootname, util::Progress& progres
 
 		if (addr == ::Deleted)
 		{
-			strm.seekg(RecordSize, mstl::ios_base::cur);
+			strm.seekg(RecordSize - 4, mstl::ios_base::cur);
 		}
 		else
 		{
@@ -1791,7 +1851,9 @@ Codec::reloadAnnotatorData(mstl::string const& rootname, util::Progress& progres
 				if (!sys::utf8::validate(name))
 					m_codec->forceValidUtf8(name);
 
-				base.rename(m_annotatorMap[i], name);
+				BaseMap::iterator it = m_annotatorMap.find(i);
+				if (it != m_annotatorMap.end() && it->second)
+					base.rename(it->second, name);
 			}
 
 			strm.seekg(RecordSize - 54, mstl::ios_base::cur);
@@ -1818,9 +1880,14 @@ Codec::reloadSourceData(mstl::string const& rootname, util::Progress& progress)
 	openFile(strm, filename, Readonly);
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-	strm.seekg((strm.size()%RecordSize) - sizeof(hdr), mstl::ios_base::cur);
-	uint32_t nrecs	= mstl::bo::swapLE(hdr[0]);
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
+	uint64_t rem = fsize % RecordSize;
+	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted namebase header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -1884,9 +1951,14 @@ Codec::reloadTeamData(mstl::string const& rootname, util::Progress& progress)
 	openFile(strm, rootname + ".cbe", Readonly);
 
 	uint32_t hdr[7];
-	strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-	strm.seekg((strm.size()%RecordSize) - sizeof(hdr), mstl::ios_base::cur);
-	uint32_t nrecs	= mstl::bo::swapLE(hdr[0]);
+	uint64_t fsize = strm.size();
+	if (fsize < sizeof(hdr) || !strm.read(reinterpret_cast<char*>(hdr), sizeof(hdr)))
+		IO_RAISE(Namebase, Corrupted, "unexpected end of file");
+	uint64_t rem = fsize % RecordSize;
+	uint32_t nrecs = mstl::bo::swapLE(hdr[0]);
+	if (rem < sizeof(hdr) || nrecs > (fsize - rem) / RecordSize)
+		IO_RAISE(Namebase, Corrupted, "corrupted namebase header");
+	strm.seekg(rem - sizeof(hdr), mstl::ios_base::cur);
 
 	unsigned frequency	= progress.frequency(nrecs, 20000);
 	unsigned reportAfter	= frequency;
@@ -2380,6 +2452,8 @@ Codec::decodeGuidingTextBody(GameInfo const& info, mstl::string& title, mstl::st
 		return;
 
 	unsigned size = totalSize - sizeof(header);
+	if (size > m_gameStream.size())
+		return;
 
 	unsigned type = bstrm.get();
 
@@ -2657,10 +2731,14 @@ Codec::startDecoding(ByteStream& gameStream,
 		if (i != m_annotationMap.end())
 		{
 			uint32_t address = i->second;
+			uint64_t annotFileSize = m_annotationStream.size();
 
 			m_annotationStream.clear();
-			if (!m_annotationStream.seekg(address + 10, mstl::ios_base::beg))
+			if (uint64_t(address) + 14 > annotFileSize
+				|| !m_annotationStream.seekg(uint64_t(address) + 10, mstl::ios_base::beg))
+			{
 				IO_RAISE(Annotation, Corrupted, "unexpected end of file");
+			}
 
 			if (annotationStream)
 			{
@@ -2669,7 +2747,7 @@ Codec::startDecoding(ByteStream& gameStream,
 
 				size = annotationStream->uint32();
 
-				if (size < 14)
+				if (size < 14 || uint64_t(address) + size > annotFileSize)
 					IO_RAISE(Annotation, Corrupted, "bad data");
 
 				size -= 14;
@@ -3273,45 +3351,57 @@ Codec::exportGame(GameInfo const& info, Codec& destination)
 
 	unsigned dstGameOffset = destination.m_nextGameOffset;
 
+	bool hasExportAnnot = false;
+	unsigned dstAnnotOffset = 0;
+	uint32_t totalLength = 0;
+
 	AnnotationMap::const_iterator i = m_annotationMap.find(info.gameOffset());
 	if (i != m_annotationMap.end() && m_annotationStream.is_open() && destination.m_annotationStream.is_open())
 	{
 		uint32_t address = i->second;
 		Byte hdr[14];
+		mstl::vector<char> annotBuf;
 		{
 			sys::Lock lock(&m_mutex);
-			if (!m_annotationStream.seekg(address, mstl::ios_base::beg)
+			uint64_t srcAnnotSize = m_annotationStream.size();
+			m_annotationStream.clear();
+			if (uint64_t(address) + sizeof(hdr) > srcAnnotSize
+				|| !m_annotationStream.seekg(address, mstl::ios_base::beg)
 				|| !m_annotationStream.read(hdr, sizeof(hdr)))
 			{
 				IO_RAISE(Annotation, Corrupted, "unexpected end of file");
 			}
-		}
 
-		uint32_t totalLength = ByteStream::uint32(hdr + 10);
-		if (totalLength < 14)
-			IO_RAISE(Annotation, Corrupted, "bad annotation record length");
+			totalLength = ByteStream::uint32(hdr + 10);
+			if (totalLength < 14 || uint64_t(address) + totalLength > srcAnnotSize)
+				IO_RAISE(Annotation, Corrupted, "bad annotation record length");
 
-		mstl::vector<char> annotBuf(totalLength);
-		::memcpy(annotBuf.data(), hdr, sizeof(hdr));
-		if (totalLength > 14)
-		{
-			sys::Lock lock(&m_mutex);
-			if (!m_annotationStream.read(annotBuf.data() + 14, totalLength - 14))
+			annotBuf.resize(totalLength);
+			::memcpy(annotBuf.data(), hdr, sizeof(hdr));
+			if (totalLength > 14 && !m_annotationStream.read(annotBuf.data() + 14, totalLength - 14))
 				IO_RAISE(Annotation, Corrupted, "unexpected end of file");
 		}
 
-		unsigned dstAnnotOffset = destination.m_nextAnnotationOffset;
-		if (!destination.m_annotationStream.write(annotBuf.data(), totalLength))
+		dstAnnotOffset = destination.m_nextAnnotationOffset;
+		destination.m_annotationStream.clear();
+		if (!destination.m_annotationStream.seekp(dstAnnotOffset, mstl::ios_base::beg)
+			|| !destination.m_annotationStream.write(annotBuf.data(), totalLength))
+		{
 			IO_RAISE(Game, Write_Failed, "failed to write annotation data");
-
-		destination.m_annotationMap.container().push_back(
-			AnnotationMap::value_type(dstGameOffset, dstAnnotOffset));
-		destination.m_nextAnnotationOffset += totalLength;
+		}
+		destination.m_annotationStream.flush();
+		hasExportAnnot = true;
 	}
 
 	save::State state = destination.DatabaseCodec::addGame(data, info, DatabaseCodec::Alloc);
 	if (save::isOk(state))
 	{
+		if (hasExportAnnot)
+		{
+			destination.m_annotationMap.container().push_back(
+				AnnotationMap::value_type(dstGameOffset, dstAnnotOffset));
+			destination.m_nextAnnotationOffset += totalLength;
+		}
 		TournamentMap::const_iterator t = m_tournamentMap.find(info.eventEntry());
 		if (t != m_tournamentMap.end() && !destination.gameInfoList().empty())
 		{

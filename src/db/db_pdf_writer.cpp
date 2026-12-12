@@ -567,14 +567,14 @@ PdfWriter::writeDiagram(Board const& board)
 	HPDF_Page_DrawImage(m_page, m_image[Border_BottomLeft],	x,				yTop - 2*bht - 8*ht,	bwd, bht);
 	HPDF_Page_DrawImage(m_page, m_image[Border_BottomRight],x + bwd + 8*wd,	yTop - 2*bht - 8*ht,	bwd, bht);
 
-	// squares, file-major (a1 = 0; a1 is a light square)
+	// squares, file-major (a1 = 0; a1 is a dark square)
 	for (unsigned i = 0; i < 64; ++i)
 	{
 		unsigned file	= i % 8;
 		unsigned rank	= i / 8;	// 0 = rank 1
 
 		piece::ID piece = board.pieceAt(sq::ID(i));
-		bool lite = (file + rank) % 2 == 0;
+		bool lite = (file + rank) % 2 != 0;
 
 		Part part;
 
@@ -586,7 +586,7 @@ PdfWriter::writeDiagram(Board const& board)
 		HPDF_Page_DrawImage(	m_page,
 									m_image[part],
 									x + bwd + file*wd,
-									yTop - bht - (rank + 1)*ht,
+									yTop - bht - (8 - rank)*ht,
 									wd,
 									ht);
 	}

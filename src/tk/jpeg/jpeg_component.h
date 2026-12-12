@@ -22,6 +22,8 @@
 #include "jpeg_base.h"
 #include "jpeg_dct.h"
 
+#include <stddef.h>
+
 namespace JPEG {
 
 class BitStream;
@@ -104,9 +106,10 @@ private:
 	static int const ZigZagOrder[DCTSize];
 
 	// setup
-	void setupBuffers(int pixelsPerRow);
+	void setupBuffers(size_t pixelsPerRow);
 	void setupUnitBuffer(int dataUnitSize);
 	void setupUnitLineBuffer(int numRows);
+	void releaseBuffers();
 
 	// decoding
 	void decodeSequentialDataUnit(JPEGSample* dataUnit);

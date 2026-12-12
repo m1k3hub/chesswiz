@@ -905,7 +905,7 @@ struct TagBinding
 
 TagBinding	g_tagBindings[2];
 unsigned		g_tagCount = 0;
-int			g_markSquare[64];		// mark -> square (0 = off board)
+int			g_markSquare[65];		// mark -> square (-1 = off board)
 
 } // namespace
 
@@ -941,7 +941,10 @@ cql::tagSquare(char const* name)
 	for (unsigned i = 0; i < g_tagCount; ++i)
 	{
 		if (::strcmp(g_tagBindings[i].name, name) == 0)
-			return g_markSquare[g_tagBindings[i].mark];
+		{
+			int mark = g_tagBindings[i].mark;
+			return (mark > 0 && mark <= 64) ? g_markSquare[mark] : -1;
+		}
 	}
 
 	return -1;
@@ -951,7 +954,7 @@ cql::tagSquare(char const* name)
 void
 cql::setMarkSquare(int mark, int square)
 {
-	if (mark > 0 && mark < 64)
+	if (mark > 0 && mark <= 64)
 		g_markSquare[mark] = square;
 }
 
@@ -959,7 +962,7 @@ cql::setMarkSquare(int mark, int square)
 void
 cql::clearMarkSquares()
 {
-	for (unsigned i = 0; i < 64; ++i)
+	for (unsigned i = 0; i <= 64; ++i)
 		g_markSquare[i] = -1;
 }
 
@@ -2265,18 +2268,30 @@ Position::parseRay(Match& match, char const* s, Error& error, cql::board::MatchR
 		return s;
 	}
 
-	s = ::skipSpaces(s);
+	s = ::skipSpaces(s + 1);
 
 	while (*s != ')')
 	{
+		if (*s == '\0')
+		{
+			error = Right_Parenthesis_Expected;
+			return s;
+		}
+
 		Designator designator;
 		s = designator.parse(s, error);
 
-		if (error == No_Error)
+		if (error != No_Error)
 			return s;
 
 		rayp->add(designator);
 		s = ::skipSpaces(s);
+	}
+
+	if (rayp->m_designators.size() < 2)
+	{
+		error = Missing_Parameter;
+		return s;
 	}
 
 	s = ::skipSpaces(s + 1);

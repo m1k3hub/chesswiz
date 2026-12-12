@@ -847,17 +847,31 @@ proc SetFilter {table} {
 	$dlg.reset configure -command [namespace code [list ResetFilter $top]]
 	LanguageChanged(filter) $top
 	wm resizable $dlg no no
+	unset -nocomplain Reply_
 	wm protocol $dlg WM_DELETE_WINDOW [list set [namespace current]::Reply_ cancel]
+	bind $dlg <Destroy> [list apply {{expected win var} {
+		if {$win eq $expected && ![info exists $var]} { set $var cancel }
+	}} $dlg %W [namespace current]::Reply_]
 	wm transient $dlg [winfo toplevel $parent]
 	::util::place $dlg -parent $parent -position center
-	::ttk::grabWindow $dlg
 	wm deiconify $dlg
+	if {[catch { tkwait visibility $dlg }] || ![winfo exists $dlg] || [info exists Reply_]} {
+		if {[winfo exists $dlg]} { destroy $dlg }
+		return
+	}
+	::ttk::grabWindow $dlg
 	focus $general.name
-	tkwait visibility $dlg
 	tkwait variable [namespace current]::Reply_
-	::ttk::releaseGrab $dlg
+	if {[winfo exists $dlg]} {
+		catch { ::ttk::releaseGrab $dlg }
+	} else {
+		catch { ::ttk::RestoreGrab $dlg }
+	}
 
-	if {$Reply_ eq "cancel"} { return [destroy $dlg] }
+	if {![info exists Reply_] || $Reply_ eq "cancel"} {
+		if {[winfo exists $dlg]} { destroy $dlg }
+		return
+	}
 	set Filter(titles) {}
 
 	foreach title $::titlebox::titles(all) {

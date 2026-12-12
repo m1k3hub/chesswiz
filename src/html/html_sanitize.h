@@ -83,7 +83,56 @@ schemeAllowed(mstl::string const& scheme)
 	return	   scheme == "http"		|| scheme == "https"
 			|| scheme == "mailto"	|| scheme == "ftp"
 			|| scheme == "file"		|| scheme == "scidb-game"
-			|| scheme == "scidb-media"	|| scheme == "scidb-ai";
+			|| scheme == "scidb-media"	|| scheme == "scidb-ai"
+			|| scheme == "scidb-open";
+}
+
+
+/// Validate that a `scidb-open:` target is a safe relative path within the
+/// owning release directory (no absolute paths, drive letters, tilde home
+/// expansion, control bytes, or `..` traversal segments).
+inline bool
+isSafeScidbOpenPath(mstl::string const& path)
+{
+	if (path.empty())
+		return false;
+
+	if (path[0] == '/' || path[0] == '\\' || path[0] == '~')
+		return false;
+
+	if (path.size() >= 2
+		&& ((path[0] >= 'a' && path[0] <= 'z') || (path[0] >= 'A' && path[0] <= 'Z'))
+		&& path[1] == ':')
+	{
+		return false;
+	}
+
+	bool hasComponent = false;
+	mstl::string::size_type i = 0;
+
+	while (i < path.size())
+	{
+		mstl::string::size_type start = i;
+
+		while (i < path.size() && path[i] != '/' && path[i] != '\\')
+		{
+			if (unsigned((unsigned char)path[i]) < 0x20)
+				return false;
+			++i;
+		}
+
+		mstl::string::size_type len = i - start;
+
+		if (len == 2 && path[start] == '.' && path[start + 1] == '.')
+			return false;
+		if (len > 0 && !(len == 1 && path[start] == '.'))
+			hasComponent = true;
+
+		if (i < path.size())
+			++i;
+	}
+
+	return hasComponent;
 }
 
 
@@ -106,8 +155,25 @@ public:
 		mstl::string scheme(schemeOf(uri));
 
 		if (!scheme.empty() && !schemeAllowed(scheme))
+		{
 			status = Ref_Dropped;
-		else if (scheme == "http" || scheme == "https" || scheme == "ftp")
+			return;
+		}
+
+		if (scheme == "scidb-open")
+		{
+			mstl::string::size_type colon = uri.find(':');
+			mstl::string target = (colon != mstl::string::npos)
+				? mstl::string(uri, colon + 1, uri.size() - colon - 1)
+				: mstl::string();
+			if (!isSafeScidbOpenPath(target))
+			{
+				status = Ref_Dropped;
+				return;
+			}
+		}
+
+		if (scheme == "http" || scheme == "https" || scheme == "ftp")
 			status = Ref_External;
 		else
 			status = Ref_Kept;
@@ -119,30 +185,35 @@ public:
 protected:
 
 	/// Extract the scheme prefix ("http" of "http://x"); "" if relative.
+	/// Ignores embedded C0 control characters (e.g. tab/CR/LF) and leading
+	/// C0 controls/spaces per WHATWG URL scheme parsing.
 	static mstl::string schemeOf(mstl::string const& uri)
 	{
-		mstl::string::size_type colon = uri.find(':');
+		mstl::string::size_type b = 0;
+		while (b < uri.size() && unsigned((unsigned char)uri[b]) <= 0x20)
+			++b;
 
-		if (colon == mstl::string::npos || colon == 0 || colon > 32)
-			return mstl::string();
-
-		for (mstl::string::size_type i = 0; i < colon; ++i)
+		mstl::string s;
+		for (mstl::string::size_type i = b; i < uri.size(); ++i)
 		{
 			char c = uri[i];
-			if (!(   (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-					|| (i > 0 && (c >= '0' && c <= '9'))
-					|| c == '+' || c == '-' || c == '.'))
+			if (unsigned((unsigned char)c) < 0x20)
+				continue;
+			if (c == ':')
+				return s;
+			if (s.size() >= 32)
+				return mstl::string();
+			if (c >= 'A' && c <= 'Z')
+				s.push_back(char(c + 32));
+			else if ((c >= 'a' && c <= 'z')
+					|| (!s.empty() && (c >= '0' && c <= '9'))
+					|| c == '+' || c == '-' || c == '.')
+				s.push_back(c);
+			else
 				return mstl::string(); // not a scheme — treat as relative
 		}
 
-		mstl::string s(uri, colon);
-		for (mstl::string::size_type i = 0; i < s.size(); ++i)
-		{
-			char c = s[i];
-			if (c >= 'A' && c <= 'Z')
-				s[i] = char(c + 32);
-		}
-		return s;
+		return mstl::string();
 	}
 };
 
@@ -182,7 +253,6 @@ TagPolicy const Policies[] =
 	T("embed",	DropContent,	Attrs_None),
 	T("applet",	DropContent,	Attrs_None),
 	T("frameset",	DropContent,	Attrs_None),
-	T("frame",	DropContent,	Attrs_None),
 	T("noscript",	DropContent,	Attrs_None),
 	T("form",	DropContent,	Attrs_None),
 	T("select",	DropContent,	Attrs_None),
@@ -849,8 +919,9 @@ sanitize(	mstl::string const& raw,
 						valueAlreadyDecoded = true;
 					}
 
-					// browsers strip leading/trailing C0 controls and space before
-					// scheme parsing (" javascript:" is javascript:); do the same
+					// browsers strip leading/trailing C0 controls and space AND
+					// strip internal ASCII tab/LF/CR (and C0 controls) before
+					// scheme parsing ("java\tscript:" is javascript:); do the same
 					{
 						mstl::string::size_type b = 0;
 						mstl::string::size_type e = value.size();
@@ -860,8 +931,14 @@ sanitize(	mstl::string const& raw,
 						while (e > b && unsigned((unsigned char)value[e - 1]) <= 0x20)
 							--e;
 
-						if (b > 0 || e < value.size())
-							value = mstl::string(value, b, e - b);
+						mstl::string cleaned;
+						cleaned.reserve(e - b);
+						for (mstl::string::size_type k = b; k < e; ++k)
+						{
+							if (unsigned((unsigned char)value[k]) >= 0x20)
+								cleaned.push_back(value[k]);
+						}
+						value = cleaned;
 					}
 
 					RefStatus status = Ref_Kept;

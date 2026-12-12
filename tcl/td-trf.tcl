@@ -108,6 +108,7 @@ proc ::td::trf::ToRoundDate {dateStr fallback} {
 }
 proc ::td::trf::Code {p id} {
     if {[dict get $p black] eq ""} {
+        if {![dg $p count_standings 1] || [dg $p points 0] == 0} { return Z }
         if {[dg $p category] eq "pairing-bye"} { return U }
         return [dict get {0 Z 1 H 2 F} [dg $p points 0]]
     }

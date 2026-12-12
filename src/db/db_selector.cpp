@@ -576,7 +576,7 @@ compBackRank(unsigned lhs, unsigned rhs, db::Database const& db)
 	bool lhsIsChess960 = ::variant::isChess960(lhsIdn);
 	bool rhsIsChess960 = ::variant::isChess960(rhsIdn);
 
-	if (lhsIsChess960 == rhsIsChess960)
+	if (lhsIsChess960 && rhsIsChess960)
 		return mstl::compare(chess960::position(lhsIdn), chess960::position(rhsIdn));
 
 	if (!lhsIsChess960 && !rhsIsChess960)
@@ -924,7 +924,7 @@ Selector::sort(Database const& db, attribute::position::ID attr, order::ID order
 			reset(db);
 
 			if (order == order::Descending)
-				reverse(db);
+				reverse(db, db.countPositions());
 			return;
 
 		case attribute::position::BackRank:		func = positions::compBackRank; break;
@@ -941,9 +941,16 @@ Selector::sort(Database const& db, attribute::position::ID attr, order::ID order
 void
 Selector::reverse(Database const& db)
 {
+	reverse(db, db.countGames());
+}
+
+
+void
+Selector::reverse(Database const& db, unsigned numEntries)
+{
 	if (m_sizeOfMap == 0)
 	{
-		unsigned n = db.countGames();
+		unsigned n = numEntries;
 
 		m_map.resize(m_sizeOfMap = n);
 

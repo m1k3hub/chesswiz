@@ -1956,6 +1956,8 @@ Codec::convertFromWindows(mstl::string const& in, mstl::string& out)
 
 		if (c & 0x80)
 		{
+			unsigned uc = c;
+
 			if (c < 0xa8) // otherwise it's identical to Latin-1
 			{
 				static unsigned const CodeTable[128] =
@@ -1967,10 +1969,10 @@ Codec::convertFromWindows(mstl::string const& in, mstl::string& out)
 					0x02a0, 0x00a1, 0x2654, 0x2655, 0x2658, 0x2657, 0x2656, 0x2659, // a0 ... a7
 				};
 
-				c = CodeTable[c - 0x80];
+				uc = CodeTable[c - 0x80];
 			}
 
-			utf8::append(*result, c);
+			utf8::append(*result, uc);
 		}
 		else
 		{
@@ -2146,10 +2148,10 @@ Codec::convertToUtf8(mstl::string const& in, mstl::string& out)
 
 		if (rc == TCL_OK)
 		{
-			out.assign(m_buf, soFar);
+			out.append(m_buf.c_str(), soFar);
 
 			// NOTE: sometimes Tcl_ExternalToUtf() is producing overlong UTF-8 sequences!
-			if (!sys::utf8::validate(m_buf, soFar))
+			if (!sys::utf8::validate(out))
 			{
 				forceValidUtf8(out, Replacement);
 				return false;

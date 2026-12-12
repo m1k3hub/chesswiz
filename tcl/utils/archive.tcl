@@ -49,16 +49,53 @@ proc setInformation {progress msg} {}
 proc logError {msg detail} {}
 
 
+proc SafeEntryPath {destDir fileName} {
+	if {$fileName eq "" || [string index $fileName 0] eq "|"} {
+		return ""
+	}
+	if {[file pathtype $fileName] ne "relative"} {
+		return ""
+	}
+	foreach part [file split $fileName] {
+		if {$part eq ".." || $part eq "" || [string first "\x00" $part] >= 0} {
+			return ""
+		}
+	}
+	set normDest [file normalize $destDir]
+	set normTarget [file normalize [file join $normDest $fileName]]
+	set prefix $normDest
+	if {[string index $prefix end] ne "/"} {
+		append prefix "/"
+	}
+	if {$normTarget eq $normDest || ![string equal -length [string length $prefix] $prefix $normTarget]} {
+		return ""
+	}
+	return $normTarget
+}
+
+
+proc SafeArchivePath {arch} {
+	if {$arch eq "" || [string index $arch 0] eq "|"} {
+		return 0
+	}
+	return 1
+}
+
+
 proc inspect {arch {destDir ""}} {
-	if {[catch {set fd [open $arch "r"]} err]} {
+	if {![SafeArchivePath $arch] || [catch {set fd [open $arch "rb"]} err]} {
 		logError [format $mc::CannotOpenArchive $arch] ""
 		return {}
 	}
-	fconfigure $fd -translation lf
+	fconfigure $fd -translation lf -encoding binary
 	set fileSize [file size $arch]
 	set entries {}
 	set header {}
-	gets $fd line
+	if {[gets $fd line] < 0} {
+		logError [format $mc::NotAnArchive $arch] ""
+		close $fd
+		return {}
+	}
 
 	if {$line ne "iveArch"} {
 		logError [format $mc::NotAnArchive $arch] ""
@@ -70,11 +107,15 @@ proc inspect {arch {destDir ""}} {
 		set destDir [file dirname $arch]
 	}
 
-	gets $fd line
-	while {$line ne "<-- H E A D -->"} {
-		regexp {<([A-Za-z]+)>[ 	]*(.*)} $line _ attr value
-		lappend header [list $attr [string trim $value]]
-		gets $fd line
+	set gotHead 0
+	while {[gets $fd line] >= 0} {
+		if {$line eq "<-- H E A D -->"} {
+			set gotHead 1
+			break
+		}
+		if {[regexp {<([A-Za-z]+)>[ 	]*(.*)} $line _ attr value]} {
+			lappend header [list $attr [string trim $value]]
+		}
 	}
 
 	foreach attr {Format Type} {
@@ -85,37 +126,60 @@ proc inspect {arch {destDir ""}} {
 		}
 	}
 
-	while {[tell $fd] < $fileSize} {
+	while {$gotHead && [tell $fd] < $fileSize} {
 		if {$line ne "<-- H E A D -->"} {
 			logError [format $mc::CorruptedArchive $arch] ""
 			close $fd
 			return {}
 		}
 		set attrs {}
-		unset -nocomplain FileName URI FileSize Size Compression Checksum Modified
-		gets $fd line
-		while {$line ne "<-- D A T A -->"} {
+		set entry [dict create]
+		set gotData 0
+		while {[gets $fd line] >= 0} {
+			if {$line eq "<-- D A T A -->"} {
+				set gotData 1
+				break
+			}
 			lassign {MissingAttribute MissingValue} attr value
 			regexp {<([A-Za-z]+)>[ 	]*(.*)} $line _ attr value
 			set value [string trim $value]
-			set $attr $value
+			if {$attr in {FileName URI FileSize Size Compression Checksum Modified}} {
+				dict set entry $attr $value
+			}
 			if {$attr eq "FileName"} {
-				set value [file join $destDir $value]
+				set safePath [SafeEntryPath $destDir $value]
+				if {$safePath eq ""} {
+					logError [format $mc::CorruptedHeader $arch] ""
+					close $fd
+					return {}
+				}
+				set value $safePath
 			}
 			lappend attrs [list $attr $value]
-			gets $fd line
+		}
+		if {!$gotData} {
+			logError [format $mc::CorruptedArchive $arch] ""
+			close $fd
+			return {}
 		}
 		foreach attr {FileName Size} {
-			if {[lsearch -exact -index 0 $attrs $attr] == -1} {
+			if {![dict exists $entry $attr]} {
 				logError [format $mc::CorruptedHeader $arch] ""
 				close $fd
 				return {}
 			}
 		}
+		set entrySize [dict get $entry Size]
+		if {![string is integer -strict $entrySize] || $entrySize < 0} {
+			logError [format $mc::CorruptedHeader $arch] ""
+			close $fd
+			return {}
+		}
 		lappend entries $attrs
-		seek $fd $Size current
-		gets $fd line
-		gets $fd line
+		seek $fd $entrySize current
+		if {[gets $fd line] < 0 || [gets $fd line] < 0} {
+			break
+		}
 	}
 
 	close $fd
@@ -201,11 +265,11 @@ proc packFiles {arch baseDir sources progress procCompression
 		lappend fileAttrs $attrs
 	}
 
-	if {[catch {set fd [open $arch wb]} err]} {
+	if {![SafeArchivePath $arch] || [catch {set fd [open $arch wb]} err]} {
 		logError [format $mc::CannotCreateFile $arch] ""
 		return -1
 	}
-	fconfigure $fd -translation lf
+	fconfigure $fd -translation lf -encoding binary
 	setMaxTick $progress [expr {$TotalSize + 1}]
 
 	puts $fd "iveArch"
@@ -239,7 +303,7 @@ proc packFiles {arch baseDir sources progress procCompression
 
 		if {![string match http:* $FileName]} {
 			if {[catch {set f [open $PathName rb]} err]} {
-				logError [format $mc::FileNotReadable $f] ""
+				logError [format $mc::FileNotReadable $PathName] ""
 				logError [format $mc::CouldNotCreateArchive $arch] ""
 				close $fd
 				file delete $arch
@@ -257,6 +321,7 @@ proc packFiles {arch baseDir sources progress procCompression
 					set crc 0
 					while {$size < $FileSize} {
 						set data [read $f 65536]
+						if {$data eq ""} { break }
 						incr size [string length $data]
 						set crc [::zlib::crc $data $crc]
 						puts -nonewline $fd $data
@@ -287,11 +352,11 @@ proc packStreams {arch baseDir sources formats compression
 	set fileAttrs {}
 	set fileCount 0
 
-	if {[catch {set fd [open $arch wb]} err]} {
+	if {![SafeArchivePath $arch] || [catch {set fd [open $arch wb]} err]} {
 		logError [format $mc::CannotCreateFile $arch] ""
 		return -1
 	}
-	fconfigure $fd -translation lf
+	fconfigure $fd -translation lf -encoding binary
 
 	puts $fd "iveArch"
 	puts -nonewline $fd "<TotalSize> "
@@ -327,7 +392,8 @@ proc packStreams {arch baseDir sources formats compression
 			puts $fd "<-- D A T A -->"
 
 			lassign [$procWrite $PathName $fd $progress] FileSize Size Checksum
-			incr $TotalSize $FileSize
+			incr TotalSize $FileSize
+			incr fileCount
 
 			foreach attr {FileSize Size Checksum} {
 				seek $fd $offs($FileName,$attr) start
@@ -347,15 +413,19 @@ proc packStreams {arch baseDir sources formats compression
 
 
 proc unpack {arch procGetName progress {destDir ""}} {
-	if {[catch {set fd [open $arch "r"]} err]} {
-		logError [format $mc::CannotCreateFile $arch] ""
+	if {![SafeArchivePath $arch] || [catch {set fd [open $arch "rb"]} err]} {
+		logError [format $mc::CannotOpenArchive $arch] ""
 		return 0
 	}
-	fconfigure $fd -translation lf
+	fconfigure $fd -translation lf -encoding binary
 	set fileSize [file size $arch]
 	set entries {}
-	set header {}
-	gets $fd line
+	set hdr [dict create TotalSize 0]
+	if {[gets $fd line] < 0} {
+		logError [format $mc::NotAnArchive $arch] ""
+		close $fd
+		return 0
+	}
 
 	if {$line ne "iveArch"} {
 		logError [format $mc::NotAnArchive $arch] ""
@@ -363,14 +433,24 @@ proc unpack {arch procGetName progress {destDir ""}} {
 		return 0
 	}
 
-	gets $fd line
-	while {$line ne "<-- H E A D -->"} {
-		regexp {<([A-Za-z]+)>[ 	]*(.*)} $line _ attr value
-		set $attr $value
-		gets $fd line
+	set gotHead 0
+	while {[gets $fd line] >= 0} {
+		if {$line eq "<-- H E A D -->"} {
+			set gotHead 1
+			break
+		}
+		if {[regexp {<([A-Za-z]+)>[ 	]*(.*)} $line _ attr value]} {
+			if {$attr in {TotalSize Count Format Type}} {
+				dict set hdr $attr [string trim $value]
+			}
+		}
 	}
 
-	setMaxTick $progress [expr {$TotalSize + 1}]
+	set totalSize [dict get $hdr TotalSize]
+	if {![string is integer -strict $totalSize] || $totalSize < 0} {
+		set totalSize 0
+	}
+	setMaxTick $progress [expr {$totalSize + 1}]
 
 	if {[string length $destDir] == 0} {
 		set destDir [file dirname $arch]
@@ -378,44 +458,71 @@ proc unpack {arch procGetName progress {destDir ""}} {
 
 	set rc 1
 
-	while {[tell $fd] < $fileSize} {
+	while {$gotHead && [tell $fd] < $fileSize} {
 		if {$line ne "<-- H E A D -->"} {
 			logError [format $mc::CorruptedArchive $arch] ""
 			close $fd
 			return 0
 		}
 		set attrs {}
-		set Compression raw
-		unset -nocomplain FileName URI FileSize Size Checksum Modified
-		gets $fd line
-		while {$line ne "<-- D A T A -->"} {
-			regexp {<([A-Za-z]+)>[ 	]*(.*)} $line _ attr value
-			set $attr $value
-			gets $fd line
+		set entry [dict create Compression raw]
+		set gotData 0
+		while {[gets $fd line] >= 0} {
+			if {$line eq "<-- D A T A -->"} {
+				set gotData 1
+				break
+			}
+			if {[regexp {<([A-Za-z]+)>[ 	]*(.*)} $line _ attr value]} {
+				if {$attr in {FileName URI FileSize Size Compression Checksum Modified}} {
+					dict set entry $attr [string trim $value]
+				}
+			}
+		}
+		if {!$gotData} {
+			logError [format $mc::CorruptedArchive $arch] ""
+			close $fd
+			return 0
 		}
 		foreach attr {FileName Size} {
-			if {![info exists $attr]} {
+			if {![dict exists $entry $attr]} {
 				logError [format $mc::CorruptedHeader $arch] ""
 				close $fd
 				return 0
 			}
 		}
+		set FileName [dict get $entry FileName]
+		set Size [dict get $entry Size]
+		set Compression [dict get $entry Compression]
+		if {![string is integer -strict $Size] || $Size < 0} {
+			logError [format $mc::CorruptedHeader $arch] ""
+			close $fd
+			return 0
+		}
+		set destFilename [SafeEntryPath $destDir $FileName]
+		if {$destFilename eq ""} {
+			logError [format $mc::CorruptedHeader $arch] ""
+			close $fd
+			return 0
+		}
 		setInformation $progress [format $mc::UnpackFile [$procGetName $FileName]]
 		lappend entries $attrs
-		set destFilename [file join $destDir $FileName]
-		if {[info exists URI] && [string match http:* $URI]} {
+		if {[dict exists $entry URI] && [string match http:* [dict get $entry URI]]} {
 			# TODO
 		} else {
 			set dir [file dirname $destFilename]
-			if {![file exists $dir]} { file mkdir $dir }
-			if {[catch {set f [open $destFilename wb]} err]} {
+			if {![file exists $dir] && [catch { file mkdir $dir } err]} {
+				logError [format $mc::CannotCreateFile $destFilename] ""
+				set rc 0
+				seek $fd $Size current
+				tick $progress $Size
+			} elseif {[catch {set f [open $destFilename wb]} err]} {
 				logError [format $mc::CannotCreateFile $destFilename] ""
 				set rc 0
 				seek $fd $Size current 
 				tick $progress $Size
 			} else {
 				set ok 1
-				switch $Compression {
+				switch -- $Compression {
 					zlib {
 						fconfigure $f -buffering none
 						lassign [::zlib::inflate $fd $f $Size [namespace current]::tick $progress] size crc
@@ -424,17 +531,16 @@ proc unpack {arch procGetName progress {destDir ""}} {
 						fconfigure $f -buffering full -buffersize 65536
 						set remaining $Size
 						set crc 0
-						set buf ""
 						while {$remaining > 0} {
 							set data [read $fd [min $remaining 65536]]
+							if {$data eq ""} {
+								logError [format $mc::CorruptedArchive $arch] ""
+								set rc 0
+								set ok 0
+								break
+							}
 							set remaining [expr {$remaining - [string length $data]}]
 							tick $progress [string length $data]
-							switch $Compression {
-								zlib {
-									set data [::zlib::inflate $data $buf]
-									set buf $data
-								}
-							}
 							set crc [::zlib::crc $data $crc]
 							puts -nonewline $f $data
 						}
@@ -452,11 +558,11 @@ proc unpack {arch procGetName progress {destDir ""}} {
 				}
 				close $f
 				if {$ok} {
-					if {[info exists Modified]} {
-						setModTime $destFilename $Modified
+					if {[dict exists $entry Modified]} {
+						setModTime $destFilename [dict get $entry Modified]
 					}
-					if {[info exists Checksum]} {
-						if {$crc != $Checksum} {
+					if {[dict exists $entry Checksum]} {
+						if {$crc != [dict get $entry Checksum]} {
 							logError \
 								[format $mc::ChecksumError $FileName] \
 								[format $mc::ChecksumErrorDetail $destFilename] \
@@ -469,8 +575,9 @@ proc unpack {arch procGetName progress {destDir ""}} {
 				}
 			}
 		}
-		gets $fd line
-		gets $fd line
+		if {[gets $fd line] < 0 || [gets $fd line] < 0} {
+			break
+		}
 	}
 
 	close $fd

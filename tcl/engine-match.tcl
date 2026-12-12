@@ -823,7 +823,16 @@ proc ::enginematch::Pause {} {
 
 	if {!$Priv(running)} { return }
 	set Priv(paused) [expr {!$Priv(paused)}]
-	if {!$Priv(paused)} { NextGame }
+	if {!$Priv(paused)} {
+		set runnerActive 0
+		if {[info exists Priv(runner)] && $Priv(runner) ne "" && [namespace exists "::td::runner::$Priv(runner)"]} {
+			set st [::td::runner::Status $Priv(runner)]
+			if {[dict exists $st active] && [dict get $st active]} {
+				set runnerActive 1
+			}
+		}
+		if {!$runnerActive} { NextGame }
+	}
 	SetupButtons
 }
 
@@ -1292,7 +1301,8 @@ proc ::enginematch::FlagFall {side} {
 	variable mc
 
 	set name [EngineName $side]
-	if {[::playengine::insufficientMaterial [::scidb::pos::fen]]} {
+	set winner [expr {$side eq "w" ? "b" : "w"}]
+	if {![::playengine::hasMatingMaterial [::scidb::pos::fen] $winner]} {
 		EndGame 1/2-1/2 time [format $mc::FlagDraw $name]
 		return
 	}

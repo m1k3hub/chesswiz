@@ -1121,7 +1121,7 @@ ConfigureSlaves(
 	}
 
 	memcpy((void *)&(newSlaves[j]), inserts, sizeof(Slave *)*insertIndex);
-	j += firstOptionArg - 2;
+	j += insertIndex;
 
 	for (i = index; i < pwPtr->numSlaves; i++) {
 	    if (pwPtr->slaves[i] != NULL) {

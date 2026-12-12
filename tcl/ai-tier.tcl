@@ -138,7 +138,7 @@ proc ::ai::tier::rule {request {tools ""}} {
 
 	if {$chars >= [LongLimit]} { return cloud }
 
-	if {[regexp $Prose $request]} { return cloud }
+	if {[regexp -nocase -- $Prose $request]} { return cloud }
 
 	if {$chars > [ShortLimit]} { return "" }
 

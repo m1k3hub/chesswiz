@@ -182,7 +182,7 @@ Mark::parseScidbMark(char const* s)
 	M_REQUIRE(isEmpty());
 	M_REQUIRE(s);
 
-	if (s[0] != '[' && s[1] != '%')
+	if (s[0] != '[' || s[1] != '%')
 		return s;
 
 	char const* p = s + 2;
@@ -190,20 +190,29 @@ Mark::parseScidbMark(char const* s)
 	switch (p[0])
 	{
 		case 'a':	// "arrow"
-			m_command = mark::Draw;
-			m_type = mark::Arrow;
-			p = parseScidFormat(::skipSpaces(p + 6));
+			if (::strncmp(p, "arrow", 5) == 0 && ::isspace(static_cast<unsigned char>(p[5])))
+			{
+				m_command = mark::Draw;
+				m_type = mark::Arrow;
+				p = parseScidFormat(::skipSpaces(p + 6));
+			}
 			break;
 
 		case 'm':	// "mark"
-			m_command = mark::Draw;
-			m_type = mark::Full;
-			p = parseScidFormat(::skipSpaces(p + 5));
+			if (::strncmp(p, "mark", 4) == 0 && ::isspace(static_cast<unsigned char>(p[4])))
+			{
+				m_command = mark::Draw;
+				m_type = mark::Full;
+				p = parseScidFormat(::skipSpaces(p + 5));
+			}
 			break;
 
 		case 'd':	// "draw"
-			m_command = mark::Draw;
-			p = parsePgnFormat(::skipSpaces(p + 5));
+			if (::strncmp(p, "draw", 4) == 0 && ::isspace(static_cast<unsigned char>(p[4])))
+			{
+				m_command = mark::Draw;
+				p = parsePgnFormat(::skipSpaces(p + 5));
+			}
 			break;
 	}
 
@@ -232,6 +241,8 @@ char const*
 Mark::parseScidFormat(char const* s)
 {
 	m_square1 = ::parseSquare(s);
+	if (m_square1 == sq::Null)
+		return s;
 	s = ::skipSpaces(s + 2);
 
 	if (::isalpha(s[0]) && ::isdigit(s[1]))
@@ -268,6 +279,8 @@ Mark::parsePgnFormat(char const* s)
 		s = parseType(s);
 
 	m_square1 = ::parseSquare(s);
+	if (m_square1 == sq::Null)
+		return s;
 	s += 2;
 
 	if (s[0] == ',' && ::isalpha(s[1]) && ::isdigit(s[2]))
@@ -362,6 +375,9 @@ Mark::parseChessBaseMark(char const* s, mark::Type type)
 	M_REQUIRE(s);
 
 	s = ::skipSpaces(s);
+
+	if (!*s)
+		return s;
 
 	switch (*s)
 	{

@@ -449,13 +449,17 @@ TournamentTable::buildList(Database const& db, Filter const& gameFilter)
 		NamebasePlayer const*	blackPlayer = info.playerEntry(color::Black);
 
 		Player* wPlayer = m_playerMap[whitePlayer->id()];
-		Player* bPlayer = m_playerMap[blackPlayer->id()];
 
 		if (wPlayer == 0)
 		{
 			wPlayer = new Player(whitePlayer, m_playerMap.size() - 1);
 			m_playerMap.replace(PlayerMap::value_type(whitePlayer->id(), wPlayer));
 		}
+
+		Player* bPlayer = (whitePlayer->id() == blackPlayer->id())
+			? wPlayer
+			: m_playerMap[blackPlayer->id()];
+
 		if (bPlayer == 0)
 		{
 			bPlayer = new Player(blackPlayer, m_playerMap.size() - 1);
@@ -724,7 +728,7 @@ TournamentTable::computePerformance()
 		unsigned round;
 
 		if (ngames == 0)
-			round = 1u << (i - 1);
+			round = (i - 1 < 16) ? (1u << (i - 1)) : m_lastRound;
 		else if (mstl::is_pow_2(ngames))
 			round = mstl::bf::msb_index(ngames) + 1;
 		else
@@ -856,6 +860,7 @@ TournamentTable::computeTiebreaks()
 		unsigned highestScore			= 0;
 		unsigned secondHighestScore	= 0;
 		unsigned progressiveScore		= 0;
+		unsigned oppCount					= 0;
 
 		used.reset();
 
@@ -870,14 +875,32 @@ TournamentTable::computeTiebreaks()
 
 			if (!used.test_and_set(opponent->ranking))
 			{
-				player->tiebreak[Buchholz] += oppScore;
-				player->tiebreak[MedianBuchholz] += opponent->medianScore;
-				player->tiebreak[ModifiedMedianBuchholz] += opponent->medianScore;
+				unsigned med = opponent->medianScore;
 
-				secondLowestScore = mstl::min(secondLowestScore, lowestScore);
-				secondHighestScore = mstl::max(secondHighestScore, highestScore);
-				lowestScore = mstl::min(lowestScore, oppScore);
-				highestScore = mstl::max(highestScore, oppScore);
+				++oppCount;
+				player->tiebreak[Buchholz] += oppScore;
+				player->tiebreak[MedianBuchholz] += med;
+				player->tiebreak[ModifiedMedianBuchholz] += med;
+
+				if (med < lowestScore)
+				{
+					secondLowestScore = lowestScore;
+					lowestScore = med;
+				}
+				else if (med < secondLowestScore)
+				{
+					secondLowestScore = med;
+				}
+
+				if (med > highestScore)
+				{
+					secondHighestScore = highestScore;
+					highestScore = med;
+				}
+				else if (med > secondHighestScore)
+				{
+					secondHighestScore = med;
+				}
 			}
 
 			switch (int(clash->result))
@@ -916,26 +939,37 @@ TournamentTable::computeTiebreaks()
 		if (!particular.test(player->ranking))
 			player->tiebreak[ParticularResult] = ::InvalidScore;
 
-		if (lowestScore != ::InvalidScore)
+		auto satSub = [](unsigned& dst, unsigned sub) {
+			dst = (dst > sub) ? (dst - sub) : 0;
+		};
+
+		if (oppCount >= 2 && lowestScore != ::InvalidScore)
 		{
-			player->tiebreak[MedianBuchholz] -= lowestScore + highestScore;
+			satSub(player->tiebreak[MedianBuchholz], lowestScore + highestScore);
 
-			if (nrounds >= 9 && secondLowestScore != ::InvalidScore)
-				player->tiebreak[MedianBuchholz] -= secondLowestScore + secondHighestScore;
+			if (nrounds >= 9 && oppCount >= 4 && secondLowestScore != ::InvalidScore)
+				satSub(player->tiebreak[MedianBuchholz], secondLowestScore + secondHighestScore);
+		}
+		else if (oppCount > 0)
+		{
+			player->tiebreak[MedianBuchholz] = 0;
+		}
 
+		if (oppCount >= 1 && lowestScore != ::InvalidScore)
+		{
 			if (player->score[Traditional] > nrounds)
 			{
-				player->tiebreak[ModifiedMedianBuchholz] -= lowestScore;
+				satSub(player->tiebreak[ModifiedMedianBuchholz], lowestScore);
 
-				if (nrounds >= 9 && secondLowestScore != ::InvalidScore)
-					player->tiebreak[ModifiedMedianBuchholz] -= secondLowestScore;
+				if (nrounds >= 9 && oppCount >= 2 && secondLowestScore != ::InvalidScore)
+					satSub(player->tiebreak[ModifiedMedianBuchholz], secondLowestScore);
 			}
 			else if (player->score[Traditional] < nrounds)
 			{
-				player->tiebreak[ModifiedMedianBuchholz] -= highestScore;
+				satSub(player->tiebreak[ModifiedMedianBuchholz], highestScore);
 
-				if (nrounds >= 9)
-					player->tiebreak[ModifiedMedianBuchholz] -= secondHighestScore;
+				if (nrounds >= 9 && oppCount >= 2)
+					satSub(player->tiebreak[ModifiedMedianBuchholz], secondHighestScore);
 			}
 		}
 	}
@@ -1330,14 +1364,11 @@ TournamentTable::emitCrossTable(TeXt::Receptacle& receptacle, bool isScheveninge
 
 		if (player->group == 0 || !isScheveningen)
 		{
-			int8_t resultList[size][m_parity];
-			unsigned indices[size][m_parity];
+			mstl::vector<int8_t> resultList(size_t(size) * m_parity, -1);
+			mstl::vector<unsigned> indices(size_t(size) * m_parity, 0);
 			unsigned n = player->clashList.size();
 			unsigned parity = 0;
 			unsigned prevOppId = mstl::numeric_limits<unsigned>::max();
-
-			::memset(resultList, -1, size*m_parity);
-			::memset(indices, 0, size*m_parity*sizeof(indices[0][0]));
 
 			for (unsigned k = 0; k < n; ++k)
 			{
@@ -1354,7 +1385,6 @@ TournamentTable::emitCrossTable(TeXt::Receptacle& receptacle, bool isScheveninge
 				if (oppId == prevOppId)
 				{
 					++parity;
-					M_ASSERT(parity < m_parity);
 				}
 				else
 				{
@@ -1362,8 +1392,11 @@ TournamentTable::emitCrossTable(TeXt::Receptacle& receptacle, bool isScheveninge
 					parity = 0;
 				}
 
-				resultList[oppId][parity] = player->resultScore(clash);
-				indices[oppId][parity] = clash->gameIndex + 1;
+				if (oppId < size && parity < m_parity)
+				{
+					resultList[size_t(oppId) * m_parity + parity] = player->resultScore(clash);
+					indices[size_t(oppId) * m_parity + parity] = clash->gameIndex + 1;
+				}
 			}
 
 			List row(new ListToken);
@@ -1375,7 +1408,7 @@ TournamentTable::emitCrossTable(TeXt::Receptacle& receptacle, bool isScheveninge
 				row->append(cell);
 
 				for (unsigned j = 0; j < m_parity; ++j)
-					cell->append(resultList[k][j], indices[k][j]);
+					cell->append(resultList[size_t(k) * m_parity + j], indices[size_t(k) * m_parity + j]);
 			}
 		}
 	}
@@ -1503,7 +1536,10 @@ TournamentTable::emitKnockoutTable(TeXt::Receptacle& receptacle, KnockoutOrder o
 
 	for (unsigned round = m_maxRound; round > 0; --round)
 	{
-		ClashList slots(1u << (m_maxRound - round + m_lastRound - 1), nullptr);
+		unsigned shift = (m_maxRound - round) + (m_lastRound > 0 ? m_lastRound - 1 : 0);
+		if (shift >= 16)
+			break;
+		ClashList slots(1u << shift, nullptr);
 		unsigned r = mstl::div4(slots.size());
 
 		used.reset();

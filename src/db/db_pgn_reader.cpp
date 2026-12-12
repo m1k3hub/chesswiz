@@ -1675,10 +1675,19 @@ PgnReader::filterFinalComments()
 	if (m_modification == Raw)
 		return;
 
-	for (Comments::iterator j = m_comments.begin(); j != m_comments.end(); ++j)
+	for (Comments::iterator j = m_comments.begin(); j != m_comments.end(); )
 	{
 		if (!parseFinalComment(j->content()))
-			j = m_comments.erase(j) - 1;
+		{
+			unsigned idx = unsigned(j - m_comments.begin());
+			j = m_comments.erase(j);
+			if (idx < m_postIndex)
+				--m_postIndex;
+		}
+		else
+		{
+			++j;
+		}
 	}
 }
 
@@ -1700,9 +1709,10 @@ PgnReader::putMove(bool lastMove)
 				{
 					filterFinalComments();
 					if (m_postIndex > m_comments.size())
-						--m_postIndex;
+						m_postIndex = m_comments.size();
 				}
-				::join(m_comments.begin(), m_comments.begin() + m_postIndex);
+				if (m_postIndex > 1)
+					::join(m_comments.begin(), m_comments.begin() + m_postIndex);
 
 				if (m_postIndex == m_comments.size())
 				{
@@ -1723,7 +1733,12 @@ PgnReader::putMove(bool lastMove)
 				else if (m_comments.size() - m_postIndex > 1 && m_modification == Raw)
 				{
 					::join(m_comments.begin() + m_postIndex, m_comments.end() - 1);
-					consumer().putMove(m_move, m_annotation, m_comments[0], m_comments[m_postIndex], m_marks);
+					consumer().putMove(
+						m_move,
+						m_annotation,
+						m_postIndex > 0 ? m_comments[0] : Comment(),
+						m_comments[m_postIndex],
+						m_marks);
 					if (!m_comments.back().isEmpty())
 						consumer().putTrailingComment(m_comments.back());
 					m_comments.clear();
@@ -1731,7 +1746,12 @@ PgnReader::putMove(bool lastMove)
 				else
 				{
 					::join(m_comments.begin() + m_postIndex, m_comments.end());
-					consumer().putMove(m_move, m_annotation, m_comments[0], m_comments[m_postIndex], m_marks);
+					consumer().putMove(
+						m_move,
+						m_annotation,
+						m_postIndex > 0 ? m_comments[0] : Comment(),
+						m_comments[m_postIndex],
+						m_marks);
 					m_comments.clear();
 				}
 			}

@@ -730,13 +730,7 @@ Database::compact(util::Progress& progress)
 
 		if (info.isDeleted())
 		{
-			m_namebases(Namebase::Player).decrRef(info.playerEntry(color::White));
-			m_namebases(Namebase::Player).decrRef(info.playerEntry(color::Black));
-			m_namebases(Namebase::Site).decrRef(info.eventEntry()->site());
-			m_namebases(Namebase::Event).decrRef(info.eventEntry());
-
-			if (NamebaseEntry* annotator = info.annotatorEntry())
-				m_namebases(Namebase::Annotator).decrRef(annotator);
+			info.reset(m_namebases);
 		}
 		else
 		{

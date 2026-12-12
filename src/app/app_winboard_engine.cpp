@@ -984,12 +984,12 @@ winboard::Engine::parseFeatures(char const* msg)
 			case 'm':
 				if (::strncmp(key, "myname=", 7) == 0)
 				{
-					if (val[0] == '"' && end[-1] == '"')
+					if (end - val >= 2 && val[0] == '"' && end[-1] == '"')
 					{
 						mstl::string identifier(val + 1, end - 1);
 						setIdentifier(identifier);
 						m_identifierDetected = true;
-						detectFeatures(mstl::string(val + 1, end - val));
+						detectFeatures(identifier);
 
 						if (isProbing() && detectShortName(identifier))
 							m_shortNameDetected = true;
@@ -1020,7 +1020,7 @@ winboard::Engine::parseFeatures(char const* msg)
 						break;
 
 					case 'i':
-						if (::strncmp(key, "pong=", 5) == 0)
+						if (::strncmp(key, "ping=", 5) == 0)
 						{
 							m_featurePing = *val == '1';
 //							accept = true;
@@ -1236,7 +1236,7 @@ winboard::Engine::parseAnalysis(mstl::string const& msg)
 				else
 				{
 					stopAnalysis(false);
-					error(msg.substr(15));
+					error(msg.substr(14));
 				}
 
 				return;
@@ -1254,7 +1254,7 @@ winboard::Engine::parseAnalysis(mstl::string const& msg)
 void
 winboard::Engine::parseInfo(mstl::string const& msg)
 {
-	int			score;
+	int			score = 0;
 	unsigned		depth;
 	char const	*s;
 

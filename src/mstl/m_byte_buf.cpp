@@ -112,7 +112,20 @@ Codec::compress(unsigned src_bytes, byte const* data)
 
 	if (src_bytes >= Min_Size_Reduction)
 	{
-		byte buffer[src_bytes + 8];
+		struct HeapBufGuard
+		{
+			byte* ptr;
+			explicit HeapBufGuard(byte* p) : ptr(p) {}
+			~HeapBufGuard() { delete [] ptr; }
+		private:
+			HeapBufGuard(HeapBufGuard const&);
+			HeapBufGuard& operator=(HeapBufGuard const&);
+		};
+
+		enum { Stack_Buf_Size = 4096 };
+		byte stackBuf[Stack_Buf_Size];
+		HeapBufGuard heapBuf((size_t(src_bytes) + 8 > Stack_Buf_Size) ? new byte[size_t(src_bytes) + 8] : 0);
+		byte* buffer = heapBuf.ptr ? heapBuf.ptr : stackBuf;
 		byte prev_literal = 0;
 
 		byte const* src = data;
@@ -206,7 +219,7 @@ Codec::uncompress(byte_buf const& buf, byte* dst, unsigned dst_bytes)
 	if (*buf.data() == Flag_Copied)
 	{
 		M_ASSERT(dst_bytes + 1 == buf.size());
-		::memcpy(dst, buf.data() + 1, mstl::min(buf.size(), byte_buf::size_type(dst_bytes)));
+		::memcpy(dst, buf.data() + 1, mstl::min(buf.size() - 1, byte_buf::size_type(dst_bytes)));
 		return;
 	}
 

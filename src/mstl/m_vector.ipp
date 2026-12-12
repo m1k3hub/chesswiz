@@ -423,6 +423,8 @@ vector<T>::reserve(size_type n)
 
 	memblock<T> block(memblock<T>::compute_capacity(capacity(), n, 4));
 	block.m_finish = mstl::uninitialized_move(this->m_start, this->m_finish, block.m_start);
+	if (!is_movable<T>::value)
+		mstl::bits::destroy(this->m_start, this->m_finish);
 	block.swap(*this);
 }
 
@@ -437,6 +439,8 @@ vector<T>::reserve_exact(size_type n)
 
 	memblock<T> block(n);
 	block.m_finish = mstl::uninitialized_move(this->m_start, this->m_finish, block.m_start);
+	if (!is_movable<T>::value)
+		mstl::bits::destroy(this->m_start, this->m_finish);
 	block.swap(*this);
 }
 
@@ -484,6 +488,8 @@ vector<T>::shrink(size_type n)
 		memblock<T> block(n);
 		mstl::bits::destroy(this->m_finish - k, this->m_finish);
 		block.m_finish = mstl::uninitialized_move(this->m_start, this->m_start + n, block.m_start);
+		if (!is_movable<T>::value)
+			mstl::bits::destroy(this->m_start, this->m_start + n);
 		block.swap(*this);
 	}
 }
@@ -494,7 +500,7 @@ void
 vector<T>::release()
 {
 	mstl::bits::destroy(pointer(begin()), pointer(end()));
-	delete this->m_start;
+	::operator delete(this->m_start);
 	this->m_start = this->m_finish = this->m_end_of_storage = 0;
 }
 
@@ -652,6 +658,8 @@ vector<T>::insert(iterator position, Iterator first, Iterator last)
 		this->m_finish = mstl::uninitialized_move(block.m_start, pointer(position), this->m_start);
 		this->m_finish = mstl::uninitialized_copy(first, last, this->m_finish);
 		this->m_finish = mstl::uninitialized_move(pointer(position), block.m_finish, this->m_finish);
+		if (!is_movable<T>::value)
+			mstl::bits::destroy(block.m_start, block.m_finish);
 	}
 }
 
@@ -672,11 +680,12 @@ vector<T>::fill_insert(iterator position, size_type n, const_reference value)
 		{
 			if (is_movable<T>::value)
 			{
+				value_type copy(value);
 				::memmove(	static_cast<void*>(pointer(position) + n),
 								pointer(position),
 								mstl::distance(position, end())*sizeof(value_type));
 				this->m_finish += n;
-				mstl::fill_n(pointer(position), n, value);
+				mstl::uninitialized_fill_n(pointer(position), n, copy);
 			}
 			else
 			{
@@ -705,6 +714,8 @@ vector<T>::fill_insert(iterator position, size_type n, const_reference value)
 		this->m_finish = mstl::uninitialized_move(block.m_start, pointer(position), this->m_start);
 		this->m_finish = mstl::uninitialized_fill_n(this->m_finish, n, value);
 		this->m_finish = mstl::uninitialized_move(pointer(position), block.m_finish, this->m_finish);
+		if (!is_movable<T>::value)
+			mstl::bits::destroy(block.m_start, block.m_finish);
 	}
 }
 
@@ -740,6 +751,8 @@ vector<T>::insert_aux(iterator position, const_reference value)
 		this->m_finish = mstl::uninitialized_move(block.m_start, pointer(position), this->m_start);
 		mstl::bits::construct(this->m_finish++, value);
 		this->m_finish = mstl::uninitialized_move(pointer(position), block.m_finish, this->m_finish);
+		if (!is_movable<T>::value)
+			mstl::bits::destroy(block.m_start, block.m_finish);
 	}
 }
 
@@ -803,7 +816,7 @@ vector<T>::operator+=(vector const& v)
 #if HAVE_C11_MOVE_CONSTRCUTOR_AND_ASSIGMENT_OPERATOR
 
 template <typename T>
-inline vector<T>::vector(vector&& v) : memblock<T>(mstl::move(*this)) {}
+inline vector<T>::vector(vector&& v) : memblock<T>(mstl::move(v)) {}
 
 
 template <typename T>
@@ -811,7 +824,11 @@ inline
 vector<T>&
 vector<T>::operator=(vector&& v)
 {
-	static_cast<memblock<T>&>(*this) = mstl::move(*this);
+	if (this != &v)
+	{
+		release();
+		this->swap(v);
+	}
 	return *this;
 }
 

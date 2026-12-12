@@ -52,16 +52,6 @@ inline int div4 (int v) { return v >> 2; }
 
 inline int div_round_up(int x, int y) { return (x + y - 1)/y; }
 
-int
-align_up(int value, int alignment)
-{
-	if (alignment == 0)
-		return value;
-
-	int m = value % alignment;
-	return m ? value + alignment - m : value;
-}
-
 } // namespace
 
 
@@ -92,7 +82,7 @@ Component::Component(int id,
 	,m_blocksPerCol(::div_round_up(imageWidth, m_horzFreq*DCTWidth)*m_horzFreq)
 	,m_rowsPerMCU(maxVertFrequency*DCTWidth)
 	,m_outRowsPerMCU(maxVertFrequency*m_vertSampling*DCTWidth)
-	,m_samplesPerRow(::align_up((m_usefulDataUnitCols*DCTWidth)/m_horzSampling, DCTWidth))
+	,m_samplesPerRow(m_blocksPerCol*DCTWidth)
 	,m_eobRun(0)
 	,m_lastDCValue(0)
 	,m_spectralSelectionStart(0)
@@ -107,6 +97,7 @@ Component::Component(int id,
 	,m_upsampleMethod(0)
 	,m_upsampledRows(0)
 	,m_dataUnits(0)
+	,m_dataUnitRowsBuffer(0)
 	,m_dataUnitsBuffer(0)
 	,m_sampleRows(0)
 	,m_sampleRowsBuffer(0)
@@ -125,7 +116,15 @@ Component::Component(int id,
 		throw Exception("fractional sampling not supported");
 	}
 
-	setupBuffers(m_usefulDataUnitCols*DCTWidth*m_horzSampling);
+	try
+	{
+		setupBuffers(size_t(m_samplesPerRow)*size_t(m_horzSampling));
+	}
+	catch (...)
+	{
+		releaseBuffers();
+		throw;
+	}
 
 	if (m_horzSampling == 1 && m_vertSampling == 1)
 	{
@@ -200,24 +199,31 @@ Component::setup(	JPEGSample const quantValues[DCTSize],
 
 Component::~Component()
 {
-	delete [] m_upsampledRows;
-	delete [] m_dataUnits;
-	delete [] m_dataUnitRowsBuffer;
-	delete [] m_dataUnitsBuffer;
-	delete [] m_sampleRows;
-	delete [] m_sampleRowsBuffer;
-	delete [] m_sampleColsBuffer;
-	delete [] m_sampleBuffer;
-	delete [] m_upsampleBuffer;
+	releaseBuffers();
+}
+
+
+void
+Component::releaseBuffers()
+{
+	delete [] m_upsampledRows;		m_upsampledRows = 0;
+	delete [] m_dataUnits;			m_dataUnits = 0;
+	delete [] m_dataUnitRowsBuffer;	m_dataUnitRowsBuffer = 0;
+	delete [] m_dataUnitsBuffer;	m_dataUnitsBuffer = 0;
+	delete [] m_sampleRows;			m_sampleRows = 0;
+	delete [] m_sampleRowsBuffer;	m_sampleRowsBuffer = 0;
+	delete [] m_sampleColsBuffer;	m_sampleColsBuffer = 0;
+	delete [] m_sampleBuffer;		m_sampleBuffer = 0;
+	delete [] m_upsampleBuffer;		m_upsampleBuffer = 0;
 }
 
 
 void
 Component::setupUnitLineBuffer(int numRows)
 {
-	int rowSize = m_samplesPerRow*DCTWidth;
+	size_t rowSize = size_t(m_samplesPerRow)*size_t(DCTWidth);
 
-	m_sampleBuffer = new JPEGSample[numRows*rowSize];
+	m_sampleBuffer = new JPEGSample[size_t(numRows)*rowSize];
 
 	JPEGSample***	sampleRowsBuffer	= m_sampleRowsBuffer;
 	JPEGSample**	sampleColsBuffer	= m_sampleColsBuffer;
@@ -266,10 +272,11 @@ Component::setupUnitBuffer(int dataUnitSize)
 
 	if (m_progressive)
 	{
-		::memset(m_dataUnitsBuffer, 0, m_blocksPerRow*m_blocksPerCol*DataUnitSize*sizeof(JPEGSample));
+		size_t totalSamples = size_t(m_blocksPerRow)*size_t(m_blocksPerCol)*size_t(DataUnitSize);
+		::memset(m_dataUnitsBuffer, 0, totalSamples*sizeof(JPEGSample));
 
 		JPEGSample* p = m_dataUnitsBuffer;
-		JPEGSample* e = p + m_blocksPerRow*m_blocksPerCol*DataUnitSize;
+		JPEGSample* e = p + totalSamples;
 
 		for ( ; p < e; p += DataUnitSize)
 			setDCOnly(p);
@@ -282,32 +289,81 @@ Component::setupUnitBuffer(int dataUnitSize)
 
 
 void
-Component::setupBuffers(int pixelsPerRow)
+Component::setupBuffers(size_t pixelsPerRow)
 {
-	int numDataUnits = m_blocksPerRow*m_blocksPerCol;
+	if (m_blocksPerRow <= 0 || m_blocksPerCol <= 0 || m_outRowsPerMCU <= 0 || m_samplesPerRow <= 0)
+		throw Exception("empty image");
 
-	m_upsampledRows		= new JPEGSample*[m_outRowsPerMCU];
-	m_sampleRows			= new JPEGSample***[m_blocksPerRow];
-	m_dataUnits				= new JPEGSample**[m_blocksPerRow];
+	size_t const maxSize = ~size_t(0);
+	size_t const MaxComponentBytes = 256u*1024u*1024u;
+
+	size_t const blocksPerRow = size_t(m_blocksPerRow);
+	size_t const blocksPerCol = size_t(m_blocksPerCol);
+
+	if (blocksPerRow > maxSize/blocksPerCol)
+		throw Exception("image dimensions too large");
+
+	size_t const numDataUnits = blocksPerRow*blocksPerCol;
+
+	if (m_progressive && numDataUnits > maxSize/size_t(DataUnitSize))
+		throw Exception("image dimensions too large");
+	if (numDataUnits > maxSize/size_t(DCTWidth))
+		throw Exception("image dimensions too large");
+
+	size_t const dataUnitsCount = m_progressive ? numDataUnits*size_t(DataUnitSize) : size_t(DataUnitSize);
+	size_t const sampleColsCount = numDataUnits*size_t(DCTWidth);
+	int const unitLineRows = ::min(m_blocksPerRow, m_vertFreq);
+	size_t const sampleBufCount = size_t(unitLineRows)*size_t(m_samplesPerRow)*size_t(DCTWidth);
+	bool const needUpsample = m_horzSampling > 1 || m_vertSampling > 1 + (m_fancyUpsampling ? 0 : 1);
+	size_t const upsampleRows = size_t(m_fancyUpsampling ? m_outRowsPerMCU : m_rowsPerMCU);
+
+	if (needUpsample && upsampleRows > 0 && pixelsPerRow > maxSize/upsampleRows)
+		throw Exception("image dimensions too large");
+
+	size_t const upsampleCount = needUpsample ? pixelsPerRow*upsampleRows : 0;
+
+	if (   numDataUnits > MaxComponentBytes/sizeof(JPEGSample*)
+		|| sampleColsCount > MaxComponentBytes/sizeof(JPEGSample*)
+		|| dataUnitsCount > MaxComponentBytes/sizeof(JPEGSample)
+		|| sampleBufCount > MaxComponentBytes/sizeof(JPEGSample)
+		|| upsampleCount > MaxComponentBytes/sizeof(JPEGSample))
+	{
+		throw Exception("image buffer size too large");
+	}
+
+	size_t const totalBytes =
+		  size_t(m_outRowsPerMCU)*sizeof(JPEGSample*)
+		+ blocksPerRow*sizeof(JPEGSample***)
+		+ blocksPerRow*sizeof(JPEGSample**)
+		+ numDataUnits*sizeof(JPEGSample*)
+		+ dataUnitsCount*sizeof(JPEGSample)
+		+ numDataUnits*sizeof(JPEGSample**)
+		+ sampleColsCount*sizeof(JPEGSample*)
+		+ sampleBufCount*sizeof(JPEGSample)
+		+ upsampleCount*sizeof(JPEGSample);
+
+	if (totalBytes > MaxComponentBytes)
+		throw Exception("image buffer size too large");
+
+	m_upsampledRows		= new JPEGSample*[size_t(m_outRowsPerMCU)];
+	m_sampleRows			= new JPEGSample***[blocksPerRow];
+	m_dataUnits				= new JPEGSample**[blocksPerRow];
 
 	m_dataUnitRowsBuffer	= new JPEGSample*[numDataUnits];
-	m_dataUnitsBuffer		= new JPEGSample[m_progressive ? numDataUnits*DataUnitSize : DataUnitSize];
+	m_dataUnitsBuffer		= new JPEGSample[dataUnitsCount];
 
 	m_sampleRowsBuffer	= new JPEGSample**[numDataUnits];
-	m_sampleColsBuffer	= new JPEGSample*[numDataUnits*DCTWidth];
+	m_sampleColsBuffer	= new JPEGSample*[sampleColsCount];
 
-	setupUnitLineBuffer(::min(m_blocksPerRow, m_vertFreq));
+	setupUnitLineBuffer(unitLineRows);
 	setupUnitBuffer(m_progressive ? DataUnitSize : 0);
 
 #if !defined(NDEBUG) && !defined(__OPTIMIZE__)
-	::memset(m_upsampledRows, 0, m_outRowsPerMCU*sizeof(m_upsampledRows[0]));
+	::memset(m_upsampledRows, 0, size_t(m_outRowsPerMCU)*sizeof(m_upsampledRows[0]));
 #endif
 
-	if (m_horzSampling > 1 || m_vertSampling > 1 + (m_fancyUpsampling ? 0 : 1))
-	{
-		int rowsPerMCU = m_fancyUpsampling ? m_outRowsPerMCU : m_rowsPerMCU;
-		m_upsampleBuffer = new JPEGSample[pixelsPerRow*rowsPerMCU];
-	}
+	if (needUpsample)
+		m_upsampleBuffer = new JPEGSample[upsampleCount];
 }
 
 
@@ -360,6 +416,9 @@ Component::readBits(int n)
 	if (n == 0)
 		return 0;
 
+	if (n < 0 || n > 15)
+		throw CorruptScanData;
+
 	assert(n <= m_bitStream.MaxBits);
 
 	if (m_bitStream.fetchBits(n) < n)
@@ -375,6 +434,9 @@ Component::readExtendedBits(int n)
 	if (n == 0)
 		return 0;
 
+	if (n < 0 || n > 15)
+		throw CorruptScanData;
+
 	assert(n <= m_bitStream.MaxBits);
 
 	if (m_bitStream.fetchBits(n) < n)
@@ -389,8 +451,8 @@ Component::readExtendedBits(int n)
 void
 Component::decodeDataUnit(int duRow, int duCol, Mode mode, bool useful)
 {
-	assert(duRow < m_blocksPerRow);
-	assert(duCol < m_blocksPerCol);
+	if (duRow < 0 || duRow >= m_blocksPerRow || duCol < 0 || duCol >= m_blocksPerCol)
+		throw InternalError;
 
 	JPEGSample*	dataUnit	= m_dataUnits[duRow][duCol];
 
@@ -410,7 +472,7 @@ Component::decodeDataUnit(int duRow, int duCol, Mode mode, bool useful)
 Component::State
 Component::processMCU(int mcuRow, int mcuCol, Mode mode, bool interleaved)
 {
-	assert(m_decodingMethod);
+	assert(mode != Decode || m_decodingMethod);
 
 	State rc = Ok;
 
@@ -424,10 +486,10 @@ Component::processMCU(int mcuRow, int mcuCol, Mode mode, bool interleaved)
 			for (int y = 0; y < m_vertFreq; ++y, ++duRow)
 			{
 				int	duCol		= duColOffs;
-				bool	useful	= duRow < m_usefulDataUnitRows;
+				bool	useful	= duRow < m_usefulNoninterleavedRows && duRow < m_blocksPerRow;
 
 				for (int x = 0; x < m_horzFreq; ++x, ++duCol)
-					decodeDataUnit(duRow, duCol, mode, useful && duCol < m_usefulDataUnitCols);
+					decodeDataUnit(duRow, duCol, mode, useful && duCol < m_usefulNoninterleavedCols && duCol < m_blocksPerCol);
 			}
 		}
 		else

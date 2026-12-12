@@ -524,7 +524,7 @@ Board::hashHoldingChanged(piece::ID piece, Byte count)
 	}
 	else
 	{
-		m_hash ^= mstl::bf::rotate_left(rand64::Holding[piece], count - 1);
+		m_hash ^= rand64::Holding[piece];
 	}
 }
 
@@ -2048,10 +2048,15 @@ Board::longCastlingWhiteIsLegal() const
 	if (allSquaresBetween(bsq, esq) & ~set1Bit(ksq) & ~set1Bit(rsq) & m_occupied)
 		return false;
 
-	for (Square s = ksq; s >= c1; --s)
 	{
-		if (isAttackedBy(Black, s))
-			return false;
+		Square lo = mstl::min(ksq, Square(c1));
+		Square hi = mstl::max(ksq, Square(c1));
+
+		for (Square s = lo; s <= hi; ++s)
+		{
+			if (isAttackedBy(Black, s))
+				return false;
+		}
 	}
 
 	if (rsq == a1)
@@ -2080,10 +2085,15 @@ Board::longCastlingBlackIsLegal() const
 	if (allSquaresBetween(bsq, esq) & ~set1Bit(ksq) & ~set1Bit(rsq) & m_occupied)
 		return false;
 
-	for (Square s = ksq; s >= c8; --s)
 	{
-		if (isAttackedBy(White, s))
-			return false;
+		Square lo = mstl::min(ksq, Square(c8));
+		Square hi = mstl::max(ksq, Square(c8));
+
+		for (Square s = lo; s <= hi; ++s)
+		{
+			if (isAttackedBy(White, s))
+				return false;
+		}
 	}
 
 	if (rsq == a8)
@@ -2158,11 +2168,14 @@ Board::longCastlingBlackIsPossible() const
 Board::SetupStatus
 Board::validate(variant::Type variant, Handicap handicap, move::Constraint constraint) const
 {
-	if (count(m_kings) > 2) return TooManyKings;
+	if (!variant::isAntichessExceptLosers(variant))
+	{
+		if (count(m_kings) > 2) return TooManyKings;
 
-	// Exactly one king per side
-	if (m_ksq[White] == Null) return NoWhiteKing;
-	if (m_ksq[Black] == Null) return NoBlackKing;
+		// Exactly one king per side
+		if (m_ksq[White] == Null) return NoWhiteKing;
+		if (m_ksq[Black] == Null) return NoBlackKing;
+	}
 
 	// Pawns on 1st or 8th (although it cannot happen)
 	if (pawns(White) & RankMask8 || pawns(Black) & RankMask1)
@@ -2211,7 +2224,7 @@ Board::validate(variant::Type variant, Handicap handicap, move::Constraint const
 		if (count(kings(White) | pawns(White)) > 9)
 			return TooManyWhitePieces;
 		if (count(kings(Black) | pawns(Black)) > 9)
-			return TooManyWhitePieces;
+			return TooManyBlackPieces;
 
 		if (count(m_occupied) == 0)
 			return EmptyBoard;
@@ -2252,7 +2265,7 @@ Board::validate(variant::Type variant, Handicap handicap, move::Constraint const
 	}
 
 	// Detect multi pawn checks.
-	uint64_t attackers = countChecks();
+	uint64_t attackers = attacks(m_stm ^ 1, m_ksq[m_stm]);
 
 	if (count(attackers & m_pawns) >= 2)
 		return MultiPawnCheck;
@@ -3395,9 +3408,9 @@ Board::setup(char const* fen, variant::Type variant)
 		// game. Only if the king did not move it is allowed to castle with a
 		// dropped rook.
 
-		if (!(m_castle & (WhiteQS | WhiteKS)))
+		if (!(m_castle & WhiteBothSides))
 			m_kingHasMoved |= 1 << White;
-		if (!(m_castle & (BlackQS | BlackKS)))
+		if (!(m_castle & BlackBothSides))
 			m_kingHasMoved |= 1 << Black;
 
 		m_partner->hashHolding(m_partner->m_holding[White], m_partner->m_holding[Black]);
@@ -5092,19 +5105,30 @@ Board::parseMove(	char const* algebraic,
 			{
 				fromSquare = toSquare + base;
 
+				if (fromSquare < 0 || fromSquare >= 64)
+					return nullptr;
+
 				if (!(m_occupiedBy[m_stm] & set1Bit(fromSquare)))
+				{
 					fromSquare += base;
+					if (fromSquare < 0 || fromSquare >= 64)
+						return nullptr;
+				}
 			}
-			else if (fromFyle <= int(::fyle(toSquare)))
+			else if (fromFyle + 1 == int(::fyle(toSquare)))
 			{
 				fromSquare = toSquare + base - 1;
 			}
-			else
+			else if (fromFyle - 1 == int(::fyle(toSquare)))
 			{
 				fromSquare = toSquare + base + 1;
 			}
+			else
+			{
+				return nullptr;
+			}
 
-			if (!(m_occupiedBy[m_stm] & m_pawns & set1Bit(fromSquare)))
+			if (fromSquare < 0 || fromSquare >= 64 || !(m_occupiedBy[m_stm] & m_pawns & set1Bit(fromSquare)))
 				return nullptr;
 		}
 
@@ -5605,6 +5629,8 @@ Board::doMove(Move const& m, variant::Type variant)
 
 			hashCastling(color::ID(m_stm));
 			destroyCastle(color::ID(m_stm));
+			if (variant::isZhouse(variant))
+				m_kingHasMoved |= (1 << m_stm);
 			m_castleRookCurr[::kingSideIndex(m_stm)] = Null;
 			m_castleRookCurr[::queenSideIndex(m_stm)] = Null;
 

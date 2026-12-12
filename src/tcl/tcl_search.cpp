@@ -311,12 +311,10 @@ parseMaterialSignature(Tcl_Interp* ti, Tcl_Obj* obj, material::si3::Signature& s
 SearchP
 tcl::search::buildSearch(Database const& db, Tcl_Interp* ti, Tcl_Obj* query)
 {
-	int objc;
-	Tcl_Obj** objv;
+	int objc = 0;
+	Tcl_Obj** objv = nullptr;
 
-	Tcl_ListObjGetElements(ti, query, &objc, &objv);
-
-	if (objc < 2)
+	if (Tcl_ListObjGetElements(ti, query, &objc, &objv) != TCL_OK || objc < 2)
 	{
 		error(CmdSearch, 0, 0, "invalid query");
 		return SearchP();

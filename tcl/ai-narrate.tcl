@@ -86,8 +86,25 @@ proc ::ai::narrate::onReadable {chan} {
 
 proc ::ai::narrate::onTimeout {} {
 	variable State
+	set State(timedOut) 1
 	set State(done) 1
 	return
+}
+
+
+proc ::ai::narrate::KillChan {chan} {
+	if {$chan eq ""} { return }
+	set pids {}
+	catch { set pids [pid $chan] }
+	foreach p $pids {
+		if {[llength [info commands ::platform::sys::kill]]} {
+			catch { ::platform::sys::kill $p -9 }
+		} elseif {$::tcl_platform(platform) eq "windows"} {
+			catch { exec taskkill /F /PID $p }
+		} else {
+			catch { exec kill -9 $p }
+		}
+	}
 }
 
 
@@ -96,6 +113,7 @@ proc ::ai::narrate::lookup {fen} {
 	variable State
 
 	if {![available]} { return {} }
+	if {[regexp {[\r\n\x00-\x1f]} $fen]} { return {} }
 	if {[catch {package require json}]} { return {} }
 	# lookup() pumps the event loop (vwait); a nested call would clobber the
 	# shared State and end the outer wait early.
@@ -118,6 +136,7 @@ proc ::ai::narrate::lookup {fen} {
 		flush $chan
 
 		set State(done) 0
+		set State(timedOut) 0
 		set State(line) ""
 		set State(count) 0
 		fileevent $chan readable [namespace code [list ::ai::narrate::onReadable $chan]]
@@ -125,12 +144,14 @@ proc ::ai::narrate::lookup {fen} {
 		vwait ::ai::narrate::State(done)
 		after cancel $token
 		catch { fileevent $chan readable {} }
+		if {$State(timedOut)} { KillChan $chan }
 		catch { close $chan }
 		set line $State(line)
 	}]} {
 		set State(busy) 0
 		if {$chan ne ""} {
 			catch { fileevent $chan readable {} }
+			KillChan $chan
 			catch { close $chan }
 		}
 		return {}

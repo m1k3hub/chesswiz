@@ -136,6 +136,44 @@ tcltest::test report-pane-survives-undock {undocking floats the pane and keeps t
 } -result {1 1 1}
 
 
+tcltest::test report-scidb-open-path-confinement {ResolveLinkedDatabase confines scidb-open links to the report database directory} -setup {
+	set tmpDir [file join [tcltest::temporaryDirectory] report_link_[pid]]
+	file delete -force $tmpDir
+	file mkdir [file join $tmpDir release]
+	set baseDb [file join $tmpDir release report.sci]
+	set goodDb [file join $tmpDir release sibling.sci]
+	set outDb  [file join $tmpDir secret.sci]
+	foreach p [list $baseDb $goodDb $outDb] {
+		set fh [open $p w]; puts $fh "dummy"; close $fh
+	}
+	set linkDb [file join $tmpDir release escape.sci]
+	catch { file link -symbolic $linkDb $outDb }
+} -body {
+	set rOk    [::application::report::ResolveLinkedDatabase $baseDb "sibling"]
+	set rMiss  [::application::report::ResolveLinkedDatabase $baseDb "nosuch"]
+	set rTrav  [::application::report::ResolveLinkedDatabase $baseDb "../secret.sci"]
+	set rAbs   [::application::report::ResolveLinkedDatabase $baseDb $outDb]
+	set rPipe  [::application::report::ResolveLinkedDatabase $baseDb "|id"]
+	set rTilde [::application::report::ResolveLinkedDatabase $baseDb "~root/secret.sci"]
+	set rBslash [::application::report::ResolveLinkedDatabase $baseDb {sub\secret.sci}]
+	set rSym   [expr {[file exists $linkDb]
+		? [dict get [::application::report::ResolveLinkedDatabase $baseDb "escape.sci"] status]
+		: "unsafe"}]
+	list \
+		[dict get $rOk status] \
+		[expr {[dict get $rOk path] eq [file normalize $goodDb]}] \
+		[dict get $rMiss status] \
+		[dict get $rTrav status] \
+		[dict get $rAbs status] \
+		[dict get $rPipe status] \
+		[dict get $rTilde status] \
+		[dict get $rBslash status] \
+		$rSym
+} -cleanup {
+	catch { file delete -force $tmpDir }
+} -result {ok 1 missing unsafe unsafe unsafe unsafe unsafe unsafe}
+
+
 # ----------------------------------------------------------------------
 
 ::tcltest::cleanupTests

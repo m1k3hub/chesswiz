@@ -45,8 +45,14 @@ static int m_altModMask = Mod1Mask | Mod5Mask;
 static KeySym
 KeycodeToKeysym(Display* display, KeyCode keycode, int index)
 {
-  int keysyms_per_keycode_return;
-  return *XGetKeyboardMapping(display, keycode, 1, &keysyms_per_keycode_return);
+	int keysyms_per_keycode_return = 0;
+	KeySym* syms = XGetKeyboardMapping(display, keycode, 1, &keysyms_per_keycode_return);
+	KeySym sym = NoSymbol;
+	if (syms && index >= 0 && index < keysyms_per_keycode_return)
+		sym = syms[index];
+	if (syms)
+		XFree(syms);
+	return sym;
 }
 
 
@@ -99,9 +105,15 @@ tkMisc(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 {
 	static char const* Subcommands[] = 
 	{
-		"setClass", "shiftMask?", "lockMask?", "controlMask?", "altMask?"
+		"setClass", "shiftMask?", "lockMask?", "controlMask?", "altMask?", nullptr
 	};
 	enum { Cmd_SetClass, Cmd_ShiftMask, Cmd_LockMask, Cmd_ControlMask, Cmd_AltMask };
+
+	if (objc < 2)
+	{
+		Tcl_WrongNumArgs(ti, 1, objv, "subcommand ?arg ...?");
+		return TCL_ERROR;
+	}
 
 	int index;
 	int result = Tcl_GetIndexFromObj(ti, objv[1], Subcommands, "subcommand", TCL_EXACT, &index);

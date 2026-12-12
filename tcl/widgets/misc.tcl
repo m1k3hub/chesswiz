@@ -583,12 +583,14 @@ proc busyCursor {w {state on}} {
 
 	foreach toplevel {.application .setupEngine .help .playerDict .mergeDialog} {
 		if {[winfo exists $toplevel]} {
-			catch { ::scidb::tk::busy $action $toplevel }
-
 			if {[tk windowingsystem] eq "x11"} {
-				foreach tlv [winfo children $toplevel] {
-					BusyCursor $action $tlv $w
+				if {[string index $w 0] eq "."} {
+					catch { ::scidb::tk::busy ${action}tree $toplevel $w }
+				} else {
+					catch { ::scidb::tk::busy ${action}tree $toplevel }
 				}
+			} else {
+				catch { ::scidb::tk::busy $action $toplevel }
 			}
 		}
 	}

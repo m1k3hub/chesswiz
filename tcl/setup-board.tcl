@@ -786,6 +786,8 @@ proc open {parent} {
 	focus $focus
 	::ttk::grabWindow $dlg
 	tkwait window $dlg
+	if {[info exists Vars(after)]} { catch { after cancel $Vars(after) } }
+	if {[info exists Vars(after:cursor)]} { catch { after cancel $Vars(after:cursor) } }
 	::ttk::releaseGrab $dlg
 }
 
@@ -805,9 +807,9 @@ proc PressSquare {square} {
 
 	set Vars(drag:piece) [::board::diagram::piece $Vars(board) $square]
 
-	if {$Vars(drag:piece) != "e"} {
+	if {$Vars(drag:piece) ne "e"} {
 		::board::diagram::setDragSquare $Vars(board) $square
-		set Vars(after) [after 100 [list $Vars(board) configure -cursor hand2]]
+		set Vars(after) [after 100 [list apply {{w} { if {[winfo exists $w]} { $w configure -cursor hand2 } }} $Vars(board)]]
 	}
 }
 
@@ -844,7 +846,7 @@ proc DragPiece {x y} {
 
 	if {[::board::diagram::dragSquare $Vars(board)] != -1} {
 		::board::diagram::dragPiece $Vars(board) $x $y
-		if {[$Vars(board) configure -cursor] != "hand2"} {
+		if {[$Vars(board) cget -cursor] ne "hand2"} {
 			$Vars(board) configure -cursor hand2
 		}
 	}
@@ -860,10 +862,13 @@ proc DropPress {} {
 proc DropStartSetCursors {} {
 	variable Vars
 
+	if {![info exists Vars(board)] || ![winfo exists $Vars(board)]} { return }
 	$Vars(board) configure -cursor hand2
-	$Vars(canv) configure -cursor hand2
-	$Vars(canv).w configure -cursor hand2
-	$Vars(canv).b configure -cursor hand2
+	if {[info exists Vars(canv)] && [winfo exists $Vars(canv)]} {
+		$Vars(canv) configure -cursor hand2
+		if {[winfo exists $Vars(canv).w]} { $Vars(canv).w configure -cursor hand2 }
+		if {[winfo exists $Vars(canv).b]} { $Vars(canv).b configure -cursor hand2 }
+	}
 }
 
 
@@ -946,8 +951,9 @@ proc Variant? {} {
 
 
 proc SetupCursor {w piece} {
+	variable Vars
 	bind $w <Map> {}
-	after idle [namespace code [list SetCursor $piece]]
+	set Vars(after:cursor) [after idle [namespace code [list SetCursor $piece]]]
 }
 
 
@@ -955,12 +961,14 @@ proc SetCursor {piece} {
 	variable Vars
 	variable Cursor
 
+	if {![info exists Vars(board)] || ![winfo exists $Vars(board)]} { return }
 	if {[string match *32x32 $Cursor($piece)] || [string match *16x16 $Cursor($piece)]} {
 		::xcursor::setCursor $Vars(board) $Cursor($piece)
 	} else {
 		$Vars(board) configure -cursor $Cursor($piece)
 	}
 
+	if {![info exists Vars(panel)] || ![winfo exists $Vars(panel).w] || ![winfo exists $Vars(panel).b]} { return }
 	lassign [split $piece {}] color p
 	::board::holding::deselect $Vars(panel).w
 	::board::holding::deselect $Vars(panel).b

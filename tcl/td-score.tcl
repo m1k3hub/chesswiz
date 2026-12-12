@@ -281,22 +281,25 @@ proc ::td::score::Compute {state} {
 		}
 		set ratings {}
 		set ratingSum 0
+		set ratedScore2 {0 1}
 		foreach e $entries {
 			if {![dict get $e played] || [dict get $e opponent] eq ""} { continue }
 			set rating [dict get $rows [dict get $e opponent] rating]
-			if {[string is integer -strict $rating] && $rating > 0} { lappend ratings $rating; incr ratingSum $rating }
+			if {[string is integer -strict $rating] && $rating > 0} {
+				lappend ratings $rating
+				incr ratingSum $rating
+				set ratedScore2 [Add $ratedScore2 [dict get $e points]]
+			}
 		}
 		set aroValue {}
 		set tprValue {}
 		if {(!$anyUnrated || $ratingPolicy eq "exclude") && [llength $ratings]} {
 			set aro [Div [Rat $ratingSum 1] [Rat [llength $ratings] 1]]
 			set aroValue [Value [Rat [RoundRating $aro] 1] $ratings]
-			set playedGames [dict get $row games]
-			if {$playedGames} {
-				set fraction [Div [dict get $row score2] [Rat [expr {2*$playedGames}] 1]]
-				set rd [RatingDifference $fraction]
-				set tprValue [Value [Rat [expr {[RoundRating $aro] + $rd}] 1] [dict create aro [Text $aro] fraction $fraction rating_difference $rd]]
-			}
+			set ratedGames [llength $ratings]
+			set fraction [Div $ratedScore2 [Rat [expr {2*$ratedGames}] 1]]
+			set rd [RatingDifference $fraction]
+			set tprValue [Value [Rat [expr {[RoundRating $aro] + $rd}] 1] [dict create aro [Text $aro] fraction $fraction rating_difference $rd]]
 		}
 		dict set row tiebreaks [dict create \
 			buchholz [Value $bh $entries] buchholzCut1 [Value $bhCut $entries] \

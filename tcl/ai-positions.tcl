@@ -174,7 +174,12 @@ proc ::ai::positions::patterns {} {
 		close $chan
 	}]} { return {} }
 	# a damaged file must not break anything that lists the patterns
-	return [lmap p $data { if {[catch { dict get $p cql }]} continue; set p }]
+	if {[catch {
+		set res [lmap p $data { if {[catch { dict get $p cql }]} continue; set p }]
+	}]} {
+		return {}
+	}
+	return $res
 }
 
 

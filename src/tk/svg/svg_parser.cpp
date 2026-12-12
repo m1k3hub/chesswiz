@@ -34,6 +34,7 @@
 
 #include <string.h>
 #include <ctype.h>
+#include <exception>
 
 using namespace svg;
 
@@ -270,7 +271,7 @@ parse_rgb_component(char const*& str)
 {
 	int v = strtol(str, const_cast<char**>(&str), 10);
 
-	while (*str && !isdigit(*str))
+	while (*str && !isdigit(static_cast<unsigned char>(*str)))
 		++str;
 
 	return v;
@@ -280,7 +281,7 @@ parse_rgb_component(char const*& str)
 static double
 parse_double(char const* str)
 {
-	while (isspace(*str))
+	while (isspace(static_cast<unsigned char>(*str)))
 		++str;
 
 	return atof(str);
@@ -297,7 +298,7 @@ parse_double(char const* str, double min, double max)
 static double
 parse_percent(char const* str)
 {
-	while (isspace(*str))
+	while (isspace(static_cast<unsigned char>(*str)))
 		++str;
 
 	char* e = 0;
@@ -330,33 +331,75 @@ parser::parser(path_renderer& path)
 	,m_attr_name_len(127)
 	,m_attr_value_len(1023)
 	,m_attr_list(0)
+	,m_style_depth(0)
+	,m_has_error(false)
+	,m_error_msg()
+	,m_xml_parser(0)
 {
 	m_title[0] = 0;
 }
 
 
 void
+parser::record_error(char const* msg)
+{
+	if (!m_has_error)
+	{
+		m_has_error = true;
+		m_error_msg = msg ? msg : "SVG parser error";
+		if (m_xml_parser)
+		{
+			::XML_SetElementHandler(static_cast<::XML_Parser>(m_xml_parser), 0, 0);
+			::XML_SetCharacterDataHandler(static_cast<::XML_Parser>(m_xml_parser), 0);
+		}
+	}
+}
+
+
+void
 parser::parse(char const* svg_data, unsigned len)
 {
+	struct XmlParserGuard
+	{
+		void*&		slot;
+		::XML_Parser	p;
+
+		XmlParserGuard(void*& s, ::XML_Parser parserObj) :slot(s), p(parserObj) { slot = p; }
+		~XmlParserGuard()
+		{
+			slot = 0;
+			if (p)
+				::XML_ParserFree(p);
+		}
+	};
+
+	m_style_depth = 0;
+	m_has_error = false;
+	m_error_msg.clear();
+
 	::XML_Parser p = ::XML_ParserCreate(NULL);
 
 	if (p == 0)
 		SVG_RAISE("couldn't allocate memory for parser");
 
+	XmlParserGuard guard(m_xml_parser, p);
+
 	::XML_SetUserData(p, this);
 	::XML_SetElementHandler(p, start_element, end_element);
 	::XML_SetCharacterDataHandler(p, content);
 
-	if (!::XML_Parse(p, svg_data, len, true))
+	int ok = ::XML_Parse(p, svg_data, len, true);
+
+	if (m_has_error)
+		M_THROW(exception("%s", m_error_msg.c_str()));
+
+	if (!ok)
 	{
 		exception exc(	"%s at line %u\n",
 									::XML_ErrorString(::XML_GetErrorCode(p)),
 									unsigned(::XML_GetCurrentLineNumber(p)));
-		::XML_ParserFree(p);
 		M_THROW(exc);
 	}
-
-	::XML_ParserFree(p);
 
 	for (char* ts = m_title; *ts; ++ts)
 	{
@@ -372,68 +415,82 @@ void
 parser::start_element(void* data, char const* el, char const** attr)
 {
 	parser& self = *static_cast<parser*>(data);
+	if (self.m_has_error)
+		return;
 
-	if (::match(el, "title"))
+	try
 	{
-		self.m_title_flag = true;
-	}
-	else if (::match(el, "g"))
-	{
-		self.m_path.push_attr();
-		self.parse_attr(attr);
-	}
-	else if (::match(el, "path"))
-	{
-		if (__builtin_expect(self.m_path_flag, 0))
-			SVG_RAISE("start_element: nested path");
+		if (::match(el, "title"))
+		{
+			self.m_title_flag = true;
+		}
+		else if (::match(el, "g"))
+		{
+			self.m_path.push_attr();
+			self.parse_attr(attr);
+		}
+		else if (::match(el, "path"))
+		{
+			if (__builtin_expect(self.m_path_flag, 0))
+				SVG_RAISE("start_element: nested path");
 
-		self.m_path.begin_path();
-		self.parse_path(attr);
-		self.m_path.end_path();
-		self.m_path_flag = true;
+			self.m_path.begin_path();
+			self.parse_path(attr);
+			self.m_path.end_path();
+			self.m_path_flag = true;
+		}
+		else if (::match(el, "rect"))
+		{
+			self.parse_rect(attr);
+		}
+		else if (::match(el, "circle"))
+		{
+			self.parse_circle(attr);
+		}
+		else if (::match(el, "line"))
+		{
+			self.parse_line(attr);
+		}
+		else if (::match(el, "polyline"))
+		{
+			self.parse_poly(attr, false);
+		}
+		else if (::match(el, "polygon"))
+		{
+			self.parse_poly(attr, true);
+		}
+		else if (::match(el, "linearGradient"))
+		{
+			self.parse_gradient(attr);
+		}
+		else if (::match(el, "stop"))
+		{
+			self.parse_stop(attr);
+		}
+		else if (::match(el, "svg"))
+		{
+			// nothing to do
+		}
+		else if (::match(el, "defs"))
+		{
+			// nothing to do
+		}
+		else
+		{
+			printf("SVG parser: cannot handle element '%s'\n", el);
+		}
 	}
-	else if (::match(el, "rect"))
+	catch (mstl::exception const& exc)
 	{
-		self.parse_rect(attr);
+		self.record_error(exc.what());
 	}
-	else if (::match(el, "circle"))
+	catch (std::exception const& exc)
 	{
-		self.parse_circle(attr);
+		self.record_error(exc.what());
 	}
-	else if (::match(el, "line"))
+	catch (...)
 	{
-		self.parse_line(attr);
-	}
-	else if (::match(el, "polyline"))
-	{
-		self.parse_poly(attr, false);
-	}
-	else if (::match(el, "polygon"))
-	{
-		self.parse_poly(attr, true);
-	}
-	else if (::match(el, "linearGradient"))
-	{
-		self.parse_gradient(attr);
-	}
-	else if (::match(el, "stop"))
-	{
-		self.parse_stop(attr);
-	}
-	//else if (::match(el, "<OTHER_ELEMENTS>"))
-	//{
-	//}
-	else if (::match(el, "svg"))
-	{
-		// nothing to do
-	}
-	else if (::match(el, "defs"))
-	{
-		// nothing to do
-	}
-	else
-	{
-		printf("SVG parser: cannot handle element '%s'\n", el);
+		self.record_error("SVG parser internal error");
 	}
 }
 
@@ -442,33 +499,47 @@ void
 parser::end_element(void* data, char const* el)
 {
 	parser& self = *static_cast<parser*>(data);
+	if (self.m_has_error)
+		return;
 
-	if (::match(el, "title"))
+	try
 	{
-		self.m_title_flag = false;
-	}
-	else if (::match(el, "g"))
-	{
-		self.m_path.pop_attr();
-	}
-	else if (::match(el, "path"))
-	{
-		self.m_path_flag = false;
-	}
-	else if (::match(el, "linearGradient"))
-	{
-		if (!self.m_gradient.id.empty())
+		if (::match(el, "title"))
 		{
-			self.m_gradient_map.replace(
-				gradient_map::value_type(self.m_gradient.id, self.m_gradient));
+			self.m_title_flag = false;
 		}
+		else if (::match(el, "g"))
+		{
+			self.m_path.pop_attr();
+		}
+		else if (::match(el, "path"))
+		{
+			self.m_path_flag = false;
+		}
+		else if (::match(el, "linearGradient"))
+		{
+			if (!self.m_gradient.id.empty())
+			{
+				self.m_gradient_map.replace(
+					gradient_map::value_type(self.m_gradient.id, self.m_gradient));
+			}
 
-		self.m_attr_list = 0;
-		self.m_gradient = gradient();
+			self.m_attr_list = 0;
+			self.m_gradient = gradient();
+		}
 	}
-	//else if (::match(el, "<OTHER_ELEMENTS>"))
-	//{
-	//}
+	catch (mstl::exception const& exc)
+	{
+		self.record_error(exc.what());
+	}
+	catch (std::exception const& exc)
+	{
+		self.record_error(exc.what());
+	}
+	catch (...)
+	{
+		self.record_error("SVG parser internal error");
+	}
 }
 
 
@@ -476,6 +547,8 @@ void
 parser::content(void* data, char const* s, int len)
 {
 	parser& self = *static_cast<parser*>(data);
+	if (self.m_has_error)
+		return;
 
 	// m_title_flag signals that the <title> tag is being parsed now.
 	// The following code concatenates the pieces of content of the <title> tag.
@@ -654,7 +727,7 @@ parser::copy_name(char const* start, char const* end)
 	}
 
 	if (len)
-		::memcpy(m_attr_name, start, len);
+		::memmove(m_attr_name, start, len);
 
 	m_attr_name[len] = 0;
 }
@@ -668,13 +741,18 @@ parser::copy_value(char const* start, char const* end)
 
 	if (m_attr_value_len == 0 || len > m_attr_value_len)
 	{
+		char* next = new char[len + 1];
+		if (len)
+			::memcpy(next, start, len);
+		next[len] = 0;
 		delete [] m_attr_value;
-		m_attr_value = new char[len + 1];
+		m_attr_value = next;
 		m_attr_value_len = len;
+		return;
 	}
 
 	if (len)
-		::memcpy(m_attr_value, start, len);
+		::memmove(m_attr_value, start, len);
 
 	m_attr_value[len] = 0;
 }
@@ -691,13 +769,12 @@ parser::parse_name_value(char const* nv_start, char const* nv_end)
 	char const* val = str;
 
 	// Right Trim
-	while (str > nv_start && (*str == ':' || isspace(*str)))
+	while (str > nv_start && isspace(static_cast<unsigned char>(str[-1])))
 		--str;
-	++str;
 
 	copy_name(nv_start, str);
 
-	while (val < nv_end && (*val == ':' || isspace(*val)))
+	while (val < nv_end && (*val == ':' || isspace(static_cast<unsigned char>(*val))))
 		++val;
 
 	copy_value(val, nv_end);
@@ -710,10 +787,31 @@ parser::parse_name_value(char const* nv_start, char const* nv_end)
 void
 parser::parse_style(char const* str)
 {
+	static unsigned const MaxStyleDepth = 16;
+
+	if (m_style_depth >= MaxStyleDepth)
+		SVG_RAISE("parse_style: nesting depth exceeded");
+
+	struct DepthGuard
+	{
+		unsigned& depth;
+		DepthGuard(unsigned& d) :depth(d) { ++depth; }
+		~DepthGuard() { --depth; }
+	} guard(m_style_depth);
+
+	// Detach from m_attr_value if recursing from parse_name_value -> parse_attr("style", ...),
+	// otherwise inner copy_value calls overwrite or reallocate the buffer being scanned.
+	mstl::string owned;
+	if (m_attr_value && str >= m_attr_value && str <= m_attr_value + m_attr_value_len)
+	{
+		owned = str;
+		str = owned.c_str();
+	}
+
 	while (*str)
 	{
 		// Left Trim
-		while (*str && isspace(*str))
+		while (*str && isspace(static_cast<unsigned char>(*str)))
 			++str;
 
 		char const* nv_start = str;
@@ -723,11 +821,11 @@ parser::parse_style(char const* str)
 		char const* nv_end = str;
 
 		// Right Trim
-		while (nv_end > nv_start && (*nv_end == ';' || isspace(*nv_end)))
+		while (nv_end > nv_start && isspace(static_cast<unsigned char>(nv_end[-1])))
 			--nv_end;
-		++nv_end;
 
-		parse_name_value(nv_start, nv_end);
+		if (nv_end > nv_start)
+			parse_name_value(nv_start, nv_end);
 
 		if (*str)
 			++str;
@@ -963,7 +1061,7 @@ parser::parse_transform(char const* str, agg::trans_affine& mtx)
 {
 	while (*str)
 	{
-		if (islower(*str))
+		if (islower(static_cast<unsigned char>(*str)))
 		{
 			if      (::match(str, "matrix", 6))		str += parse_matrix(str, mtx);
 			else if (::match(str, "translate", 9))	str += parse_translate(str, mtx);
@@ -984,7 +1082,7 @@ parser::parse_transform(char const* str, agg::trans_affine& mtx)
 unsigned
 parser::parse_matrix(char const* str, agg::trans_affine& mtx)
 {
-	double args[6];
+	double args[6] = { 0.0 };
 	unsigned na = 0;
 	unsigned len = ::parse_transform_args(str, args, 6, &na);
 
@@ -1000,9 +1098,12 @@ parser::parse_matrix(char const* str, agg::trans_affine& mtx)
 unsigned
 parser::parse_translate(char const* str, agg::trans_affine& mtx)
 {
-	double args[2];
+	double args[2] = { 0.0, 0.0 };
 	unsigned na = 0;
 	unsigned len = ::parse_transform_args(str, args, 2, &na);
+
+	if (__builtin_expect(na == 0, 0))
+		SVG_RAISE("parse_translate: invalid number of arguments");
 
 	if (na == 1)
 		args[1] = 0.0;
@@ -1015,7 +1116,7 @@ parser::parse_translate(char const* str, agg::trans_affine& mtx)
 unsigned
 parser::parse_rotate(char const* str, agg::trans_affine& mtx)
 {
-	double args[3];
+	double args[3] = { 0.0, 0.0, 0.0 };
 	unsigned na = 0;
 	unsigned len = ::parse_transform_args(str, args, 3, &na);
 
@@ -1042,9 +1143,12 @@ parser::parse_rotate(char const* str, agg::trans_affine& mtx)
 unsigned
 parser::parse_scale(char const* str, agg::trans_affine& mtx)
 {
-	double args[2];
+	double args[2] = { 0.0, 0.0 };
 	unsigned na = 0;
 	unsigned len = ::parse_transform_args(str, args, 2, &na);
+
+	if (__builtin_expect(na == 0, 0))
+		SVG_RAISE("parse_scale: invalid number of arguments");
 
 	if (na == 1) args[1] = args[0];
 	mtx.premultiply(agg::trans_affine_scaling(args[0], args[1]));
@@ -1056,9 +1160,11 @@ parser::parse_scale(char const* str, agg::trans_affine& mtx)
 unsigned
 parser::parse_skew_x(char const* str, agg::trans_affine& mtx)
 {
-	double arg;
+	double arg = 0.0;
 	unsigned na = 0;
 	unsigned len = ::parse_transform_args(str, &arg, 1, &na);
+	if (__builtin_expect(na != 1, 0))
+		SVG_RAISE("parse_skew_x: invalid number of arguments");
 	mtx.premultiply(agg::trans_affine_skewing(agg::deg2rad(arg), 0.0));
 	return len;
 }
@@ -1067,9 +1173,11 @@ parser::parse_skew_x(char const* str, agg::trans_affine& mtx)
 unsigned
 parser::parse_skew_y(char const* str, agg::trans_affine& mtx)
 {
-	double arg;
+	double arg = 0.0;
 	unsigned na = 0;
 	unsigned len = ::parse_transform_args(str, &arg, 1, &na);
+	if (__builtin_expect(na != 1, 0))
+		SVG_RAISE("parse_skew_y: invalid number of arguments");
 	mtx.premultiply(agg::trans_affine_skewing(0.0, agg::deg2rad(arg)));
 	return len;
 }
@@ -1078,7 +1186,7 @@ parser::parse_skew_y(char const* str, agg::trans_affine& mtx)
 agg::rgba8
 parser::parse_color(char const* str)
 {
-	while (::isspace(*str))
+	while (::isspace(static_cast<unsigned char>(*str)))
 		++str;
 
 	if (*str == '#')
@@ -1102,11 +1210,11 @@ parser::parse_color(char const* str)
 		char const* s = str;
 
 		for (	unsigned i = 0;
-				k < sizeof(buf) - 1 && (::isalnum(*s) || (*s == ' ' && ::isalpha(s[1])));
+				k < sizeof(buf) - 1 && (::isalnum(static_cast<unsigned char>(*s)) || (*s == ' ' && ::isalpha(static_cast<unsigned char>(s[1]))));
 				++i, ++s)
 		{
-			if (::isalnum(*s))
-				buf[k++] = ::tolower(*s);
+			if (::isalnum(static_cast<unsigned char>(*s)))
+				buf[k++] = ::tolower(static_cast<unsigned char>(*s));
 		}
 		buf[k] = '\0';
 

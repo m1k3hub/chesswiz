@@ -39,7 +39,10 @@ struct GameConsumer : public db::Consumer
 		setVariant(variant);
 
 		for (unsigned i = 0; i < 64; ++i)
+		{
 			m_mark[i] = 0;
+			m_prevMark[i] = 0;
+		}
 	}
 
 	format::Type format() const override							{ return format::Scidb; }
@@ -67,11 +70,42 @@ struct GameConsumer : public db::Consumer
 	}
 
 	void endMoveSection(result::ID) override						{ position(cql::flags::IsFinalPosition); }
-	void beginVariation() override									{}
+	void syncMarkSquares()
+	{
+		cql::clearMarkSquares();
+		for (unsigned s = 0; s < 64; ++s)
+		{
+			if (m_mark[s])
+				cql::setMarkSquare(int(m_mark[s]), int(s));
+		}
+	}
+
+	void beginVariation() override
+	{
+		if (m_tags)
+		{
+			MarkState st;
+			::memcpy(st.mark, m_mark, sizeof(m_mark));
+			::memcpy(st.prevMark, m_prevMark, sizeof(m_prevMark));
+			m_markStack.push_back(st);
+
+			// Consumer::startVariation() already undid the parent move on board(),
+			// so restore the pre-move mark state before variation moves run.
+			::memcpy(m_mark, m_prevMark, sizeof(m_mark));
+			syncMarkSquares();
+		}
+	}
 	void endVariation(bool isEmpty) override
 	{
 		if (m_variations && !isEmpty)
 			position(cql::flags::IsInsideVariation);
+		if (m_tags && !m_markStack.empty())
+		{
+			::memcpy(m_mark, m_markStack.back().mark, sizeof(m_mark));
+			::memcpy(m_prevMark, m_markStack.back().prevMark, sizeof(m_prevMark));
+			m_markStack.pop_back();
+			syncMarkSquares();
+		}
 	}
 
 	// board() is the position before <move>: test it, then decide whether
@@ -113,6 +147,7 @@ struct GameConsumer : public db::Consumer
 
 		for (unsigned s = 0; s < 64; ++s)
 		{
+			m_mark[s] = 0;
 			piece::ID p = board().pieceAt(sq::ID(s));
 
 			if (p != piece::Empty)
@@ -121,35 +156,55 @@ struct GameConsumer : public db::Consumer
 				cql::setMarkSquare(int(m_markCount), int(s));
 			}
 		}
+		::memcpy(m_prevMark, m_mark, sizeof(m_mark));
 	}
 
 	void updateMarks(Move const& move)
 	{
-		int from = int(move.from());
-		int to = int(move.to());
+		::memcpy(m_prevMark, m_mark, sizeof(m_mark));
 
 		if (move.isCastling())
 		{
-			int rookFrom = to > from ? from + 3 : from - 4;
-			int rookTo = to > from ? to - 1 : to + 1;
-			int rookMark = m_mark[rookFrom];
+			int kingFrom = int(move.castlingKingFrom());
+			int kingTo   = int(move.castlingKingTo());
+			int rookFrom = int(move.castlingRookFrom());
+			int rookTo   = int(move.castlingRookTo());
 
+			if (kingFrom < 0 || kingFrom >= 64 || kingTo < 0 || kingTo >= 64 ||
+			    rookFrom < 0 || rookFrom >= 64 || rookTo < 0 || rookTo >= 64)
+				return;
+
+			int kingMark = m_mark[kingFrom];
+			int rookMark = m_mark[rookFrom];
+			m_mark[kingFrom] = 0;
+			m_mark[rookFrom] = 0;
+			m_mark[kingTo] = Byte(kingMark);
+			m_mark[rookTo] = Byte(rookMark);
+			if (kingMark)
+				cql::setMarkSquare(kingMark, kingTo);
 			if (rookMark)
-			{
-				m_mark[rookTo] = Byte(rookMark);
-				m_mark[rookFrom] = 0;
 				cql::setMarkSquare(rookMark, rookTo);
-			}
+			return;
 		}
-		else if (move.isEnPassant())
+
+		int from = int(move.from());
+		int to = int(move.to());
+
+		if (from < 0 || from >= 64 || to < 0 || to >= 64)
+			return;
+
+		if (move.isEnPassant())
 		{
 			int captured = board().sideToMove() == color::White ? to - 8 : to + 8;
-			int capturedMark = m_mark[captured];
-
-			if (capturedMark)
+			if (captured >= 0 && captured < 64)
 			{
-				m_mark[captured] = 0;
-				cql::setMarkSquare(capturedMark, -1);
+				int capturedMark = m_mark[captured];
+
+				if (capturedMark)
+				{
+					m_mark[captured] = 0;
+					cql::setMarkSquare(capturedMark, -1);
+				}
 			}
 		}
 		else if (move.capturedOrDropped() != piece::None)
@@ -171,6 +226,8 @@ struct GameConsumer : public db::Consumer
 			cql::setMarkSquare(pieceMark, to);
 	}
 
+	struct MarkState { Byte mark[64]; Byte prevMark[64]; };
+
 	cql::Match&			m_match;
 	GameInfo const&	m_info;
 	variant::Type		m_variant;
@@ -182,7 +239,9 @@ struct GameConsumer : public db::Consumer
 	bool					m_excludes;
 	bool					m_tags;
 	Byte					m_mark[64];
+	Byte					m_prevMark[64];
 	unsigned				m_markCount;
+	mstl::vector<MarkState> m_markStack;
 };
 
 
@@ -241,12 +300,12 @@ struct MarkScanner : public db::Consumer
 		{
 			piece::ID p = board().pieceAt(sq::ID(s));
 
-			if (p != piece::Empty)
+			if (p != piece::Empty && m_count < 64)
 				m_ids[++m_count] = unsigned(p);
 		}
 	}
 
-	unsigned	m_ids[33];
+	unsigned	m_ids[65];
 	unsigned	m_count;
 	bool		m_ready;
 };
@@ -279,7 +338,7 @@ cql::matchGame(Database const& db, variant::Type variant, unsigned index, Match&
 	// and the tags may only take marks whose piece matches (or, after a
 	// promotion, eventually matches) the :forany designator. Candidate marks
 	// are taken from the start position's pieces.
-	unsigned ids[33];
+	unsigned ids[65];
 	unsigned count = 0;
 
 	{

@@ -147,4 +147,28 @@ tcltest::test about-dialog-precise-version {About Chesswiz shows exact release v
 		[expr {[string first [dict get $info gitSha] [dict get $info detail]] >= 0}]
 } -result {1 1 1 1 1 1}
 
+tcltest::test share-json-escape-xss-and-controls {JsonEscape prevents script breakout and escapes JSON control characters} -body {
+	set escaped [::share::JsonEscape "</script><!--\b\f\x00\x01\u2028\u2029"]
+	file mkdir $::scidb::test::share::Dir
+	set startFen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+	lassign [::gamereview::sanFactsInFen e4 $startFen] _ f1
+	set plies [list [list k1 e4 $startFen]]
+	set header [dict create white {Evil</script><img src=x>} black {Bob<!--x} result "1-0" event "Test" date "2026.12.12" eco "B00"]
+	set rev [list [dict create ply 0 classification Best evalAfterStr "+0.3" whiteCpAfter 30 verdict {Evil</script><img src=x>} bestSan e4]]
+	set out [file join $::scidb::test::share::Dir card_xss.html]
+	::share::exportGameCard $out $header $plies $rev {}
+	set fh [open $out r]
+	fconfigure $fh -encoding utf-8
+	set html [read $fh]
+	close $fh
+	file delete -force $::scidb::test::share::Dir
+	list \
+		[expr {[string first "</script>" $escaped] < 0}] \
+		[expr {[string first {<\/script>} $escaped] >= 0}] \
+		[expr {[string first {\u003c!--} $escaped] >= 0}] \
+		[expr {[string first {\b\f\u0000\u0001\u2028\u2029} $escaped] >= 0}] \
+		[expr {[string first {Evil</script>} $html] < 0}] \
+		[expr {[string first {Evil<\/script>} $html] >= 0}]
+} -result {1 1 1 1 1 1}
+
 tcltest::cleanupTests

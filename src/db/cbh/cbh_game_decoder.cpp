@@ -50,6 +50,7 @@
 #include "sys_utf8_codec.h"
 
 #include "m_vector.h"
+#include "m_auto_ptr.h"
 #include "m_limits.h"
 #include "m_stdio.h"
 
@@ -113,8 +114,9 @@ GameDecoder::GameDecoder(ByteStream& gStrm, ByteStream& aStrm, sys::utf8::Codec&
 	,m_aStrm(aStrm)
 	,m_codec(codec)
 	,m_moveNo(MaxMoveNo)
+	,m_depth(0)
 {
-	if (!m_aStrm.isEmpty())
+	if (m_aStrm.remaining() >= 3)
 	{
 		if ((m_moveNo = m_aStrm.uint24()) == 0xffffff)
 			m_moveNo = -1;
@@ -1116,7 +1118,7 @@ GameDecoder::getAnnotation(MoveNode* node, int moveNo)
 				break;
 		}
 
-		if (m_aStrm.isEmpty())
+		if (m_aStrm.remaining() < 3)
 			m_moveNo = MaxMoveNo;
 		else if ((m_moveNo = m_aStrm.uint24()) == 0xffffff)
 			m_moveNo = -1;
@@ -1170,7 +1172,19 @@ GameDecoder::decodeMoves(MoveNode* root, unsigned& count)
 {
 	typedef mstl::vector<MoveNode*> Vars;
 
+	struct VarListGuard
+	{
+		Vars& list;
+		explicit VarListGuard(Vars& l) : list(l) {}
+		~VarListGuard()
+		{
+			for (unsigned i = 0; i < list.size(); ++i)
+				delete list[i];
+		}
+	};
+
 	Vars varList;
+	VarListGuard varListGuard(varList);
 	Move move;
 
 	while (true)
@@ -1182,11 +1196,12 @@ GameDecoder::decodeMoves(MoveNode* root, unsigned& count)
 			case Token_Move:
 				if (move)
 				{
-					node = new MoveNode(move);
+					mstl::auto_ptr<MoveNode> nodeGuard(new MoveNode(move));
+					node = nodeGuard.get();
 
 					if (varList.empty())
 					{
-						root->setNext(node);
+						root->setNext(nodeGuard.release());
 					}
 					else
 					{
@@ -1228,11 +1243,20 @@ GameDecoder::decodeMoves(MoveNode* root, unsigned& count)
 #endif
 
 							if (next->isBeforeLineEnd())
+							{
 								root->addVariation(var);
+								varList[i] = 0;
+							}
+							else
+							{
+								delete var;
+								varList[i] = 0;
+							}
 						}
 
 						root->addVariation(main);
-						main->setNext(node);
+						varList[0] = 0;
+						main->setNext(nodeGuard.release());
 						varList.clear();
 					}
 
@@ -1246,10 +1270,20 @@ GameDecoder::decodeMoves(MoveNode* root, unsigned& count)
 				break;
 
 			case Token_Push:
+				if (m_depth >= 128)
+					IO_RAISE(Game, Corrupted, "variation nesting too deep");
 				node = new MoveNode;
 				varList.push_back(node);
 				pushCipherState();
-				decodeMoves(node, count);
+				++m_depth;
+				try {
+					decodeMoves(node, count);
+				} catch (...) {
+					--m_depth;
+					popCipherState();
+					throw;
+				}
+				--m_depth;
 				popCipherState();
 				break;
 
@@ -1347,10 +1381,20 @@ GameDecoder::decodeMoves(MoveNode* root, unsigned& count, MoveNodeAllocator& all
 				break;
 
 			case Token_Push:
+				if (m_depth >= 128)
+					IO_RAISE(Game, Corrupted, "variation nesting too deep");
 				node = allocator.allocate();
 				varList.push_back(node);
 				pushCipherState();
-				decodeMoves(node, count, allocator);
+				++m_depth;
+				try {
+					decodeMoves(node, count, allocator);
+				} catch (...) {
+					--m_depth;
+					popCipherState();
+					throw;
+				}
+				--m_depth;
 				popCipherState();
 				break;
 

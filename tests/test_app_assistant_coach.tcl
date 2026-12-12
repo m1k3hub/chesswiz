@@ -354,6 +354,7 @@ tcltest::test coach-style-twin-and-model-game-finder {model_game_finder resolves
 	list $aliasOk $hasTwin $hasArch $hasWeak $hasModel $hasLoaded $hasOpp
 } -cleanup {
 	catch { ::scidb::game::close [::scidb::game::current] }
+	catch { $::application::database::Vars(switcher) remove $::_coachDbPgn }
 	catch { ::scidb::db::close $::_coachDbPgn }
 	file delete -force $::_coachDbPgn
 } -result {1 1 1 1 1 1 1}
@@ -370,7 +371,7 @@ tcltest::test coach-repertoire-builder-and-trap-doctor {repertoire_builder stage
 	set ::application::assistant::Priv(reqconfirm) [list apply {{what} {return 1}}]
 
 	set tmpRep [file join [tcltest::temporaryDirectory] "coach-white-rep.sci"]
-	foreach ext {.sci .scg .snm .stc} { file delete -force "[file rootname $tmpRep]$ext" }
+	foreach ext {.sci .scg .snm .stc .scn} { file delete -force "[file rootname $tmpRep]$ext" }
 
 	set tmpTrapPgn [file join [tcltest::temporaryDirectory] "coach-traps-test.pgn"]
 	set fh [open $tmpTrapPgn w]
@@ -425,10 +426,12 @@ tcltest::test coach-repertoire-builder-and-trap-doctor {repertoire_builder stage
 	set ::application::assistant::coach::Priv(evalCmd) $savedEval
 	set ::application::assistant::Priv(reqconfirm) $savedConf
 	catch { ::scidb::game::close [::scidb::game::current] }
+	catch { $::application::database::Vars(switcher) remove $tmpTrapPgn }
 	catch { ::scidb::db::close $tmpTrapPgn }
+	catch { $::application::database::Vars(switcher) remove $tmpRep }
 	catch { ::scidb::db::close $tmpRep }
 	file delete -force $tmpTrapPgn
-	foreach ext {.sci .scg .snm .stc} { file delete -force "[file rootname $tmpRep]$ext" }
+	foreach ext {.sci .scg .snm .stc .scn} { file delete -force "[file rootname $tmpRep]$ext" }
 } -result {1 1 1 1 1 1}
 
 
@@ -482,5 +485,68 @@ tcltest::test coach-endgame-sparring-syzygy-and-board-hook {endgame_sparring set
 	catch { ::application::assistant::runTool endgame_sparring [dict create action stop] }
 	set ::application::assistant::coach::Priv(tablebaseCmd) $savedTb
 } -result {1 1 1 1 1 1}
+
+tcltest::test coach-regression-sparring-clear-and-publish {FlipWdl unknown, sparring reset metadata, opponent insufficient-material end, Tier-0 clear while busy, and FinishPublishCard sync error} -setup {
+	set savedTb $::application::assistant::coach::Priv(tablebaseCmd)
+	proc ::_coachStubSyzygyReg {fen} {
+		if {[string match "1K1k4/1P6/8/8/8/8/r7/2R5 w*" $fen]} {
+			return [dict create ok 1 source syzygy wdl win checkmate 0 stalemate 0 dtm 14 bestSan Rc4 bestUci c1c4 moves {}]
+		}
+		if {[string match "8/8/8/8/8/5k2/4P3/K7 w*" $fen]} {
+			return [dict create ok 1 source syzygy wdl draw checkmate 0 stalemate 0 dtm "" bestSan Kb1 bestUci a1b1 moves {}]
+		}
+		if {[string match "8/8/8/8/8/5k2/4P3/1K6 b*" $fen]} {
+			return [dict create ok 1 source syzygy wdl draw checkmate 0 stalemate 0 dtm "" bestSan Kxe2 bestUci f3e2 moves {}]
+		}
+		return [dict create ok 1 source syzygy wdl draw checkmate 0 stalemate 0 dtm "" bestSan "" bestUci "" moves {}]
+	}
+	set ::application::assistant::coach::Priv(tablebaseCmd) ::_coachStubSyzygyReg
+	rename ::share::publishGameCard ::_coachSavedPublishCard
+	proc ::share::publishGameCard {args} { return [dict create ok 0 error "stub publish rejected"] }
+} -body {
+	set flipUnknown [expr {[::application::assistant::coach::FlipWdl unknown] eq "unknown"}]
+
+	# Reset preserves built-in preset metadata (title/concept/goal)
+	::application::assistant::runTool endgame_sparring [dict create action start position lucena]
+	set resetReply [::application::assistant::runTool endgame_sparring [dict create action reset]]
+	set resetOk [expr {[string match "*Lucena Position*" $resetReply]
+		&& ![string match "*Custom Endgame Sparring*" $resetReply]
+		&& [dict get $::application::assistant::coach::Priv(sparringState) goal] eq "win"}]
+	::application::assistant::runTool endgame_sparring [dict create action stop]
+
+	# Opponent reply capturing last pawn into K vs K ends sparring cleanly
+	::application::assistant::runTool endgame_sparring [dict create action start position current fen "8/8/8/8/8/5k2/4P3/K7 w - - 0 1"]
+	set oppEndRes [::application::assistant::coach::onSparringMove "Kb1"]
+	set oppEndOk [expr {[dict get $oppEndRes ok] == 1
+		&& [dict get $oppEndRes finished] == 1
+		&& [dict get $oppEndRes outcome] eq "insufficient_material"
+		&& ![::application::assistant::coach::sparringActive?]}]
+
+	# FinishPublishCard returns error string directly (never a dangling \x00later:* token)
+	set hdr [dict create white W black B result * event E date 2026.12.12 eco A00]
+	set cmeta [dict create notes {}]
+	set pubRes [::application::assistant::coach::FinishPublishCard $hdr {} {} {} $cmeta 0 link ""]
+	set pubOk [expr {[string match "error: stub publish rejected" $pubRes] && ![string match "\x00later:*" $pubRes]}]
+
+	# Tier-0 clear chat clears messages even when Priv(busy) is 1
+	set savedMsgs $::application::assistant::Priv(messages)
+	set savedBusy $::application::assistant::Priv(busy)
+	set ::application::assistant::Priv(messages) [list [dict create role user content "stale"]]
+	set ::application::assistant::Priv(busy) 1
+	set cleared [::application::assistant::ExecuteLocalTier0 "clear chat"]
+	set clearOk [expr {$cleared == 1
+		&& [llength $::application::assistant::Priv(messages)] == 0
+		&& $::application::assistant::Priv(busy) == 0}]
+	set ::application::assistant::Priv(messages) $savedMsgs
+	::application::assistant::SetBusy $savedBusy
+
+	list $flipUnknown $resetOk $oppEndOk $pubOk $clearOk
+} -cleanup {
+	catch { ::application::assistant::runTool endgame_sparring [dict create action stop] }
+	set ::application::assistant::coach::Priv(tablebaseCmd) $savedTb
+	catch { rename ::share::publishGameCard {} }
+	catch { rename ::_coachSavedPublishCard ::share::publishGameCard }
+	catch { rename ::_coachStubSyzygyReg {} }
+} -result {1 1 1 1 1}
 
 tcltest::cleanupTests

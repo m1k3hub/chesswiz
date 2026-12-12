@@ -113,7 +113,7 @@ proc xdnd::_HandleXdndPosition { drop_target rootX rootY drag_source } {
   # debug "xdnd::_HandleXdndPosition: drop_target=$drop_target,\
   #             _drop_target=$_drop_target, rootX=$rootX, rootY=$rootY"
 
-  if {![info exists _drag_source] && ![string length $_drag_source]} {
+  if {![info exists _drag_source] || ![string length $_drag_source]} {
     # debug "xdnd::_HandleXdndPosition: no or empty _drag_source: return refuse_drop"
     return refuse_drop
   }
@@ -124,7 +124,7 @@ proc xdnd::_HandleXdndPosition { drop_target rootX rootY drag_source } {
   }
 
   if {$_fetch_action_list} {
-    set actions [_fetch_action_list $drag_source]
+    set actions [_fetch_action_list $_drag_source]
     if {[llength $actions]} { set _actionlist $actions }
     set _fetch_action_list 0
   }
@@ -293,7 +293,7 @@ proc xdnd::_HandleXdndDrop { time } {
   if {![llength $_common_drag_source_types]} {return refuse_drop}
 
   if {$_fetch_action_list} {
-    set actions [_fetch_action_list $drag_source]
+    set actions [_fetch_action_list $_drag_source]
     if {[llength $actions]} { set _actionlist $actions }
     set _fetch_action_list 0
   }

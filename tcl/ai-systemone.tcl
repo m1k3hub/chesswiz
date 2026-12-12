@@ -124,7 +124,7 @@ proc ::ai::systemone::ApplyEnv {} {
 
 	foreach name [dict keys $Backends] {
 		set tag [string toupper [string map {- _} $name]]
-		foreach {field suffix} {endpoint _URL model _MODEL key _KEY} {
+		foreach {field suffix} {endpoint _URL model _MODEL apiKey _KEY} {
 			set var SCIDB_AI_${tag}${suffix}
 			if {[info exists ::env($var)] && $::env($var) ne ""} {
 				dict set Backends $name $field $::env($var)
@@ -151,7 +151,9 @@ proc ::ai::systemone::SetBackend {name} {
 	set Config(backend) $name
 	set Config(endpoint) [dict get $b endpoint]
 	set Config(model) [dict get $b model]
-	if {[dict exists $b key] && [string length [dict get $b key]]} {
+	if {[dict exists $b apiKey] && [string length [dict get $b apiKey]]} {
+		set Config(apiKey) [dict get $b apiKey]
+	} elseif {[dict exists $b key] && [string length [dict get $b key]]} {
 		set var [dict get $b key]
 		set Config(apiKey) [expr {[info exists ::env($var)] ? $::env($var) : ""}]
 	} else {
@@ -713,12 +715,16 @@ proc ::ai::systemone::backends {} {
 	set result {}
 	dict for {name b} $Backends {
 		set endpoint [dict get $b endpoint]
+		set keyVar [expr {[dict exists $b key] ? [dict get $b key] : ""}]
+		set hasKey [expr {([dict exists $b apiKey] && [string length [dict get $b apiKey]])
+			|| ([string length $keyVar] && [info exists ::env($keyVar)] && [string length $::env($keyVar)])}]
 		lappend result [dict create \
 			name     $name \
 			endpoint $endpoint \
 			model    [dict get $b model] \
 			local    [expr {[regexp {^https?://(127\.0\.0\.1|localhost|\[::1\])} $endpoint] ? 1 : 0}] \
-			key      [expr {[dict exists $b key] ? [dict get $b key] : ""}] \
+			key      $keyVar \
+			hasKey   $hasKey \
 		]
 	}
 	return $result

@@ -517,38 +517,39 @@ db::Guess::evaluate(int alpha, int beta)
 			return score.endGame;
 		}
 	}
-	else
+
+	if (m_pawnData->key != m_pawnHash)
 	{
-		if (m_pawnData->key != m_pawnHash)
+		PawnHashEntry* entry = m_pawnTable + (m_pawnHash & (PawnTableSize - 1));
+
+		if (entry->key != m_pawnHash)
 		{
-			PawnHashEntry* entry = m_pawnTable + (m_pawnHash & (PawnTableSize - 1));
+			// initialize pawn score structure
+			::memset(entry->eval, 0, sizeof(entry->eval));
+			entry->eval[White].openFyle = 0xff;	// assume all fyles are open
+			entry->eval[Black].openFyle = 0xff;	// dito
+			entry->key = m_pawnHash;
+			entry->score = 0;
 
-			if (entry->key != m_pawnHash)
+			// evaluatePawns() does all of the analysis for information
+			// specifically regarding only pawns. In many cases, it merely
+			// records the presence/absence of positional pawn feature
+			// because that feature also depends on pieces. Note that
+			// anything put into EvaluatePawns() can only consider the
+			// placement of pawns.
+			if ((m_material[White].pawn | m_material[Black].pawn) != 0)
 			{
-				// initialize pawn score structure
-				::memset(entry->eval, 0, sizeof(entry->eval));
-				entry->eval[White].openFyle = 0xff;	// assume all fyles are open
-				entry->eval[Black].openFyle = 0xff;	// dito
-				entry->key = m_pawnHash;
-				entry->score = 0;
-
-				// evaluatePawns() does all of the analysis for information
-				// specifically regarding only pawns. In many cases, it merely
-				// records the presence/absence of positional pawn feature
-				// because that feature also depends on pieces. Note that
-				// anything put into EvaluatePawns() can only consider the
-				// placement of pawns.
 				entry->score += evaluatePawns(White);
 				entry->score -= evaluatePawns(Black);
 			}
-
-			m_pawnData = entry;
 		}
 
-		score += m_pawnData->score;
-
-		TRACE_2("score[evaluate pawns]                = %d, %d\n", score.middleGame, score.endGame);
+		m_pawnData = entry;
 	}
+
+	score += m_pawnData->score;
+
+	TRACE_2("score[evaluate pawns]                = %d, %d\n", score.middleGame, score.endGame);
 
 	Eval const& eval = m_pawnData->eval;
 

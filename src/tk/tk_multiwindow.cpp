@@ -1293,7 +1293,7 @@ ConfigureSlaves(	MultiWindow* mw,			// Information about multi window
 		}
 
 		memcpy(newSlaves + j, inserts, sizeof(Slave*)*insertIndex);
-		j += firstOptionArg - 2;
+		j += insertIndex;
 
 		for (i = index; i < mw->numSlaves; i++)
 		{
@@ -1602,7 +1602,7 @@ MultiWindowWidgetObjCmd(ClientData clientData,	// Information about square widge
 			{
 				int index = 1;
 
-				while (mw->slaves[index]->hide)
+				while (index < mw->numSlaves && mw->slaves[index]->hide)
 					index++;
 
 				if (index < mw->numSlaves)

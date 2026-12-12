@@ -571,7 +571,7 @@ proc ::ai::annotate::Write {result text} {
 		set nag [nagFor [dict get $result classification]]
 		if {[string length $nag]} {
 			set existing ""
-			catch { set existing [::scidb::game::query marks $key] }
+			catch { set existing [join [::scidb::game::query annotation] " "] }
 			catch { ::scidb::game::update annotation $key [mergeNags $existing $nag] }
 		}
 	}

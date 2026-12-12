@@ -2687,13 +2687,74 @@ proc Title {} {
 }
 
 
+variable Exiting 0
+variable ExitCleaned 0
+
+proc CleanupBeforeExit {} {
+	variable ExitCleaned
+	if {$ExitCleaned} { return }
+	set ExitCleaned 1
+	catch { ::td::event::Shutdown }
+	catch { ::board3d::WebGLStopServer }
+	# Close any active http tokens, keep-alive TLS sockets, and remaining
+	# open sockets cleanly BEFORE Tcl_Exit finalizes libtls/OpenSSL, avoiding
+	# BIO_ctrl/BIO_write use-after-free SIGSEGV during TclFinalizeIOSubsystem.
+	if {[namespace exists ::http]} {
+		foreach tok [info vars ::http::*] {
+			if {[regexp {^::http::[0-9]+$} $tok]} {
+				# Detach callbacks, timers, and channel handlers before reset
+				# so exit teardown never synchronously invokes app callbacks.
+				catch { unset ${tok}(-command) }
+				catch { unset ${tok}(-progress) }
+				catch {
+					if {[info exists ${tok}(after)] && [set ${tok}(after)] ne ""} {
+						after cancel [set ${tok}(after)]
+						set ${tok}(after) ""
+					}
+				}
+				catch {
+					if {[info exists ${tok}(sock)] && [set ${tok}(sock)] ne ""} {
+						set s [set ${tok}(sock)]
+						catch { fileevent $s readable {} }
+						catch { fileevent $s writable {} }
+					}
+				}
+				catch { ::http::reset $tok shutdown }
+				catch { ::http::cleanup $tok }
+			}
+		}
+		if {[array exists ::http::socketMapping]} {
+			foreach {_ sock} [array get ::http::socketMapping] {
+				catch { close $sock }
+			}
+			catch { array unset ::http::socketMapping }
+		}
+	}
+	foreach ch [chan names sock*] {
+		catch { close $ch }
+	}
+}
+
+proc OnExitEnter {args} {
+	variable Exiting
+	set Exiting 1
+	CleanupBeforeExit
+}
+
+if {![llength [lsearch -inline -glob [trace info execution ::exit] *::application::OnExitEnter*]]} {
+	trace add execution ::exit enter ::application::OnExitEnter
+}
+
 proc Exit {w} {
+	variable Exiting
 	if {$w eq ".application"} {
-		catch {::td::event::Shutdown}
-		::board3d::WebGLStopServer
+		CleanupBeforeExit
 		set ::remote::blocking 1
 		set ::remote::postponed 0
-		exit
+		if {!$Exiting} {
+			set Exiting 1
+			exit
+		}
 	}
 }
 

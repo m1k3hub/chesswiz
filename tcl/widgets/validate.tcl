@@ -62,7 +62,7 @@ proc spinboxDouble {w args} {
 	array set opts $args
 	set min [$w cget -from]
 	set max [$w cget -to]
-	set vcmd [namespace code { validateDouble %P $opts(-vcmd) }]
+	set vcmd [namespace code [list validateDouble %P $opts(-vcmd)]]
 	$w configure -validatecommand $vcmd -invalidcommand { bell }
 	if {$opts(-clamp)} {
 		bind $w <FocusOut> +[namespace code { ClampDouble %W }]

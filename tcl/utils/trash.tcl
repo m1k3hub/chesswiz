@@ -91,9 +91,11 @@ switch [tk windowingsystem] {
 					close $chan
 					set dest "${path}${ext}"
 					if {[catch { file rename $orig $dest }]} {
+						catch { file delete -force -- $infoFile }
 						return [Rollback $rollback failed]
 					}
 					lappend rollback [list file rename $dest $orig]
+					lappend rollback [list file delete -force -- $infoFile]
 				}
 			}
 	
@@ -188,7 +190,7 @@ switch [tk windowingsystem] {
 		}
 
 		proc Rollback {commands err} {
-			foreach cmd $commands { $cmd }
+			foreach cmd $commands { catch { {*}$cmd } }
 			return $err
 		}
 

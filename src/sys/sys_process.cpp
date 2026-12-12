@@ -569,6 +569,9 @@ Process::puts(mstl::string const& msg)
 
 	int bytesWritten = write(msg.c_str(), msg.size());
 
+	if (bytesWritten == -1)
+		return -1;
+
 	if (msg.back() != '\n')
 	{
 		int numBytes = write("\n", 1);

@@ -56,7 +56,7 @@ Stream::getInt16()
 	unsigned char c1 = getByte();
 	unsigned char c2 = getByte();
 
-	return (int16_t(c1) << 8) | int16_t(c2);
+	return (int(c1) << 8) | int(c2);
 }
 
 

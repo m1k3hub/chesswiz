@@ -660,7 +660,10 @@ proc ::application::ai::models::SelectedClassifier {} {
 				[dict get $b model] [dict get $b endpoint]]
 		}
 		set key [dict get $b key]
-		if {![info exists ::env($key)] || ![string length $::env($key)]} {
+		set hasKey [expr {[dict exists $b hasKey]
+			? [dict get $b hasKey]
+			: ([string length $key] && [info exists ::env($key)] && [string length $::env($key)])}]
+		if {[string length $key] && !$hasKey} {
 			append text [expr {[string length $text] ? " " : ""}] [format $mc::KeyNote $key]
 		}
 		break

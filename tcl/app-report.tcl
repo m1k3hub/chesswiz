@@ -320,6 +320,76 @@ proc application::report::FollowAiLink {href} {
 }
 
 
+proc application::report::ResolveLinkedDatabase {baseFile target} {
+	if {![string length $baseFile] || ![string length $target]} {
+		return [dict create status unsafe path ""]
+	}
+	if {[string index $target 0] eq "|"
+	 || [string index $target 0] eq "~"
+	 || [regexp {[\x00-\x1f\\]} $target]
+	 || [file pathtype $target] ne "relative"} {
+		return [dict create status unsafe path ""]
+	}
+	foreach seg [file split $target] {
+		if {$seg eq "" || $seg eq "." || $seg eq ".." || [string index $seg 0] eq "~"} {
+			return [dict create status unsafe path ""]
+		}
+	}
+
+	set dir [file normalize [file dirname $baseFile]]
+	set prefix $dir
+	if {[string index $prefix end] ne "/"} { append prefix "/" }
+
+	set candidates [list [file join $dir $target]]
+	set ext [file extension $target]
+	if {![string length $ext]} {
+		lappend candidates [file join $dir "${target}.cbh"] [file join $dir "${target}.sci"]
+	} elseif {[string equal -nocase $ext ".cbh"]} {
+		lappend candidates [file join $dir "[file rootname $target].cbg"]
+	}
+
+	set sawUnsafe 0
+	foreach cand $candidates {
+		set norm [file normalize $cand]
+		if {$norm eq $dir || ![string equal -length [string length $prefix] $prefix $norm]} {
+			set sawUnsafe 1
+			continue
+		}
+		if {[file exists $norm]} {
+			set real $norm
+			set hops 0
+			while {![catch { file type $real } ftype] && $ftype eq "link"} {
+				if {[incr hops] > 16} {
+					set sawUnsafe 1
+					set real ""
+					break
+				}
+				if {[catch { file readlink $real } linkTarget]} {
+					set sawUnsafe 1
+					set real ""
+					break
+				}
+				if {[file pathtype $linkTarget] eq "relative"} {
+					set real [file normalize [file join [file dirname $real] $linkTarget]]
+				} else {
+					set real [file normalize $linkTarget]
+				}
+			}
+			if {$real eq "" || $real eq $dir
+			 || ![string equal -length [string length $prefix] $prefix $real]} {
+				set sawUnsafe 1
+				continue
+			}
+			return [dict create status ok path $real]
+		}
+	}
+	if {$sawUnsafe} {
+		return [dict create status unsafe path ""]
+	}
+	return [dict create status missing path ""]
+}
+
+
 proc application::report::LinkClick {w x y} {
 	variable Priv
 	variable mc
@@ -371,26 +441,18 @@ proc application::report::LinkClick {w x y} {
 			return
 		}
 
-		set dir [file dirname $Priv(db)]
-		set candidates [list [file join $dir $target]]
-		set ext [file extension $target]
-
-		if {![string length $ext]} {
-			lappend candidates "$dir/$target.cbh" "$dir/$target.sci"
-		} elseif {[string equal -nocase $ext ".cbh"]} {
-			lappend candidates "$dir/[file rootname $target].cbg"
+		set resolved [application::report::ResolveLinkedDatabase $Priv(db) $target]
+		set status [dict get $resolved status]
+		if {$status eq "unsafe"} {
+			$Priv(status) configure -text [format $mc::IgnoredLink $href]
+			return
 		}
-
-		set found {}
-		foreach cand $candidates {
-			if {[file exists $cand]} { set found $cand; break }
-		}
-
-		if {![string length $found]} {
+		if {$status ne "ok"} {
 			$Priv(status) configure -text [format $mc::LinkedMissing $target]
 			return
 		}
 
+		set found [dict get $resolved path]
 		$Priv(status) configure -text [format $mc::OpeningLinked [file tail $found]]
 		catch { ::application::database::openBase .application $found yes }
 		return

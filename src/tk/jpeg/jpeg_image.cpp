@@ -140,6 +140,11 @@ Image::setup(int width, int height, int channels, int bitsPerSample)
 	assert(bitsPerSample == 8 || bitsPerSample == 12);
 	assert(1 <= channels && channels <= 4);
 
+	if (m_buffer)
+		throw Exception("image buffer already allocated");
+	if (width <= 0 || height <= 0)
+		throw Exception("empty image");
+
 	m_rows = height;
 	m_bitDepth = (bitsPerSample == 8 ? 8 : 16);
 
@@ -150,7 +155,10 @@ Image::setup(int width, int height, int channels, int bitsPerSample)
 
 	int bytesPerPixel	= bitsPerPixel/8;
 	int alignment		= (bytesPerPixel <= 4 ? 3 : 7);
-	int pitch			= (width*bytesPerPixel + alignment) & ~alignment;	// 32/64 bit aligned
+	size_t rawPitch		= (size_t(width)*size_t(bytesPerPixel) + size_t(alignment)) & ~size_t(alignment);
+	if (rawPitch > 64u*1024u*1024u)
+		throw Exception("image dimensions too large");
+	int pitch			= int(rawPitch);	// 32/64 bit aligned
 
 	m_scanline.setup(width, channels, bitsPerPixel, pitch);
 }
@@ -160,9 +168,12 @@ void
 Image::setupBuffer()
 {
 	int alignment = (m_scanline.bytesPerPixel() <= 4 ? 3 : 7);
+	size_t totalBytes = size_t(m_scanline.pitch())*size_t(m_rows) + size_t(alignment);
+	if (m_rows <= 0 || m_scanline.pitch() <= 0 || totalBytes > 256u*1024u*1024u)
+		throw Exception("image buffer size too large");
 
 	// need some overhead for image data alignment
-	m_buffer = new unsigned char[m_scanline.pitch()*m_rows + alignment];
+	m_buffer = new unsigned char[totalBytes];
 #ifdef _WIN32
 	// Windows long is 32 bits even when pointers are 64 bits.
 	uintptr_t mask = static_cast<uintptr_t>(alignment);

@@ -258,8 +258,11 @@ proc SchedulePressed {btn} {
 
 
 proc Start {w command close} {
-	{*}$command
-	if {$close} { destroy $w }
+	try {
+		{*}$command
+	} finally {
+		if {$close && [winfo exists $w]} { destroy $w }
+	}
 }
 
 

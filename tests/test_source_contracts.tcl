@@ -220,8 +220,8 @@ tcltest::test src-contract-opponent-dossier-actions-08d \
         && [regexp {proc\s+SaveDossierOpeningWorkingSet\s+\{dlg\}} $src]
         && [regexp {proc\s+SelectDossierOpeningAt\s+\{dlg tree y\}} $src]
         && [regexp {proc\s+PopupDossierOpeningMenu\s+\{dlg tree x y Y\}} $src]
-        && [regexp {bind\s+\$whiteTree\s+<ButtonPress-3>\s+\[namespace code \[list PopupDossierOpeningMenu \$dlg \$whiteTree %X %x %Y\]\]} $src]
-        && [regexp {bind\s+\$blackTree\s+<ButtonPress-3>\s+\[namespace code \[list PopupDossierOpeningMenu \$dlg \$blackTree %X %x %Y\]\]} $src]
+        && [regexp {bind\s+\$whiteTree\s+<ButtonPress-3>\s+\[namespace code \[list PopupDossierOpeningMenu \$dlg \$whiteTree %X %y %Y\]\]} $src]
+        && [regexp {bind\s+\$blackTree\s+<ButtonPress-3>\s+\[namespace code \[list PopupDossierOpeningMenu \$dlg \$blackTree %X %y %Y\]\]} $src]
     }
 } -result 1
 
@@ -248,12 +248,9 @@ tcltest::test src-contract-opponent-dossier-summary-08g \
     set src [slurp [file join $repoRoot tcl app-db-players.tcl]]
     expr {
         [regexp {proc\s+DossierTopOpeningText\s+\{rows\}} $src]
-        && [regexp {Score: \[format %\.1f \$pct\]%} $src]
-        && [regexp {Score: \[format %\.1f \$wPct\]%} $src]
-        && [regexp {Score: \[format %\.1f \$bPct\]%} $src]
-        && ![regexp {\$pct / 100\.0} $src]
-        && ![regexp {\$wPct / 100\.0} $src]
-        && ![regexp {\$bPct / 100\.0} $src]
+        && [regexp {Score: \[PrepReportPercent \$pct\]%} $src]
+        && [regexp {Score: \[PrepReportPercent \$wPct\]%} $src]
+        && [regexp {Score: \[PrepReportPercent \$bPct\]%} $src]
     }
 } -result 1
 
@@ -837,6 +834,253 @@ tcltest::test tcl-contract-known-bad-idioms-02 \
     }
     join $bad \n
 } -result {}
+
+# ==============================================================================
+# Tcl audit round-4 regression contracts & pure-Tcl behavioral probes (#13.1-#13.20, #14.8)
+# ==============================================================================
+
+tcltest::test tcl-contract-audit4-json-escape-03 \
+    {share::JsonEscape prevents script breakout and escapes JSON control chars (#13.1)} -body {
+    variable repoRoot
+    set src [slurp [file join $repoRoot tcl app-share.tcl]]
+    set i [interp create]
+    try {
+        $i eval {namespace eval ::share {}}
+        if {![regexp {proc ::share::JsonEscape \{s\} \{.*?\n\}} $src body]} {
+            return "missing-proc"
+        }
+        $i eval $body
+        set out [$i eval [list ::share::JsonEscape "</script><!--\b\f\x00\x01\u2028\u2029"]]
+        list \
+            [expr {[string first "</script>" $out] < 0}] \
+            [expr {[string first {<\/script>} $out] >= 0}] \
+            [expr {[string first {\u003c!--} $out] >= 0}] \
+            [expr {[string first {\b\f\u0000\u0001\u2028\u2029} $out] >= 0}]
+    } finally {
+        interp delete $i
+    }
+} -result {1 1 1 1}
+
+tcltest::test tcl-contract-audit4-assistant-and-download-04 \
+    {Assistant Tier-0 clear, async ResolveOrDefer, download Close, exit HTTP teardown, workflow cancel (#13.2-#13.6)} -body {
+    variable repoRoot
+    set uxSrc   [slurp [file join $repoRoot tcl app-assistant-ux.tcl]]
+    set loopSrc [slurp [file join $repoRoot tcl app-assistant-loop.tcl]]
+    set coachSrc [slurp [file join $repoRoot tcl app-assistant-coach.tcl]]
+    set dlSrc   [slurp [file join $repoRoot tcl app-download-games.tcl]]
+    set appSrc  [slurp [file join $repoRoot tcl application.tcl]]
+    set webSrc  [slurp [file join $repoRoot tcl utils web.tcl]]
+    set wfSrc   [slurp [file join $repoRoot tcl app-assistant-workflows.tcl]]
+    list \
+        [regexp {clear\s*\{\s*SetBusy 0\s+clear\s+FinishLocalTier0} $uxSrc] \
+        [regexp {proc ::application::assistant::ResolveOrDefer} $loopSrc] \
+        [expr {![regexp {if \{\$existingToken ne ""\} \{ return "error: \$err" \}\s+::application::assistant::Resolve \$token} $coachSrc]}] \
+        [regexp {set wasRunning \$Priv\(running\)\s+if \{\$Priv\(bcActive\)\}} $dlSrc] \
+        [regexp {unset \$\{tok\}\(-command\)} $appSrc] \
+        [regexp {reset - shutdown \{ return \}} $webSrc] \
+        [regexp {proc ::application::assistant::workflow::cancel \{\} \{.*?variable Pending.*?set Pending \{\}} $wfSrc] \
+        [regexp {proc ::application::assistant::workflow::ResolveLater \{token reply\} \{.*?if \{\$Cancelled \|\| \$myGen != \$Gen\}} $wfSrc]
+} -result {1 1 1 1 1 1 1 1}
+
+tcltest::test tcl-contract-audit4-workflow-cancel-behavior-05 \
+    {workflow::cancel clears Pending, resolves outerToken, and ignores stale ResolveLater (#13.6)} -body {
+    variable repoRoot
+    set i [interp create]
+    try {
+        $i eval {
+            namespace eval ::application::assistant {
+                variable Resolved {}
+                proc Resolve {tok reply} {
+                    variable Resolved
+                    lappend Resolved [list $tok $reply]
+                    return 1
+                }
+            }
+            namespace eval ::application::assistant::workflow {
+                variable Active 1
+                variable Cancelled 0
+                variable Gen 7
+                variable Pending [dict create \
+                    innerToken "\x00later:2" outerToken "\x00later:1" \
+                    workflow prepare steps {} nextIdx 1 stepNo 1 total 2 \
+                    label "step 1" myGen 7 approved 1 report {}]
+            }
+        }
+        set wfSrc [slurp [file join $repoRoot tcl app-assistant-workflows.tcl]]
+        foreach p {cancel ResolveLater} {
+            if {![regexp "proc ::application::assistant::workflow::$p \\\{.*?\\n\\\}" $wfSrc body]} {
+                error "missing $p"
+            }
+            $i eval $body
+        }
+        set rc1 [$i eval {::application::assistant::workflow::cancel}]
+        set pendEmpty [$i eval {expr {[dict size $::application::assistant::workflow::Pending] == 0}}]
+        set resolved1 [$i eval {set ::application::assistant::Resolved}]
+        # Simulate stale Pending with mismatched gen arriving at ResolveLater
+        $i eval {
+            set ::application::assistant::workflow::Pending [dict create \
+                innerToken "\x00later:9" outerToken "\x00later:8" \
+                workflow prepare steps {} nextIdx 1 stepNo 1 total 2 \
+                label "stale" myGen 7 approved 1 report {}]
+            set ::application::assistant::workflow::Cancelled 0
+            set ::application::assistant::workflow::Active 1
+        }
+        set rc2 [$i eval {::application::assistant::workflow::ResolveLater "\x00later:9" "error: stale"}]
+        set stillActive [$i eval {set ::application::assistant::workflow::Active}]
+        set resCount [$i eval {llength $::application::assistant::Resolved}]
+        list $rc1 $pendEmpty [string match "*cancelled by user*" [lindex $resolved1 0 1]] $rc2 $stillActive $resCount
+    } finally {
+        interp delete $i
+    }
+} -result {1 1 1 1 1 1}
+
+tcltest::test tcl-contract-audit4-egress-private-precedence-06 \
+    {ai::egress::ContextDecide holds deterministically private records without calling ::ai::decide (#13.9)} -body {
+    variable repoRoot
+    set i [interp create]
+    try {
+        $i eval [list source -encoding utf-8 [file join $repoRoot tcl ai-egress.tcl]]
+        $i eval {
+            set ::calls 0
+            set ::got {}
+            set ::direct {}
+            namespace eval ::ai {}
+            proc ::ai::decide {feature state question script args} {
+                incr ::calls
+                after 0 [list {*}$script {ok 1 label public confidence 0.99 source classifier}]
+            }
+            ::ai::egress::ContextDecide [dict create name {[White "Kasparov, Garry"]} base /db/x.sci] \
+                [list apply {{d} { set ::got $d }}]
+            update
+            ::ai::egress::OnContextClassified {[White "Kasparov, Garry"]} \
+                [list apply {{d} { set ::direct $d }}] \
+                {ok 1 label public confidence 0.99 source classifier}
+            list $::calls [dict get $::got label] [dict get $::got source] \
+                [dict get $::direct label] [dict get $::direct source]
+        }
+    } finally {
+        interp delete $i
+    }
+} -result {0 hold rules hold rules}
+
+tcltest::test tcl-contract-audit4-dialogs-prep-and-promo-07 \
+    {Prep report selection, grab RestoreGrab, dialog unset order, and AskPromotion viewable guard (#13.7, #13.8, #13.10, #13.11)} -body {
+    variable repoRoot
+    set dbpSrc [slurp [file join $repoRoot tcl app-db-players.tcl]]
+    set cfSrc  [slurp [file join $repoRoot tcl dialogs choosefont.tcl]]
+    set ecoSrc [slurp [file join $repoRoot tcl ecotable.tcl]]
+    set pdSrc  [slurp [file join $repoRoot tcl player-dict.tcl]]
+    set ovSrc  [slurp [file join $repoRoot tcl online-view.tcl]]
+    list \
+        [expr {[regexp {SelectedPrepGameNumber \$dlg 0} $dbpSrc] && ![regexp {PrepReportData\(\$dlg,gamesTree\)} $dbpSrc]}] \
+        [regexp {::ttk::RestoreGrab \$dlg} $cfSrc] \
+        [regexp {unset -nocomplain eco_.*wm deiconify \$dlg.*::ttk::RestoreGrab \$dlg} $ecoSrc] \
+        [regexp {unset -nocomplain Reply_.*tkwait visibility \$dlg.*::ttk::RestoreGrab \$dlg} $pdSrc] \
+        [regexp {\[winfo viewable \$m\]} $ovSrc]
+} -result {1 1 1 1 1}
+
+tcltest::test tcl-contract-audit4-iccf-and-archive-and-report-08 \
+    {ICCF HTTPS validation, archive pipe/binary guards, and report scidb-open confinement (#13.13, #13.14, #14.8)} -body {
+    variable repoRoot
+    set i [interp create]
+    set tmpDir [file join [tcltest::temporaryDirectory] contract_audit4_[pid]]
+    file delete -force $tmpDir
+    file mkdir [file join $tmpDir rel]
+    set baseDb [file join $tmpDir rel base.sci]
+    set okDb   [file join $tmpDir rel child.sci]
+    set outDb  [file join $tmpDir outside.sci]
+    foreach p [list $baseDb $okDb $outDb] {
+        set fh [open $p w]; puts $fh "x"; close $fh
+    }
+    set symDb [file join $tmpDir rel sym.sci]
+    catch { file link -symbolic $symDb $outDb }
+    try {
+        set iccfSrc [slurp [file join $repoRoot tcl iccf-xfcc.tcl]]
+        $i eval {namespace eval ::iccf::xfcc {}}
+        foreach p {ValidateEndpoint ExtractHost} {
+            if {![regexp "proc $p \\\{.*?\\n\\\}" $iccfSrc body]} { error "missing iccf $p" }
+            $i eval [list namespace eval ::iccf::xfcc $body]
+        }
+        set httpsOk [expr {![catch { $i eval {::iccf::xfcc::ValidateEndpoint "https://www.iccf.com/XfccBasic.asmx"} }]}]
+        set loopOk  [expr {![catch { $i eval {::iccf::xfcc::ValidateEndpoint "http://127.0.0.1:19876/xfcc"} }]}]
+        set httpBad [catch { $i eval {::iccf::xfcc::ValidateEndpoint "http://www.iccf.com/XfccBasic.asmx"} }]
+        set hostNoSlash [$i eval {::iccf::xfcc::ExtractHost "https://example.test"}]
+
+        set archSrc [slurp [file join $repoRoot tcl utils archive.tcl]]
+        set archSafe [expr {
+            [regexp -- {proc SafeArchivePath} $archSrc]
+            && [regexp -- {open \$arch "rb"} $archSrc]
+            && [regexp -- {-translation lf -encoding binary} $archSrc]
+            && [regexp -- {catch \{ file mkdir \$dir \}} $archSrc]
+        }]
+
+        set repSrc [slurp [file join $repoRoot tcl app-report.tcl]]
+        $i eval {namespace eval ::application::report {}}
+        if {![regexp {proc application::report::ResolveLinkedDatabase \{baseFile target\} \{.*?\n\}} $repSrc repBody]} {
+            error "missing ResolveLinkedDatabase"
+        }
+        $i eval $repBody
+        set rOk   [$i eval [list ::application::report::ResolveLinkedDatabase $baseDb "child"]]
+        set rTrav [$i eval [list ::application::report::ResolveLinkedDatabase $baseDb "../outside.sci"]]
+        set rPipe [$i eval [list ::application::report::ResolveLinkedDatabase $baseDb "|id"]]
+        set rSym  [expr {[file exists $symDb]
+            ? [dict get [$i eval [list ::application::report::ResolveLinkedDatabase $baseDb "sym.sci"]] status]
+            : "unsafe"}]
+
+        list $httpsOk $loopOk $httpBad $hostNoSlash $archSafe \
+            [dict get $rOk status] [dict get $rTrav status] [dict get $rPipe status] $rSym
+    } finally {
+        interp delete $i
+        catch { file delete -force $tmpDir }
+    }
+} -result {1 1 1 example.test 1 ok unsafe unsafe unsafe}
+
+tcltest::test tcl-contract-audit4-low-fixes-09 \
+    {ai-narrate kill, ai-trend timeout restore, web/sys-platform URL safety, play-engine K+N/K+B vs K+Q, coach base guard, td-model prize key (#13.15-#13.20)} -body {
+    variable repoRoot
+    set narSrc  [slurp [file join $repoRoot tcl ai-narrate.tcl]]
+    set trSrc   [slurp [file join $repoRoot tcl ai-trend.tcl]]
+    set webSrc  [slurp [file join $repoRoot tcl utils web.tcl]]
+    set sysSrc  [slurp [file join $repoRoot tcl sys-platform.tcl]]
+    set peSrc   [slurp [file join $repoRoot tcl play-engine.tcl]]
+    set coachSrc [slurp [file join $repoRoot tcl app-assistant-coach.tcl]]
+    set tdSrc   [slurp [file join $repoRoot tcl td-model.tcl]]
+
+    # Execute ::playengine::hasMatingMaterial directly on K+N vs K+Q and K+B vs K+Q
+    set i [interp create]
+    try {
+        $i eval {namespace eval ::playengine {}}
+        if {![regexp {proc ::playengine::hasMatingMaterial \{fen side\} \{.*?\n\}} $peSrc peBody]} {
+            error "missing hasMatingMaterial"
+        }
+        $i eval $peBody
+        set knVsKq [$i eval {::playengine::hasMatingMaterial "4k3/8/8/8/8/3q4/8/4K1N1 w - - 0 1" w}]
+        set kbVsKq [$i eval {::playengine::hasMatingMaterial "4k3/8/8/8/8/3q4/8/4K1B1 w - - 0 1" w}]
+        set knVsKp [$i eval {::playengine::hasMatingMaterial "4k3/4p3/8/8/8/8/8/4K1N1 w - - 0 1" w}]
+        set kbVsKn [$i eval {::playengine::hasMatingMaterial "4k3/4n3/8/8/8/8/8/4K1B1 w - - 0 1" w}]
+    } finally {
+        interp delete $i
+    }
+
+    list \
+        [expr {[regexp {::platform::sys::kill \$p -9} $narSrc] && ![regexp {killPid} $narSrc]}] \
+        [expr {[regexp -- {SavedTimeout} $trSrc] && [regexp -- {-timeout \$SavedTimeout} $trSrc]}] \
+        [regexp {A-Za-z0-9\._~:/\?@\+=-} $webSrc] \
+        [regexp {refusing to pass unsafe URL to Windows shell} $sysSrc] \
+        $knVsKq $kbVsKq $knVsKp $kbVsKn \
+        [expr {[regexp -all {if \{\$base eq ""\} \{\s*return "error: no active database is open"} $coachSrc] >= 3}] \
+        [regexp {set pk \[list \[dict get \$prevEntry player\] \[dg \$prevEntry category \{\}\] \[dg \$prevEntry pool_rank \{\}\]\]} $tdSrc]
+} -result {1 1 1 1 0 0 1 1 1 1}
+
+tcltest::test tcl-contract-audit4-switcher-open-guard-10 \
+    {database-switcher LayoutSwitcher and variant lookups guard ::scidb::db::get open?} -body {
+    variable repoRoot
+    set src [slurp [file join $repoRoot tcl widgets database-switcher.tcl]]
+    list \
+        [regexp -- {set file \[lindex \$Vars\(bases\) \$i 2\]\s+if \{!\[::scidb::db::get open\? \$file\]\} \{ continue \}} $src] \
+        [regexp -- {proc CheckVariant \{w file \{variant ""\}\} \{.*?if \{!\[::scidb::db::get open\? \$file\]\} \{ return \}} $src] \
+        [regexp -- {proc Properties \{w id popup\} \{.*?if \{!\[::scidb::db::get open\? \$file\]\} \{ return \{\} \}} $src]
+} -result {1 1 1}
 
 tcltest::cleanupTests
 

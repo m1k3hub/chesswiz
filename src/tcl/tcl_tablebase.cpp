@@ -88,7 +88,9 @@ parseFen(char const* fen, Position& p)
 
 	if (*s >= 'a' && *s <= 'h' && s[1] >= '1' && s[1] <= '8')
 	{
-		p.ep = (s[1] - '1')*8 + (s[0] - 'a');
+		unsigned epRank = unsigned(s[1] - '1');
+		if ((epRank == 2 && !p.turn) || (epRank == 5 && p.turn))
+			p.ep = epRank*8 + unsigned(s[0] - 'a');
 		s += 2;
 	}
 	else if (*s == '-')

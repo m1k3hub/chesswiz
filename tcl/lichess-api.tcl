@@ -748,8 +748,8 @@ proc ::lichess::api::cloudEval {fen multiPv cmd} {
 proc ::lichess::api::gameExport {id cmd} {
 	Request GET /game/export/[Segment $id]?evals=true&clocks=true&literate=true {} $cmd 0 {} application/x-www-form-urlencoded text
 }
-proc ::lichess::api::studiesOf {user cmd} {
-	Request GET /api/study/by/[Segment $user] {} $cmd 0 {} application/x-www-form-urlencoded ndjson
+proc ::lichess::api::studiesOf {user cmd {bearer {}}} {
+	Request GET /api/study/by/[Segment $user] {} $cmd 0 $bearer application/x-www-form-urlencoded ndjson
 }
 proc ::lichess::api::joinTeam {teamId message cmd} {
 	Request POST /api/team/[Segment $teamId]/join [::http::formatQuery message $message] $cmd
@@ -794,8 +794,8 @@ proc ::lichess::api::importGame {pgn cmd} {
 proc ::lichess::api::studyImportPgn {studyId name pgn orientation variant cmd {bearer {}}} {
 	Request POST /api/study/[Segment $studyId]/import-pgn [::http::formatQuery name $name pgn $pgn orientation $orientation variant $variant] $cmd 0 $bearer
 }
-proc ::lichess::api::studyCreate {name visibility cmd} {
-	Request POST /api/study [::http::formatQuery name $name visibility $visibility] $cmd
+proc ::lichess::api::studyCreate {name visibility cmd {bearer {}}} {
+	Request POST /api/study [::http::formatQuery name $name visibility $visibility] $cmd 0 $bearer
 }
 proc ::lichess::api::challengeUser {user minutes increment rated color variant days cmd} {
 	set form [list rated [expr {$rated ? "true" : "false"}] color $color variant $variant]

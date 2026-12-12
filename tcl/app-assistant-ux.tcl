@@ -86,21 +86,28 @@ proc ::application::assistant::undo::record {kind label restoreScript} {
 }
 
 
+proc ::application::assistant::undo::ImportLog {args} {}
+
+
 # Capture the current board game + move position before a game-editing tool runs.
 proc ::application::assistant::undo::snapshotGame {label} {
 	set pos -1
-	set ply 0
+	set key ""
 	set pgn ""
 	if {[catch { set pos [::scidb::game::current] }] || $pos < 0} { return "" }
-	catch { set ply [::scidb::game::query current] }
-	if {[catch { set pgn [::scidb::game::dump $pos -pgn] }]} {
-		# Fall back to FEN + move list if PGN dump is unavailable
+	catch { set key [::scidb::game::query current] }
+	set src modified
+	catch {
+		if {![::scidb::game::query modified?]} { set src original }
+	}
+	if {[catch { set pgn [::scidb::game::toPGN $src] }] || [string trim $pgn] eq ""} {
+		# Fall back to FEN if PGN export is unavailable
 		set fen ""
 		catch { set fen [::scidb::pos::fen] }
 		if {$fen eq ""} { return "" }
 		return [record game $label [list ::application::assistant::undo::RestoreFen $pos $fen]]
 	}
-	return [record game $label [list ::application::assistant::undo::RestoreGame $pos $pgn $ply]]
+	return [record game $label [list ::application::assistant::undo::RestoreGame $pos $pgn $key]]
 }
 
 
@@ -112,13 +119,16 @@ proc ::application::assistant::undo::RestoreFen {pos fen} {
 }
 
 
-proc ::application::assistant::undo::RestoreGame {pos pgn ply} {
+proc ::application::assistant::undo::RestoreGame {pos pgn key} {
 	if {[catch { ::scidb::game::switch $pos }]} {
 		catch { ::scidb::game::new $pos }
 		catch { ::scidb::game::switch $pos }
 	}
 	if {[llength [info commands ::scidb::game::import]]} {
-		catch { ::scidb::game::import $pos $pgn }
+		catch {
+			::scidb::game::import $pos $pgn ::application::assistant::undo::ImportLog {} \
+				-encoding utf-8 -variation 0
+		}
 	} elseif {[llength [info commands ::ai::setup::position]]} {
 		# Extract FEN or SAN moves from PGN if direct import isn't available
 		set fen ""
@@ -138,10 +148,15 @@ proc ::application::assistant::undo::RestoreGame {pos pgn ply} {
 			catch { ::scidb::game::new }
 		}
 	}
-	if {[string is integer -strict $ply] && $ply >= 0} {
-		catch { ::scidb::game::go start }
-		if {$ply > 0} { catch { ::scidb::game::go $ply } }
+	if {$key ne ""} {
+		if {[string is integer -strict $key] && $key >= 0} {
+			catch { ::scidb::game::go start }
+			if {$key > 0} { catch { ::scidb::game::go $key } }
+		} else {
+			catch { ::scidb::game::go key $key }
+		}
 	}
+	catch { ::scidb::game::refresh -immediate }
 	catch { ::application::pgn::refresh }
 	return
 }
@@ -764,6 +779,26 @@ proc ::application::assistant::CanHandleLocally {request} {
 }
 
 
+proc ::application::assistant::FinishLocalTier0 {text {role assistant}} {
+	variable Priv
+	if {$text ne ""} {
+		if {$role eq "assistant"} {
+			lappend Priv(messages) [dict create role assistant content $text]
+		}
+		Append $role $text
+	}
+	SetBusy 0
+	set observer [expr {[info exists Priv(observer)] ? $Priv(observer) : {}}]
+	set Priv(observer) {}
+	set Priv(reqconfirm) {}
+	set Priv(pending) {}
+	set Priv(plan) {}
+	set Priv(planConfirmed) 0
+	set ::action::PlanGate 0
+	if {[llength $observer]} { catch { {*}$observer reply $text } }
+}
+
+
 # Execute a Tier-0 local match inside the assistant turn lifecycle.
 # Returns 1 if handled, 0 otherwise.
 proc ::application::assistant::ExecuteLocalTier0 {request} {
@@ -776,27 +811,27 @@ proc ::application::assistant::ExecuteLocalTier0 {request} {
 		clear {
 			SetBusy 0
 			clear
+			FinishLocalTier0 ""
 			return 1
 		}
 		onboarding {
 			set act [dict get $hit action]
-			SetBusy 0
 			switch -- $act {
 				open {
 					::application::onboarding::open .application
-					Append assistant "Opened Quick Setup & Sync so you can connect Lichess/Chess.com or a starter master database."
+					FinishLocalTier0 "Opened Quick Setup & Sync so you can connect Lichess/Chess.com or a starter master database."
 				}
 				sync {
 					set msg [::application::onboarding::syncFromAssistant]
-					Append assistant $msg
+					FinishLocalTier0 $msg
 				}
 				review_last {
 					set pl [expr {[dict exists $hit preferLoss] ? [dict get $hit preferLoss] : 0}]
 					set res [::application::onboarding::reviewLastGame "" "" $pl]
 					if {[dict get $res ok]} {
-						Append assistant "Opening [dict get $res label] in Visual Game Review\u2026"
+						FinishLocalTier0 "Opening [dict get $res label] in Visual Game Review\u2026"
 					} else {
-						Append info [dict get $res error]
+						FinishLocalTier0 [dict get $res error] info
 						if {[llength [info commands ::application::onboarding::open]]} {
 							AppendChips [list [list "Connect Lichess / Chess.com\u2026" [list ::application::onboarding::open .application]]]
 						}
@@ -806,53 +841,58 @@ proc ::application::assistant::ExecuteLocalTier0 {request} {
 			return 1
 		}
 		gamereview {
-			SetBusy 0
 			set retry [expr {[dict exists $hit retry] ? [dict get $hit retry] : 0}]
 			::gamereview::run .application -retry $retry
 			if {$retry} {
-				Append assistant "Opened Visual Game Review in Retry My Mistakes mode."
+				FinishLocalTier0 "Opened Visual Game Review in Retry My Mistakes mode."
 			} else {
-				Append assistant "Opened Visual Game Review for the current game."
+				FinishLocalTier0 "Opened Visual Game Review for the current game."
 			}
 			return 1
 		}
 		simplemode {
-			SetBusy 0
 			set on [dict get $hit enabled]
 			::simplemode::setEnabled $on
 			if {$on} {
-				Append assistant "Switched to Simple Mode (Board + Assistant + quick actions). Say 'classic mode' anytime to restore all panes."
+				FinishLocalTier0 "Switched to Simple Mode (Board + Assistant + quick actions). Say 'classic mode' anytime to restore all panes."
 			} else {
-				Append assistant "Restored Classic Mode with all workspace panes."
+				FinishLocalTier0 "Restored Classic Mode with all workspace panes."
 			}
 			return 1
 		}
 		checkup {
-			SetBusy 0
 			::checkup::open .application
-			Append assistant "Opened My Chess Checkup — review your opening scorecard, priority losses, weekly study plan, and exportable Coach HTML report."
+			FinishLocalTier0 "Opened My Chess Checkup — review your opening scorecard, priority losses, weekly study plan, and exportable Coach HTML report."
 			return 1
 		}
 		migrate {
-			SetBusy 0
 			if {[dict get $hit action] eq "master"} {
 				set msg [::migrate::updateMasterFromAssistant]
-				Append assistant $msg
+				FinishLocalTier0 $msg
 			} else {
 				::migrate::open .application
-				Append assistant "Opened the ChessBase & PGN Migration Wizard — choose your folder to discover and import databases."
+				FinishLocalTier0 "Opened the ChessBase & PGN Migration Wizard — choose your folder to discover and import databases."
 			}
 			return 1
 		}
 		share {
-			SetBusy 0
 			if {[dict get $hit action] eq "updates"} {
 				::share::checkUpdates .application
-				Append assistant "Checking GitHub for the latest Chesswiz release\u2026"
+				FinishLocalTier0 "Checking GitHub for the latest Chesswiz release\u2026"
 			} else {
-				set out [::share::exportCurrentGame .application $::gamereview::Priv(results) $::gamereview::Priv(summary)]
+				set revResults {}
+				set revSummary {}
+				if {![catch { set plies [::scidb::game::query mainline] }]
+				 && [llength [info commands ::application::assistant::coach::CachedReviewMatches]]
+				 && [::application::assistant::coach::CachedReviewMatches $plies]} {
+					set revResults $::gamereview::Priv(results)
+					set revSummary $::gamereview::Priv(summary)
+				}
+				set out [::share::exportCurrentGame .application $revResults $revSummary]
 				if {$out ne ""} {
-					Append assistant "Exported interactive HTML Game Card to [file tail $out]."
+					FinishLocalTier0 "Exported interactive HTML Game Card to [file tail $out]."
+				} else {
+					FinishLocalTier0 ""
 				}
 			}
 			return 1

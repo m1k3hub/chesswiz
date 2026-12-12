@@ -48,7 +48,7 @@ proc selectText {text {buffer CLIPBOARD}} {
 	}
 
 	clipboard clear -displayof $window
-	clipboard append -displayof $window $text
+	clipboard append -displayof $window -- $text
 }
 
 
@@ -62,7 +62,10 @@ proc getSelection {{buffer CLIPBOARD}} {
 		return $str
 	}
 
-	return [clipboard get -displayof $window]
+	if {[catch { clipboard get -displayof $window } str]} {
+		return ""
+	}
+	return $str
 }
 
 

@@ -22,6 +22,7 @@ namespace eval workflow {
 	variable Cancelled 0
 	variable Gen 0
 	variable State {}
+	variable Pending {}
 }
 
 } ;# namespace assistant
@@ -146,10 +147,20 @@ proc ::application::assistant::workflow::cancel {} {
 	variable Active
 	variable Cancelled
 	variable Gen
-	if {!$Active} { return 0 }
+	variable Pending
+	if {!$Active && ![dict size $Pending]} { return 0 }
 	set Cancelled 1
 	incr Gen
 	set Active 0
+	set st $Pending
+	set Pending {}
+	if {[dict size $st] && [dict exists $st outerToken]} {
+		set wf [expr {[dict exists $st workflow] ? [dict get $st workflow] : "workflow"}]
+		set outer [dict get $st outerToken]
+		if {$outer ne ""} {
+			catch { ::application::assistant::Resolve $outer "Workflow '$wf' cancelled by user." }
+		}
+	}
 	return 1
 }
 
@@ -406,16 +417,26 @@ proc ::application::assistant::workflow::run {workflow params} {
 	set Active 1
 	set Cancelled 0
 	set myGen [incr Gen]
-	set report {}
-	set stepNo 0
-	set stopped 0
+	return [RunSteps $workflow $steps 0 $total $myGen $approved {} ""]
+}
 
-	foreach s $steps {
+
+proc ::application::assistant::workflow::RunSteps {workflow steps idx total myGen approved report outerToken} {
+	variable Active
+	variable Cancelled
+	variable Gen
+	variable Pending
+
+	set stopped 0
+	set stepNo $idx
+
+	for {set i $idx} {$i < $total} {incr i} {
 		if {$Cancelled || $myGen != $Gen} {
 			lappend report "Stopped at step $stepNo/$total (cancelled by user)."
 			set stopped 1
 			break
 		}
+		set s [lindex $steps $i]
 		incr stepNo
 		lassign $s label tool cargs
 		if {[llength [info commands ::application::assistant::SetProgress]]} {
@@ -437,6 +458,20 @@ proc ::application::assistant::workflow::run {workflow params} {
 		}
 
 		if {[string match "\x00later:*" $res]} {
+			if {$Cancelled || $myGen != $Gen} {
+				lappend report "Stopped at step $stepNo/$total (cancelled by user)."
+				set stopped 1
+				break
+			}
+			set asyncCapable [expr {[info exists ::application::assistant::Priv(busy)] && $::application::assistant::Priv(busy)}]
+			if {$asyncCapable} {
+				set token [expr {$outerToken ne "" ? $outerToken : [::application::assistant::Later]}]
+				set Pending [dict create \
+					innerToken $res outerToken $token workflow $workflow \
+					steps $steps nextIdx [expr {$i + 1}] stepNo $stepNo total $total \
+					label $label myGen $myGen approved $approved report $report]
+				return $token
+			}
 			lappend report "\[running\] $stepNo/$total $label (background job started)"
 			continue
 		}
@@ -451,11 +486,68 @@ proc ::application::assistant::workflow::run {workflow params} {
 		lappend report "\[ok\] $stepNo/$total $label: $firstLine"
 	}
 
+	if {$Cancelled || $myGen != $Gen} {
+		if {$myGen == $Gen} {
+			set Active 0
+			set Pending {}
+		}
+		set finalReply "Workflow '$workflow' paused ($stepNo/$total steps):\n[join $report \n]"
+		if {$outerToken ne ""} {
+			::application::assistant::Resolve $outerToken $finalReply
+			return $outerToken
+		}
+		return $finalReply
+	}
 	set Active 0
+	set Pending {}
 	set header [expr {$stopped
 		? "Workflow '$workflow' paused ($stepNo/$total steps):"
 		: "Workflow '$workflow' complete ($total/$total steps):"}]
-	return "$header\n[join $report \n]"
+	set finalReply "$header\n[join $report \n]"
+	if {$outerToken ne ""} {
+		::application::assistant::Resolve $outerToken $finalReply
+		return $outerToken
+	}
+	return $finalReply
+}
+
+
+proc ::application::assistant::workflow::ResolveLater {token reply} {
+	variable Active
+	variable Cancelled
+	variable Gen
+	variable Pending
+	if {![dict size $Pending] || [dict get $Pending innerToken] ne $token} { return 0 }
+	set st $Pending
+	set Pending {}
+	set outerToken [dict get $st outerToken]
+	set workflow   [dict get $st workflow]
+	set steps      [dict get $st steps]
+	set nextIdx    [dict get $st nextIdx]
+	set stepNo     [dict get $st stepNo]
+	set total      [dict get $st total]
+	set label      [dict get $st label]
+	set myGen      [dict get $st myGen]
+	set approved   [dict get $st approved]
+	set report     [dict get $st report]
+
+	if {$Cancelled || $myGen != $Gen} {
+		return 1
+	}
+
+	if {[string match "error:*" $reply] || [string match "declined*" $reply]} {
+		lappend report "\[x\] $stepNo/$total $label: $reply"
+		set Active 0
+		::application::assistant::Resolve $outerToken \
+			"Workflow '$workflow' paused ($stepNo/$total steps):\n[join $report \n]"
+		return 1
+	}
+	set firstLine [string trim [lindex [split $reply \n] 0]]
+	if {[string length $firstLine] > 140} { set firstLine "[string range $firstLine 0 139]\u2026" }
+	if {$firstLine eq ""} { set firstLine "done" }
+	lappend report "\[ok\] $stepNo/$total $label: $firstLine"
+	RunSteps $workflow $steps $nextIdx $total $myGen $approved $report $outerToken
+	return 1
 }
 
 

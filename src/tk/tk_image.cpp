@@ -406,11 +406,19 @@ struct pixbuf
 			unsigned char* p = scanline(r);
 			unsigned char* e = p + N*m_cols;
 
-			for ( ; p < e; p += N)
+			if (opacity == 0)
 			{
-				p[R] = ::divChan(p[R], opacity);
-				p[G] = ::divChan(p[G], opacity);
-				p[B] = ::divChan(p[B], opacity);
+				for ( ; p < e; p += N)
+					p[R] = p[G] = p[B] = 255;
+			}
+			else
+			{
+				for ( ; p < e; p += N)
+				{
+					p[R] = ::divChan(p[R], opacity);
+					p[G] = ::divChan(p[G], opacity);
+					p[B] = ::divChan(p[B], opacity);
+				}
 			}
 		}
 	}
@@ -636,10 +644,10 @@ struct pixbuf
 				maxval = mstl::max(maxval, p[A]);
 		}
 
-		if (maxval >= maxima)
+		if (maxval == 0 || maxval >= maxima)
 			return;
 
-		char map[256] = { 0 };
+		unsigned char map[256] = { 0 };
 
 		double f = double(maxima)/double(maxval);
 		double s = max/(max - min);
@@ -698,7 +706,9 @@ struct pixbuf
 		int rt_cols = mstl::min(int(Cols), mstl::max(0, m_cols - lt_cols));
 		int mi_cols = mstl::max(0, m_cols - lt_cols - rt_cols);
 
-		for (int r = 0; r < Rows; ++r)
+		int maxRows = mstl::min(int(Rows), m_rows);
+
+		for (int r = 0; r < maxRows; ++r)
 		{
 			unsigned char const* p = leftBottom[r];
 			unsigned char* q = scanline(r);
@@ -720,7 +730,7 @@ struct pixbuf
 				q[B] = ::mulChan(q[B], opac);
 			}
 
-			for (int c = 0; c < lt_cols; ++c, q+= N)
+			for (int c = 0; c < rt_cols; ++c, q+= N)
 			{
 				unsigned opac = p[Cols - c - 1];
 
@@ -749,7 +759,7 @@ struct pixbuf
 		enum { Rows = U_NUMBER_OF(RightTop), Cols = U_NUMBER_OF(RightTop[0]) };
 
 		unsigned char rightTop[Rows][Cols];
-		unsigned char middle[Rows];
+		unsigned char middle[Cols];
 
 		::memcpy(rightTop, RightTop, sizeof(RightTop));
 		::memcpy(middle, Middle, sizeof(Middle));
@@ -762,14 +772,16 @@ struct pixbuf
 
 				for (int c = 0; c < Cols; ++c)
 					row[c] = mstl::min(255u, unsigned(row[c]*opacity + 0.5));
-
-				middle[r] = mstl::min(255u, unsigned(middle[r]*opacity + 0.5));
 			}
+
+			for (int c = 0; c < Cols; ++c)
+				middle[c] = mstl::min(255u, unsigned(middle[c]*opacity + 0.5));
 		}
 
 		int rt_rows = mstl::min(int(Rows), mstl::max(0, mstl::div2(m_rows)));
 		int rb_rows = mstl::min(int(Rows), mstl::max(0, m_rows - rt_rows));
 		int mi_rows = mstl::max(0, m_rows - rt_rows - rb_rows);
+		int maxCols = mstl::min(int(Cols), m_cols);
 		int r = 0;
 
 		mi_rows += rt_rows;
@@ -778,7 +790,7 @@ struct pixbuf
 		for ( ; r < rt_rows; ++r)
 		{
 			unsigned char const* p = rightTop[r];
-			unsigned char const* e = p + Cols;
+			unsigned char const* e = p + maxCols;
 			unsigned char* q = scanline(r);
 
 			for ( ; p < e; ++p, q += N)
@@ -794,7 +806,7 @@ struct pixbuf
 		for ( ; r < mi_rows; ++r)
 		{
 			unsigned char const* p = middle;
-			unsigned char const* e = p + Cols;
+			unsigned char const* e = p + maxCols;
 			unsigned char* q = scanline(r);
 
 			for ( ; p < e; ++p, q += N)
@@ -810,7 +822,7 @@ struct pixbuf
 		for (int k = Rows - 1; r < rb_rows; ++r, --k)
 		{
 			unsigned char const* p = rightTop[k];
-			unsigned char const* e = p + Cols;
+			unsigned char const* e = p + maxCols;
 			unsigned char* q = scanline(r);
 
 			for ( ; p < e; ++p, q += N)
@@ -1941,11 +1953,16 @@ tk_disable_image(	char const* subcmd,
 	Tk_PhotoImageBlock dstBlock;
 
 	Tk_PhotoGetImage(srcHandle, &srcBlock);
-	Tk_PhotoSetSize(ti, dstHandle, 0, 0);
+	if (srcBlock.width <= 0 || srcBlock.height <= 0 || !srcBlock.pixelPtr)
+	{
+		Tk_PhotoSetSize(ti, dstHandle, 0, 0);
+		return TCL_OK;
+	}
 
 	memcpy(&dstBlock, &srcBlock, sizeof(srcBlock));
 	dstBlock.pixelPtr = new unsigned char[dstBlock.pitch*dstBlock.height];
 	memcpy(dstBlock.pixelPtr, srcBlock.pixelPtr, srcBlock.pitch*srcBlock.height);
+	Tk_PhotoSetSize(ti, dstHandle, 0, 0);
 	processImage(dstBlock, SetAlpha(alpha));
 	Tk_PhotoPutBlock(	ti,
 							dstHandle,
@@ -2113,7 +2130,7 @@ tk_blur(	char const* subcmd,
 		return rc;
 
 	if (srcBlock.width != dstBlock.width || srcBlock.height != dstBlock.height)
-		return tcl_error("'%s' and '%s' should have same dimensions", srcName, dstName);
+		return tcl_error(subcmd, "'%s' and '%s' should have same dimensions", srcName, dstName);
 
 	processImage(srcBlock, dstBlock, Blur(radius));
 
@@ -2180,6 +2197,109 @@ tk_boost(	char const* subcmd,
 
 	processImage(dstBlock, Boost(min, max));
 	return Tk_PhotoPutBlock(ti, handle, &block, 0, 0, block.width, block.height, TK_PHOTO_COMPOSITE_SET);
+}
+
+
+static int
+tk_smear( char const* subcmd,
+			Tcl_Interp* ti,
+			int steps,
+			char const* srcName,
+			char const* dstName)
+{
+	Tk_PhotoHandle srcHandle = Tk_FindPhoto(ti, srcName);
+	Tk_PhotoHandle dstHandle = Tk_FindPhoto(ti, dstName);
+
+	if (!srcHandle)
+		return tcl_error(subcmd, "invalid argument: '%s' is not a photo image", srcName);
+	if (!dstHandle)
+		return tcl_error(subcmd, "invalid argument: '%s' is not a photo image", dstName);
+
+	int srcWidth, srcHeight;
+	int dstWidth, dstHeight;
+	Tk_PhotoGetSize(srcHandle, &srcWidth, &srcHeight);
+	Tk_PhotoGetSize(dstHandle, &dstWidth, &dstHeight);
+
+	if (srcWidth != dstWidth || srcHeight != dstHeight || srcWidth != srcHeight)
+		return tcl_error(subcmd, "'%s' and '%s' should be same-sized square images", srcName, dstName);
+	if (steps == 0 || srcWidth <= 1)
+		return TCL_OK;
+
+	Tk_PhotoImageBlock srcBlock;
+	Tk_PhotoImageBlock dstBlock;
+	Tk_PhotoGetImage(srcHandle, &srcBlock);
+	Tk_PhotoGetImage(dstHandle, &dstBlock);
+	if (!srcBlock.pixelPtr || !dstBlock.pixelPtr)
+		return TCL_OK;
+
+	// Each iteration of the original Tcl loop overlays the source at (k,k),
+	// for k = 1..steps. Compose all of those layers directly, then let Tk
+	// update its validity region once instead of once per layer.
+	struct OwnedPixels
+	{
+		unsigned char* data;
+		OwnedPixels(size_t size) : data(new unsigned char[size]) {}
+		~OwnedPixels() { delete [] data; }
+	} owned(size_t(srcWidth)*srcHeight*4);
+
+	Tk_PhotoImageBlock outBlock;
+	outBlock.pixelPtr = owned.data;
+	outBlock.width = srcWidth;
+	outBlock.height = srcHeight;
+	outBlock.pitch = srcWidth*4;
+	outBlock.pixelSize = 4;
+	outBlock.offset[0] = 0;
+	outBlock.offset[1] = 1;
+	outBlock.offset[2] = 2;
+	outBlock.offset[3] = 3;
+
+	bool const srcHasAlpha = 0 <= srcBlock.offset[3] && srcBlock.offset[3] < srcBlock.pixelSize;
+	bool const dstHasAlpha = 0 <= dstBlock.offset[3] && dstBlock.offset[3] < dstBlock.pixelSize;
+
+	for (int y = 0; y < srcHeight; ++y)
+	{
+		for (int x = 0; x < srcWidth; ++x)
+		{
+			unsigned char const* d = dstBlock.pixelPtr + y*dstBlock.pitch + x*dstBlock.pixelSize;
+			unsigned char* out = outBlock.pixelPtr + y*outBlock.pitch + x*4;
+			out[0] = d[dstBlock.offset[0]];
+			out[1] = d[dstBlock.offset[1]];
+			out[2] = d[dstBlock.offset[2]];
+			out[3] = dstHasAlpha ? d[dstBlock.offset[3]] : 255;
+
+			int count = mstl::min(steps, mstl::min(x, y));
+			for (int k = 1; k <= count; ++k)
+			{
+				unsigned char const* s = srcBlock.pixelPtr
+					+ (y - k)*srcBlock.pitch + (x - k)*srcBlock.pixelSize;
+				int alpha = srcHasAlpha ? s[srcBlock.offset[3]] : 255;
+
+				if (alpha == 255 || !out[3])
+				{
+					out[0] = s[srcBlock.offset[0]];
+					out[1] = s[srcBlock.offset[1]];
+					out[2] = s[srcBlock.offset[2]];
+					out[3] = alpha;
+				}
+				else if (alpha)
+				{
+					// These are Tk 8.6's PD_SRC_OVER and PD_SRC_OVER_ALPHA
+					// operations, including the integer truncation points.
+					int oldAlpha = out[3];
+					out[0] = s[srcBlock.offset[0]]*alpha/255
+						+ oldAlpha*(255-alpha)/255*out[0]/255;
+					out[1] = s[srcBlock.offset[1]]*alpha/255
+						+ oldAlpha*(255-alpha)/255*out[1]/255;
+					out[2] = s[srcBlock.offset[2]]*alpha/255
+						+ oldAlpha*(255-alpha)/255*out[2]/255;
+					out[3] = alpha + (255-alpha)*oldAlpha/255;
+				}
+			}
+		}
+	}
+
+	return Tk_PhotoPutBlock(
+		ti, dstHandle, &outBlock, 0, 0, srcWidth, srcHeight, TK_PHOTO_COMPOSITE_SET);
 }
 
 
@@ -2930,7 +3050,7 @@ tk_image(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 		"border", "copy", "create", "recolor", "disable",
 		"alpha", "diffuse", "boost", "colorize", "paintover",
 		"grayscale", "blur", "shadow", "darken", "lighten",
-		"colorcube", "keyalpha", 0,
+		"colorcube", "keyalpha", "smear", 0,
 	};
 	struct { char const* usage; int min_args; } const Definitions[] =
 	{
@@ -2951,13 +3071,14 @@ tk_image(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 		{ "lighten <alpha> <photo>", 3 },
 		{ "colorcube <photo> <sectors> <rings>", 4 },
 		{ "keyalpha <color> <photo>", 3 },
+		{ "smear <steps> <in-photo> <out-photo>", 4 },
 	};
 	enum
 	{
 		Cmd_Border, Cmd_Copy, Cmd_Create, Cmd_Recolor, Cmd_Disable,
 		Cmd_Alpha, Cmd_Diffuse, Cmd_Boost, Cmd_Colorize, Cmd_PaintOver,
 		Cmd_GrayScale, Cmd_Blur, Cmd_Shadow, Cmd_Darken, Cmd_Lighten,
-		Cmd_ColorCube, Cmd_KeyAlpha,
+		Cmd_ColorCube, Cmd_KeyAlpha, Cmd_Smear,
 	};
 
 	if (objc < 2)
@@ -3151,6 +3272,21 @@ tk_image(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 			if (Tcl_GetIntFromObj(ti, objv[2], &rings) != TCL_OK || rings <= 0)
 				return tcl_error(Subcommands[index], "positive integer expected for number of rings");
 			return tk_color_cube(Subcommands[index], ti, Tcl_GetString(objv[0]), rings, sectors);
+		}
+
+		case Cmd_Smear:
+		{
+			if (objc != 3)
+			{
+				Tcl_WrongNumArgs(ti, 1, objv - 2, Definitions[index].usage);
+				return TCL_ERROR;
+			}
+			int steps;
+			if (Tcl_GetIntFromObj(ti, objv[0], &steps) != TCL_OK)
+				return tcl_error(Subcommands[index], "invalid argument: type 'int' for step count expected");
+			if (steps < 0)
+				return tcl_error(Subcommands[index], "invalid argument: step count is negative");
+			return tk_smear(Subcommands[index], ti, steps, Tcl_GetString(objv[1]), Tcl_GetString(objv[2]));
 		}
 
 		case Cmd_KeyAlpha:

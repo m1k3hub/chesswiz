@@ -3,6 +3,7 @@
 
 #include "m_string.h"
 #include "m_vector.h"
+#include "m_byte_buf.h"
 #include "sys_file.h"
 
 #include <stdio.h>
@@ -234,6 +235,115 @@ testVectorPrefix()
 }
 
 
+// Move constructor and move assignment of mstl::vector and mstl::memblock
+static void
+testVectorMove()
+{
+	{
+		mstl::vector<mstl::string> src;
+		src.push_back(str("alpha-long-string-value"));
+		src.push_back(str("bravo-long-string-value"));
+		src.push_back(str("charlie-long-string-value"));
+
+		mstl::vector<mstl::string> moved(mstl::move(src));
+		CHECK(src.empty());
+		CHECK(moved.size() == 3);
+		CHECK(moved[0] == "alpha-long-string-value");
+		CHECK(moved[1] == "bravo-long-string-value");
+		CHECK(moved[2] == "charlie-long-string-value");
+
+		mstl::vector<mstl::string> dst;
+		dst.push_back(str("old-one-long-string-value"));
+		dst.push_back(str("old-two-long-string-value"));
+
+		dst = mstl::move(moved);
+		CHECK(moved.empty());
+		CHECK(dst.size() == 3);
+		CHECK(dst[0] == "alpha-long-string-value");
+		CHECK(dst[2] == "charlie-long-string-value");
+
+		// self move assignment must keep contents intact
+		dst = mstl::move(dst);
+		CHECK(dst.size() == 3);
+		CHECK(dst[1] == "bravo-long-string-value");
+	}
+	{
+		mstl::memblock<int> a(4);
+		a.m_finish = a.m_start + 4;
+		a.m_start[0] = 11;
+		a.m_start[3] = 44;
+
+		mstl::memblock<int> b(mstl::move(a));
+		CHECK(a.m_start == 0 && a.size() == 0);
+		CHECK(b.size() == 4 && b.m_start[0] == 11 && b.m_start[3] == 44);
+
+		mstl::memblock<int> c(2);
+		c.m_finish = c.m_start + 2;
+		c.m_start[0] = 99;
+		c = mstl::move(b);
+		CHECK(b.m_start == 0 && b.size() == 0);
+		CHECK(c.size() == 4 && c.m_start[0] == 11 && c.m_start[3] == 44);
+	}
+	{
+		// Growing a vector of a non-is_movable struct with heap members must
+		// destroy relocated source elements (no leak under ASan/LSan).
+		struct NonMovable { mstl::string a; mstl::string b; };
+		mstl::vector<NonMovable> v;
+		for (int i = 0; i < 64; ++i)
+		{
+			NonMovable item;
+			item.a.format("key-%d-xxxxxxxxxxxxxxxx", i);
+			item.b.format("val-%d-yyyyyyyyyyyyyyyy", i);
+			v.push_back(item);
+		}
+		CHECK(v.size() == 64);
+		CHECK(v[0].a == "key-0-xxxxxxxxxxxxxxxx");
+		CHECK(v[63].b == "val-63-yyyyyyyyyyyyyyyy");
+	}
+}
+
+
+// Large byte_buf::compress (> Stack_Buf_Size = 4096) round-trip under ASan
+static void
+testByteBufCompress()
+{
+	typedef mstl::byte_buf::byte byte;
+	unsigned const N = 8192;
+
+	// Compressible payload (RLE-heavy)
+	{
+		mstl::vector<byte> raw(N);
+		for (unsigned i = 0; i < N; ++i)
+			raw[i] = byte((i / 64) & 0xff);
+
+		mstl::byte_buf* packed = mstl::byte_buf::compress(N, raw.data());
+		CHECK(packed != 0);
+		mstl::vector<byte> restored(N, byte(0));
+		packed->uncompress(restored.data(), N);
+		CHECK(::memcmp(restored.data(), raw.data(), N) == 0);
+		delete packed;
+	}
+
+	// Incompressible payload (falls back to Flag_Copied after heap buffer path)
+	{
+		mstl::vector<byte> raw(N);
+		unsigned x = 0x12345678u;
+		for (unsigned i = 0; i < N; ++i)
+		{
+			x = x * 1664525u + 1013904223u;
+			raw[i] = byte((x >> 24) & 0xff);
+		}
+
+		mstl::byte_buf* packed = mstl::byte_buf::compress(N, raw.data());
+		CHECK(packed != 0);
+		mstl::vector<byte> restored(N, byte(0));
+		packed->uncompress(restored.data(), N);
+		CHECK(::memcmp(restored.data(), raw.data(), N) == 0);
+		delete packed;
+	}
+}
+
+
 static unsigned
 mappingsOf(char const* path)
 {
@@ -305,6 +415,8 @@ main(int argc, char** argv)
 	if (!*only || ::strcmp(only, "resize") == 0) testResizeZero();
 	if (!*only || ::strcmp(only, "find") == 0) testFindIgnoreCase();
 	if (!*only || ::strcmp(only, "prefix") == 0) testVectorPrefix();
+	if (!*only || ::strcmp(only, "move") == 0) testVectorMove();
+	if (!*only || ::strcmp(only, "bytebuf") == 0) testByteBufCompress();
 	if (!*only || ::strcmp(only, "mapping") == 0) testMapping();
 
 	if (failures)

@@ -385,8 +385,11 @@ cmdOpen(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 	}
 
 	// [winfo id] on Windows is the HWND of the Tk window.
-	Window = reinterpret_cast<HWND>(static_cast<INT_PTR>(wid));
-	StartSec = start > 0.0 ? start : 0.0;
+	{
+		std::lock_guard<std::mutex> lock(StateMutex);
+		Window = reinterpret_cast<HWND>(static_cast<INT_PTR>(wid));
+		StartSec = start > 0.0 ? start : 0.0;
+	}
 
 	int len = 0;
 	char const* path = Tcl_GetStringFromObj(objv[2], &len);
@@ -399,9 +402,19 @@ cmdOpen(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
     if (mediaHasUrlScheme(path)) {
         hr = openUrl(wpath);
     } else {
-        Events = new Callback;
-        hr = MFPCreateMediaPlayer(0, FALSE, 0, Events, Window, &Player);
-        if (SUCCEEDED(hr)) hr = Player->CreateMediaItemFromURL(wpath, FALSE, 0, 0);
+        IMFPMediaPlayer* player = 0;
+        Callback* events = new Callback;
+        hr = MFPCreateMediaPlayer(0, FALSE, 0, events, Window, &player);
+        if (SUCCEEDED(hr)) {
+            {
+                std::lock_guard<std::mutex> lock(StateMutex);
+                Events = events;
+                Player = player;
+            }
+            hr = player->CreateMediaItemFromURL(wpath, FALSE, 0, 0);
+        } else {
+            events->Release();
+        }
     } // asynchronous: MFPlay events or Media Engine state polling
 
 	Tcl_DStringFree(&ds);
@@ -428,19 +441,36 @@ cmdGet(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 		return TCL_ERROR;
 	}
 
-    if (strcmp(Tcl_GetString(objv[1]), "error-text") == 0 && ErrorText[0]) {
-        Tcl_SetObjResult(ti, Tcl_NewStringObj(ErrorText, -1));
-        return TCL_OK;
+    if (strcmp(Tcl_GetString(objv[1]), "error-text") == 0) {
+        char errCopy[sizeof(ErrorText)];
+        {
+            std::lock_guard<std::mutex> lock(StateMutex);
+            strncpy(errCopy, ErrorText, sizeof(errCopy) - 1);
+            errCopy[sizeof(errCopy) - 1] = '\0';
+        }
+        if (errCopy[0]) {
+            Tcl_SetObjResult(ti, Tcl_NewStringObj(errCopy, -1));
+            return TCL_OK;
+        }
     }
     if (Engine) return getEngine(ti, Tcl_GetString(objv[1]));
-    if (!Player)
+    bool ended = false;
+    bool loadError = false;
+    IMFPMediaPlayer* player = 0;
+    {
+        std::lock_guard<std::mutex> lock(StateMutex);
+        player = Player;
+        ended = Ended;
+        loadError = LoadError;
+    }
+    if (!player)
         return TCL_OK;	// the empty result: no player
 
 	followWindowSize();
 
 	char const*	name = Tcl_GetString(objv[1]);
 	MFP_MEDIAPLAYER_STATE state = MFP_MEDIAPLAYER_STATE_EMPTY;
-	Player->GetState(&state);
+	player->GetState(&state);
 
 	if (strcmp(name, "time-pos") == 0 || strcmp(name, "duration") == 0)
 	{
@@ -454,21 +484,21 @@ cmdGet(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 	}
 	else if (strcmp(name, "core-idle") == 0)
 	{
-		bool playing = state == MFP_MEDIAPLAYER_STATE_PLAYING && !Ended;
+		bool playing = state == MFP_MEDIAPLAYER_STATE_PLAYING && !ended;
 		Tcl_SetObjResult(ti, Tcl_NewStringObj(playing ? "no" : "yes", -1));
 	}
 	else if (strcmp(name, "eof-reached") == 0)
 	{
-		Tcl_SetObjResult(ti, Tcl_NewStringObj(Ended ? "yes" : "no", -1));
+		Tcl_SetObjResult(ti, Tcl_NewStringObj(ended ? "yes" : "no", -1));
 	}
 	else if (strcmp(name, "load-error") == 0)
 	{
-		Tcl_SetObjResult(ti, Tcl_NewStringObj(LoadError ? "yes" : "no", -1));
+		Tcl_SetObjResult(ti, Tcl_NewStringObj(loadError ? "yes" : "no", -1));
 	}
 	else if (strcmp(name, "volume") == 0)
 	{
 		float v = 0.0f;
-		if (SUCCEEDED(Player->GetVolume(&v)))
+		if (SUCCEEDED(player->GetVolume(&v)))
 			Tcl_SetObjResult(ti, Tcl_NewDoubleObj(v*100.0));
 	}
 
@@ -512,7 +542,10 @@ cmdSet(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 			{
 				Paused = pause;
 				if (!pause)
+				{
+					std::lock_guard<std::mutex> lock(StateMutex);
 					Ended = false;
+				}
 			}
 		}
 		else if (strcmp(name, "time-pos") == 0)
@@ -524,7 +557,10 @@ cmdSet(ClientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 			ok = SUCCEEDED(Player->SetPosition(MFP_POSITIONTYPE_100NS, &pos));
 			PropVariantClear(&pos);
 			if (ok)
+			{
+				std::lock_guard<std::mutex> lock(StateMutex);
 				Ended = false;
+			}
 		}
 		else if (strcmp(name, "volume") == 0)
 		{

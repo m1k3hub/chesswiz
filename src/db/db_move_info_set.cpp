@@ -354,7 +354,7 @@ MoveInfoSet::extractFromComment(EngineList& engineList, mstl::string& comment)
 			}
 			else
 			{
-				p += 3;
+				p = ::strchr(p + 2, '[');
 			}
 		}
 		else
@@ -402,7 +402,7 @@ MoveInfoSet::extractFromComment(EngineList& engineList, mstl::string& comment)
 			}
 			else
 			{
-				return false;
+				return extractedBracketTag;
 			}
 
 			char const* q = info.parsePlayersClock(s);
@@ -412,13 +412,13 @@ MoveInfoSet::extractFromComment(EngineList& engineList, mstl::string& comment)
 				q = info.parseEvaluation(s);
 
 				if (q == 0)
-					return false;
+					return extractedBracketTag;
 			}
 
 			char const* e = ::skipTimeInfo(q);
 
 			if ((delim ? (e[0] != delim || e[1]) : *e))
-				return false;
+				return extractedBracketTag;
 
 			M_ASSERT(!info.isEmpty());
 
@@ -472,7 +472,7 @@ MoveInfoSet::extractFromComment(EngineList& engineList, mstl::string& comment)
 			while (*q != ']')
 			{
 				if (!*++q)
-					return false;
+					return extractedBracketTag;
 			}
 
 			mstl::string engine(s + 1, q);
@@ -480,12 +480,12 @@ MoveInfoSet::extractFromComment(EngineList& engineList, mstl::string& comment)
 			s = ::skipSpaces(q + 1);
 
 			if (!::isdigit(*s))
-				return false;
+				return extractedBracketTag;
 
 			q = info.parseEvaluation(s);
 
 			if (!q)
-				return false;
+				return extractedBracketTag;
 
 			M_ASSERT(!info.isEmpty());
 			info.setAnalysisEngine(engineList.addEngine(engine));

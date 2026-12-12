@@ -3412,9 +3412,11 @@ Game::checkConsistency(MoveNode* node, Board& board, Force flag) const
 
 			if (node->variation(i)->isEmptyLine())
 			{
-				if (i-- > 0)
-					node->swapVariations(i, node->variationCount() - 1);
-				node->deleteVariation(node->variationCount() - 1);
+				unsigned last = node->variationCount() - 1;
+				if (i < last)
+					node->swapVariations(i, last);
+				node->deleteVariation(last);
+				--i;
 			}
 			else
 			{
@@ -4225,7 +4227,10 @@ Game::finishLoad(variant::Type variant, mstl::string const* fen)
 	Board	board(m_startBoard);
 
 	if (!(ok = checkConsistency(m_startNode->next(), board, OnlyIfRemainsConsistent)))
+	{
+		board = m_startBoard;
 		checkConsistency(m_startNode->next(), board, TruncateIfNeccessary);
+	}
 
 	m_startNode->finish(m_startBoard, m_variant);
 	m_currentBoard = m_startBoard;

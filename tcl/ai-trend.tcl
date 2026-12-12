@@ -44,6 +44,15 @@ namespace eval ::ai::trend {
 	variable Openings 10
 	# the report's length cap for the model, as elsewhere (app-ai)
 	variable NumPredict 400
+	# reference-counted provider option/timeout save-restore across concurrent calls
+	variable InFlight 0
+	variable ReqSeq 0
+	variable HasSavedOptions 0
+	variable SavedOptions ""
+	variable HasSavedTimeout 0
+	variable SavedTimeout ""
+	variable ActiveReqs
+	array set ActiveReqs {}
 }
 
 # Most games first; ties broken by ECO code, so the order never wavers.
@@ -177,6 +186,23 @@ proc ::ai::trend::narrate {parent facts args} {
 		return $block
 	}
 
+	variable InFlight
+	variable ReqSeq
+	variable HasSavedOptions
+	variable SavedOptions
+	variable HasSavedTimeout
+	variable SavedTimeout
+	variable ActiveReqs
+
+	if {$InFlight == 0} {
+		set HasSavedOptions [info exists ::ai::provider::Config(options)]
+		set SavedOptions [expr {$HasSavedOptions ? $::ai::provider::Config(options) : ""}]
+		set HasSavedTimeout [info exists ::ai::provider::Config(timeout)]
+		set SavedTimeout [expr {$HasSavedTimeout ? $::ai::provider::Config(timeout) : ""}]
+	}
+	incr InFlight
+	set reqId [incr ReqSeq]
+	set ActiveReqs($reqId) 1
 	configureProvider
 
 	set state [dict create \
@@ -187,9 +213,34 @@ proc ::ai::trend::narrate {parent facts args} {
 		title $opts(-title) \
 		fen $opts(-fen) \
 		attempt 0 \
+		reqId $reqId \
 		done $opts(-done)]
 	attempt $state
 	return $block
+}
+
+
+proc ::ai::trend::RestoreProviderOptions {state} {
+	variable InFlight
+	variable HasSavedOptions
+	variable SavedOptions
+	variable HasSavedTimeout
+	variable SavedTimeout
+	variable ActiveReqs
+
+	if {![dict exists $state reqId]} { return }
+	set reqId [dict get $state reqId]
+	if {![info exists ActiveReqs($reqId)]} { return }
+	unset ActiveReqs($reqId)
+	if {$InFlight > 0} { incr InFlight -1 }
+	if {$InFlight == 0} {
+		set cfg {}
+		if {$HasSavedOptions} { lappend cfg -options $SavedOptions }
+		if {$HasSavedTimeout} { lappend cfg -timeout $SavedTimeout }
+		if {[llength $cfg]} {
+			catch { ::ai::provider::configure {*}$cfg }
+		}
+	}
 }
 
 
@@ -206,6 +257,7 @@ proc ::ai::trend::attempt {state} {
 # of the model the deterministic facts stand in for all of it (ai-generate).
 proc ::ai::trend::onComplete {state result} {
 	if {[catch {onCompleteImpl $state $result}]} {
+		RestoreProviderOptions $state
 		after 0 [list catch [list ::ai::trend::deliverFacts \
 			[dict get $state parent] [dict get $state block] [dict get $state done] \
 			[dict get $state title]]]
@@ -216,6 +268,7 @@ proc ::ai::trend::onComplete {state result} {
 
 proc ::ai::trend::onCompleteImpl {state result} {
 	if {![dict get $result ok]} {
+		RestoreProviderOptions $state
 		# the provider is unreachable: the facts are the narrative
 		deliverFacts [dict get $state parent] [dict get $state block] \
 			[dict get $state done] [dict get $state title]
@@ -238,6 +291,7 @@ proc ::ai::trend::onCompleteImpl {state result} {
 
 	# one try, told exactly what contradicted the facts
 	if {[llength $problems] == 0 || [dict get $state attempt] > 1} {
+		RestoreProviderOptions $state
 		deliver [dict get $state parent] $text $problems \
 			[expr {[llength $problems] == 0}] \
 			[dict get $state block] [dict get $state done] [dict get $state title]

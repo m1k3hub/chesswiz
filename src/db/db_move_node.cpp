@@ -299,7 +299,7 @@ MoveNode::replaceMoveInfo(MoveInfoSet const& moveInfo)
 			delete m_moveInfo;
 
 		m_moveInfo = const_cast<MoveInfoSet*>(&::NoMoveInfo);
-		m_flags &= HasMoveInfo;
+		m_flags &= ~HasMoveInfo;
 	}
 	else
 	{
@@ -1076,7 +1076,7 @@ MoveNode::langFlags() const
 
 	for (MoveNode const* p = this; p; p = p->m_next)
 	{
-		langFlags |= p->m_comment[0].langFlags() || p->m_comment[1].langFlags();
+		langFlags |= p->m_comment[0].langFlags() | p->m_comment[1].langFlags();
 
 		if (p->hasVariation())
 		{
@@ -1085,7 +1085,7 @@ MoveNode::langFlags() const
 		}
 	}
 
-	return false;
+	return langFlags;
 }
 
 

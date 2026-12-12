@@ -485,7 +485,7 @@ proc dbCreateArchive {parent {base ""}} {
 		}
 		if {[catch {{*}$cmd} err options]} {
 			destroy $progress
-			return {*}$options $result
+			return -options $options $err
 		}
 		destroy $progress
 	}
@@ -697,12 +697,13 @@ if {[tk windowingsystem] eq "x11" && [string length [auto_execok xdg-mime]]} {
 		grid rowconfigure $top 0 -minsize $::theme::pady
 		grid columnconfigure $top {0 2 4 6 8} -minsize $::theme::padx
 
-		if {$count == 0} {
+		if {$count == 6} {
 			::widget::dialogButtons $dlg {close}
 			$dlg.close configure -command [list set [namespace current]::Action_ close]
 		} else {
-			::widget::dialogButtons $dlg {ok}
+			::widget::dialogButtons $dlg {ok cancel}
 			$dlg.ok configure -command [list set [namespace current]::Action_ ok]
+			$dlg.cancel configure -command [list set [namespace current]::Action_ cancel]
 		}
 
 		wm withdraw $dlg
@@ -744,7 +745,7 @@ if {[tk windowingsystem] eq "x11" && [string length [auto_execok xdg-mime]]} {
 						}
 					}
 				}
-				catch { update-mime-database $xdg_data_home/mime }
+				catch { exec -- $update_mime_database $xdg_data_home/mime }
 			}
 			set failed {}
 			set success {}

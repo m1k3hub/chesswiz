@@ -139,11 +139,9 @@ proc OpeningPrepMethodLabel {mode} {
 
 
 proc OpeningPrepMethodFromLabel {label} {
-	switch -- $label {
-		$::application::tree::mc::UseFastMode { return fast }
-		$::application::tree::mc::UseQuickMode { return quick }
-		default { return exact }
-	}
+	if {$label eq $::application::tree::mc::UseFastMode} { return fast }
+	if {$label eq $::application::tree::mc::UseQuickMode} { return quick }
+	return exact
 }
 
 

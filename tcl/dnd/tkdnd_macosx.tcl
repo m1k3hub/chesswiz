@@ -83,7 +83,7 @@ proc macdnd::_HandleEnter { path drag_source typelist } {
 #  Command macdnd::_HandlePosition 
 # ----------------------------------------------------------------------------
 proc macdnd::_HandlePosition { drop_target rootX rootY } {
-  return [::tkdnd::xdnd::_HandleXdndPosition $drop_target $rootX $rootY]
+  return [::tkdnd::xdnd::_HandleXdndPosition $drop_target $rootX $rootY ""]
 };# macdnd::_HandlePosition
 
 # ----------------------------------------------------------------------------

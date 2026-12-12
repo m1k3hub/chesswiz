@@ -683,8 +683,9 @@ proc OpenDialog {font options} {
 		}
 		if {[tk windowingsystem] eq "aqua"} {
 			# avoid the native menu bar which sits on top of everything
-			scan $y0 "%d" y
-			if {0 <= $y && $y < 22} { set y0 "+22" }
+			if {[scan $y0 "%d" yNum] == 1 && 0 <= $yNum && $yNum < 22} {
+				set y "+22"
+			}
 		}
 		wm geometry $dlg $opts(geometry)${x}${y}
 	}
@@ -695,19 +696,28 @@ proc OpenDialog {font options} {
 	focus $dlg.efont
 	set aborted 0
 	if {$S(monospaced)} {
-		tkwait visibility $dlg
-		if {![SetupFixedFonts $dlg]} { set aborted 1 }
+		if {[catch { tkwait visibility $dlg }] || ![winfo exists $dlg]} {
+			set aborted 1
+		} elseif {![SetupFixedFonts $dlg]} {
+			set aborted 1
+		}
 	}
-	if {!$aborted} {
+	if {!$aborted && [winfo exists $dlg]} {
 		Select $dlg
 		tkwait window $dlg
 	}
-	if {$opts(modal)} { ::ttk::releaseGrab $dlg }
+	if {$opts(modal)} {
+		if {[winfo exists $dlg]} {
+			catch { ::ttk::releaseGrab $dlg }
+		} else {
+			catch { ::ttk::RestoreGrab $dlg }
+		}
+	}
 
 	set result [list $S(font) $S(size) [Weight $S(style)] [Slant $S(style)]]
 	namespace delete [namespace current]::$dlg
 
-	if {$aborted} { destroy $dlg }
+	if {$aborted && [winfo exists $dlg]} { destroy $dlg }
 	return $result
 }
 

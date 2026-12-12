@@ -413,7 +413,7 @@ proc BodyFrame {dlg} {
 proc StartMotion {frame x y} {
 	variable Vars
 
-	set win [winfo parent $frame]
+	set win [winfo toplevel $frame]
 	set Vars(x) [expr {[winfo rootx $win] - $x}]
 	set Vars(y) [expr {[winfo rooty $win] - $y}]
 }
@@ -426,7 +426,7 @@ proc Motion {frame x y} {
 
 	incr x $Vars(x)
 	incr y $Vars(y)
-	wm geometry [winfo parent $frame] +$x+$y
+	wm geometry [winfo toplevel $frame] +$x+$y
 }
 
 

@@ -280,12 +280,13 @@ hash<Value,Key>::copy_table(hash const& h)
 
 	for (size_type bucket = h.m_first; bucket < h.m_last; ++bucket)
 	{
-		for (dict_node* node = m_buckets[bucket]; node; node = node->next)
+		for (dict_node* node = h.m_buckets[bucket]; node; node = node->next)
 		{
 			dict_node* n = new dict_node;
 			n->assoc = node->assoc;
 			n->next = m_buckets[bucket];
 			m_buckets[bucket] = n;
+			++m_used;
 		}
 	}
 }
@@ -447,7 +448,10 @@ hash<Value,Key>::insert_new_node(key_type const& key, const_reference value, boo
 		return unique ? 0 : node;
 
 	if (fullness())
+	{
 		rebuild(bits::hash_expansion(m_size));
+		index = hash_key<key_type>::hash(key) & m_modulo;
+	}
 
 	node = new dict_node;
 
@@ -491,7 +495,7 @@ hash<Value,Key>::remove(dict_node* prev, dict_node *node, size_type index)
 				M_ASSERT(m_first < m_size);
 			}
 
-			if (m_last == index)
+			if (m_last == index + 1)
 			{
 				M_ASSERT(m_last > 0);
 				--m_last;

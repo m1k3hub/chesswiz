@@ -27,6 +27,8 @@
 #include "svg_path_renderer.h"
 #include "svg_gradient.h"
 
+#include "m_string.h"
+
 #include "agg_color_rgba.h"
 
 namespace agg { class trans_affine; }
@@ -76,6 +78,7 @@ private:
 
 	void copy_name(char const* start, const char* end);
 	void copy_value(char const* start, const char* end);
+	void record_error(char const* msg);
 
 	gradient const& lookup_gradient(char const* str);
 
@@ -92,6 +95,10 @@ private:
 	gradient					m_gradient;
 	gradient::attr_vec*	m_attr_list;
 	gradient_map			m_gradient_map;
+	unsigned					m_style_depth;
+	bool						m_has_error;
+	mstl::string			m_error_msg;
+	void*						m_xml_parser;
 };
 
 } // namespace svg

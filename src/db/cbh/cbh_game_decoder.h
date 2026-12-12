@@ -100,6 +100,7 @@ private:
 	util::ByteStream&	m_aStrm;
 	sys::utf8::Codec&	m_codec;
 	int					m_moveNo;
+	unsigned				m_depth;
 	mstl::string		m_timeControl;
 };
 

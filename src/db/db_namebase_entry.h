@@ -242,9 +242,9 @@ public:
 				sex::ID sex,
 				bool fideIdFlag,
 				bool federationFlag,
+				bool titleFlag,
 				bool typeFlag,
-				bool sexFlag,
-				bool titleFlag);
+				bool sexFlag);
 
 		bool operator<(Value value) const;
 
@@ -278,9 +278,9 @@ public:
 				sex::ID sex,
 				bool fideIdFlag,
 				bool federationFlag,
+				bool titleFlag,
 				bool typeFlag,
-				bool sexFlag,
-				bool titleFlag);
+				bool sexFlag);
 
 		static uint32_t makeValue(NamebasePlayer const& player);
 		static uint32_t makeValue(	country::Code federation,

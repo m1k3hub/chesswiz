@@ -739,15 +739,50 @@ proc AskPromotion {w} {
 	catch { destroy $m }
 	menu $m -tearoff 0
 	set V(promo) {}
+	set V(promoOpen) 1
+	set gen [incr V(promoGen)]
 	foreach p {q r b n} {
 		set g $Glyph([expr {$V(side) eq "w" ? [string toupper $p] : $p}])
 		$m add command -label "$g  [string toupper $p]" -font OnlineMaterial \
 			-command [::action::html::Command online promotion $w $p]
 	}
-	tk_popup $m [winfo pointerx $w] [winfo pointery $w]
-	# tk_popup returns at once on X11; wait for a choice or the menu closing.
-	if {[winfo ismapped $m]} { tkwait variable [namespace current]::${w}::V(promo) }
+	bind $m <Unmap> [list after 0 [namespace code [list CancelPromotion $w $gen]]]
+	bind $m <Destroy> [namespace code [list CancelPromotion $w $gen]]
+	if {[catch { tk_popup $m [winfo pointerx $w] [winfo pointery $w] }]} {
+		catch { destroy $m }
+		if {[exists $w]} { set V(promoOpen) 0 }
+		return ""
+	}
+	if {[tk windowingsystem] eq "x11"} {
+		# tk_popup returns at once on X11; wait only if the popup actually
+		# became viewable (matching tk_popup's own guard so a rejected post
+		# that never emits <Unmap> cannot hang forever in tkwait).
+		if {[exists $w] && $V(promoOpen) && [winfo exists $m] && [winfo viewable $m]} {
+			tkwait variable [namespace current]::${w}::V(promo)
+		}
+	} else {
+		# On win32 and aqua tk_popup runs a synchronous native menu and does not
+		# emit Tk <Unmap> when dismissed. Drain any queued item command, then
+		# treat an unselected return as cancel instead of deadlocking in tkwait.
+		update
+	}
+	catch { destroy $m }
+	if {![exists $w]} { return "" }
+	set V(promoOpen) 0
 	return $V(promo)
+}
+
+
+proc CancelPromotion {w {gen ""}} {
+	if {![exists $w]} { return }
+	variable ${w}::V
+	if {$gen ne "" && [info exists V(promoGen)] && $V(promoGen) != $gen} { return }
+	if {[info exists V(promoOpen)] && $V(promoOpen)} {
+		set V(promoOpen) 0
+		if {$V(promo) eq ""} {
+			set V(promo) ""
+		}
+	}
 }
 
 
@@ -755,13 +790,23 @@ proc AskPromotion {w} {
 # Actions, status, chat, result
 # ======================================================================
 
+proc FindIn {w} {
+	if {$w eq "" || ![winfo exists $w]} { return "" }
+	if {[exists $w]} { return $w }
+	foreach child [winfo children $w] {
+		set found [FindIn $child]
+		if {$found ne ""} { return $found }
+	}
+	return ""
+}
+
+
 # Stable commands target the selected game tab. Lobby and game-tab names
 # are session data; no action id contains a server game id or widget path.
 proc Current {} {
 	if {![winfo exists .online.tabs] || [wm state .online] eq "withdrawn"} { return "" }
 	set w [.online.tabs select]
-	if {$w eq "" || ![exists $w]} { return "" }
-	return $w
+	return [FindIn $w]
 }
 
 proc Control {key} {

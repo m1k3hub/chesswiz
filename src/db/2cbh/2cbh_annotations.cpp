@@ -104,12 +104,16 @@ parseCbaItems(unsigned char const* data, uint32_t size, mstl::vector<CbaItem>& i
 				}
 				p += 10 + len;
 			}
-			else if (type16 == 3 && item.nag == 0)
+			else if (type16 == 3)
 			{
 				// NAG: [u16 3][u16 nag][u8 0]
 				if (p + 5 > size)
 					return false;
-				item.nag = readLE16(data + p + 2);
+				uint16_t const nagVal = readLE16(data + p + 2);
+				if (item.nag == 0)
+					item.nag = nagVal;
+				else if (nagVal != 0)
+					item.extraNags.push_back(nagVal);
 				p += 5;
 			}
 			else if (data[p] == 7)

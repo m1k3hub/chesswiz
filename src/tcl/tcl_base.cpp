@@ -49,6 +49,7 @@
 #include <setjmp.h>
 #include <ctype.h>
 #include <assert.h>
+#include <exception>
 
 extern "C" { int Treectrl_Init(Tcl_Interp*); }
 extern "C" { int Inotify_Init(Tcl_Interp *interp); }
@@ -687,14 +688,15 @@ vinvoke(char const* callee, Tcl_Obj* cmd, va_list args)
 		Tcl_Obj** cmdObjs;
 		unsigned	objc = getElements(cmd, cmdObjs);
 
-		M_ASSERT(objc < MaxArgs);
+		if (objc > MaxArgs)
+			objc = MaxArgs;
 
 		for (unsigned i = 0; i < objc; ++i)
 			tcl::incrRef(objv[i] = cmdObjs[i]);
 
 		Tcl_Obj* arg = va_arg(args, Tcl_Obj*);
 
-		for ( ; arg; ++objc, arg = va_arg(args, Tcl_Obj*))
+		for ( ; arg && objc < MaxArgs; ++objc, arg = va_arg(args, Tcl_Obj*))
 		{
 			// Simple check whether this is a Tcl object.  The upper bound is
 			// deliberately high: a legitimate argument may be a heavily
@@ -703,7 +705,6 @@ vinvoke(char const* callee, Tcl_Obj* cmd, va_list args)
 			// 10000 limit aborted otherwise valid calls once that count was
 			// reached.
 			M_ASSERT(arg->refCount >= 0 && arg->refCount < 0x01000000);
-			M_ASSERT(objc < MaxArgs);
 			objv[objc] = tcl::incrRef(arg);
 		}
 
@@ -1125,6 +1126,32 @@ safeCall(void* clientData, Tcl_Interp* ti, int objc, Tcl_Obj* const objv[])
 			char const* message = exc.what();
 			if (!message) message = "";
 			tcl::setGlobalVar(m_errMessage, tcl::newObj(exc.report().empty() ? mstl::string(message) : exc.report()));
+			tcl::setGlobalVar(m_errResult, tcl::newObj(message));
+			savedCode = GetErrorInfo(ti);
+			mstl::exception::setDisabled();
+		}
+		rc = TCL_ERROR;
+	}
+	catch (std::exception const& exc)
+	{
+		char const* message = exc.what() ? exc.what() : "std::exception";
+		Tcl_SetObjResult(ti, Tcl_NewStringObj(message, -1));
+		if (mstl::exception::isEnabled())
+		{
+			tcl::setGlobalVar(m_errMessage, tcl::newObj(message));
+			tcl::setGlobalVar(m_errResult, tcl::newObj(message));
+			savedCode = GetErrorInfo(ti);
+			mstl::exception::setDisabled();
+		}
+		rc = TCL_ERROR;
+	}
+	catch (...)
+	{
+		char const* message = "unknown C++ exception";
+		Tcl_SetObjResult(ti, Tcl_NewStringObj(message, -1));
+		if (mstl::exception::isEnabled())
+		{
+			tcl::setGlobalVar(m_errMessage, tcl::newObj(message));
 			tcl::setGlobalVar(m_errResult, tcl::newObj(message));
 			savedCode = GetErrorInfo(ti);
 			mstl::exception::setDisabled();

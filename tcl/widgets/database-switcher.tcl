@@ -194,6 +194,7 @@ proc WidgetProc {w command args} {
 
 		active? {
 			set file [lindex $args 0]
+			if {![::scidb::db::get open? $file]} { return 0 }
 			set variants [::scidb::db::get variants $file]
 			return [expr {$Vars(variant) in $variants}]
 		}
@@ -257,6 +258,7 @@ proc WidgetProc {w command args} {
 		readonly {
 			lassign $args file flag
 			set rc [lset Vars(bases) $Vars(index:$file) 5 $flag]
+			if {![::scidb::db::get open? $file]} { return $Vars(variant) }
 			set variants [::scidb::db::get variants $file]
 			if {$Vars(variant) ni $variants} {
 				SwitchToVariant $w [lindex $variants 0]
@@ -312,6 +314,7 @@ proc UpdateInfo {w file variant} {
 	if {$file ne $clipbaseName && [string length [file extension $file]] == 0} { return }
 
 	$Vars(updatecmd)
+	if {![::scidb::db::get open? $file]} { return }
 	UpdateSwitcher $w $file $variant
 }
 
@@ -387,6 +390,8 @@ proc Select {w file} {
 proc SetCount {w id file} {
 	variable ${w}::Vars
 
+	if {![::scidb::db::get open? $file]} { return }
+	if {$Vars(variant) ni [::scidb::db::get variants $file]} { return }
 	set count [::scidb::db::count games $file $Vars(variant)]
 	set total [::scidb::db::count total $file]
 	if {$total > $count} {
@@ -406,7 +411,7 @@ proc SwitchToVariant {w variant} {
 
 	set file [lindex $Vars(bases) $Vars(map:$Vars(selection)) 2]
 	set Vars(base:$Vars(variant)) $file
-	set variants [::scidb::db::get variants $file]
+	set variants [expr {[::scidb::db::get open? $file] ? [::scidb::db::get variants $file] : {}}]
 	set Vars(variant) $variant
 
 	if {$variant ni $variants} {
@@ -429,6 +434,7 @@ proc CheckVariant {w file {variant ""}} {
 	variable ${w}::Vars
 
 	if {[string length $variant] == 0} { set variant $Vars(variant) }
+	if {![::scidb::db::get open? $file]} { return }
 
 	set variants [::scidb::db::get variants $file]
 
@@ -455,6 +461,7 @@ proc UpdateBase {w id} {
 	variable Options
 
 	lassign [lindex $Vars(bases) $Vars(map:$id)] _ type file ext
+	if {![::scidb::db::get open? $file]} { return }
 	set variants [::scidb::db::get variants $file]
 	set included [expr {$Vars(variant) in $variants}]
 	set canv $w.content
@@ -628,7 +635,7 @@ proc DeleteBase {w file} {
 	if {$id != $newId} {
 		set file [lindex $Vars(bases) $Vars(map:$newId) 2]
 		set variant $Vars(variant)
-		if {[llength $Vars(subset)] == 1 && [llength [::scidb::db::get variants $file]] == 0} {
+		if {[llength $Vars(subset)] == 1 && (![::scidb::db::get open? $file] || [llength [::scidb::db::get variants $file]] == 0)} {
 			set variant Normal
 		}
 		CheckVariant $w $file $variant
@@ -800,6 +807,7 @@ proc LayoutSwitcher {w args} {
 
 	for {set i 1} {$i < [llength $Vars(bases)]} {incr i} {
 		set file [lindex $Vars(bases) $i 2]
+		if {![::scidb::db::get open? $file]} { continue }
 		set variants [::scidb::db::get variants $file]
 		if {$Vars(variant) in $variants} {
 			lappend subset [lindex $Vars(bases) $i 0]
@@ -1032,6 +1040,7 @@ proc HandleDragEvent {w src types x y} {
 	set id [FindDragItem $w $x $y]
 	if {$id < 0} { return {} }
 	set base [lindex $Vars(bases) $Vars(map:$id) 2]
+	if {![::scidb::db::get open? $base]} { return {} }
 	set variants [::scidb::db::get variants $base]
 	if {$Vars(variant) ni $variants} { return {} }
 
@@ -1040,7 +1049,7 @@ proc HandleDragEvent {w src types x y} {
 
 	foreach entry $Vars(bases) {
 		lassign $entry i _ file _ _ readonly
-		if {!$readonly} {
+		if {!$readonly && [::scidb::db::get open? $file]} {
 			set variants [::scidb::db::get variants $file]
 			if {$Vars(variant) in $variants} {
 				lappend Vars(drop-targets) $i
@@ -1583,6 +1592,7 @@ proc Properties {w id popup} {
 
 	set canv $w.content
 	lassign [lindex $Vars(bases) $Vars(map:$id)] _ type file ext
+	if {![::scidb::db::get open? $file]} { return {} }
 
 	if {$popup} {
 		set dlg $canv.properties

@@ -235,6 +235,8 @@ stack<T>::reserve(size_type n)
 
 	memblock<T> block(memblock<T>::compute_capacity(capacity(), n, 4));
 	block.m_finish = ::mstl::uninitialized_move(this->m_start, this->m_finish, block.m_start);
+	if (!is_movable<T>::value)
+		::mstl::bits::destroy(this->m_start, this->m_finish);
 	block.swap(*this);
 }
 

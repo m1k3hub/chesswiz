@@ -192,24 +192,29 @@ proc ::application::download::Close {} {
 	variable Priv
 
 	set Priv(cancel) 1
+	incr Priv(run)
 	if {[info exists Priv(retryTimer)] && $Priv(retryTimer) ne ""} {
 		catch { after cancel $Priv(retryTimer) }
 		set Priv(retryTimer) ""
 	}
+	set wasRunning $Priv(running)
 	if {$Priv(bcActive)} {
 		set Priv(bcActive) 0
 		set Priv(running) 0
 	}
 	CancelRefresh
-	if {![DialogExists]} { set Priv(dialog) {} ; return }
-	if {$Priv(running)} {
-		# let the queue stop by itself; the running fetch cannot be aborted
-		$Priv(status) configure -text ""
-		destroy $Priv(dialog)
-	} else {
+	set Priv(running) 0
+	set Priv(queue) {}
+	if {[DialogExists]} {
+		if {$wasRunning} {
+			catch { $Priv(status) configure -text "" }
+		}
 		destroy $Priv(dialog)
 	}
 	set Priv(dialog) {}
+	if {$wasRunning} {
+		Done [dict create ok 0 cancelled 1 error cancelled]
+	}
 }
 
 
@@ -248,7 +253,7 @@ proc ::application::download::Start {} {
 			Status $mc::FetchingIndex
 			if {[DialogExists]} { $Priv(dialog).ok configure -state disabled }
 			set Priv(running) 1
-			Get https://theweekinchess.com/twic [namespace code [list OnTwicIndex]]
+			Get https://theweekinchess.com/twic [namespace code [list OnTwicIndex $Priv(run)]]
 			return
 		}
 		lichess {
@@ -327,7 +332,7 @@ proc ::application::download::Start {} {
 				set Priv(running) 1
 				Status [format $mc::Fetching "chess.com/member/$name"]
 				Get [chessComArchivesUrl $name] \
-					[namespace code [list OnChessComArchives $name $months]]
+					[namespace code [list OnChessComArchives $Priv(run) $name $months]]
 				return
 			}
 		}
@@ -349,10 +354,11 @@ proc ::application::download::Start {} {
 }
 
 
-proc ::application::download::OnTwicIndex {result} {
+proc ::application::download::OnTwicIndex {run result} {
 	variable Priv
 	variable mc
 
+	if {$run != $Priv(run) || $Priv(cancel)} { return }
 	if {![dict get $result ok]} {
 		Finish [format $mc::Failed $mc::Twic [dict get $result error]]
 		return
@@ -384,10 +390,11 @@ proc ::application::download::OnTwicIndex {result} {
 }
 
 
-proc ::application::download::OnChessComArchives {name months result} {
+proc ::application::download::OnChessComArchives {run name months result} {
 	variable Priv
 	variable mc
 
+	if {$run != $Priv(run) || $Priv(cancel)} { return }
 	if {![dict get $result ok]} {
 		Finish [format $mc::Failed "chess.com/member/$name" [dict get $result error]]
 		return
