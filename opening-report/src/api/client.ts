@@ -46,11 +46,19 @@ import type {
   PlayResult,
   PlayTimeControl,
   PlayVariant,
+  PlayGuestSession,
+  PlayWsTicket,
+  PlayMe,
+  BillingStatus,
 } from '@/types';
 import { authHeaders } from './auth';
 import { Chess } from 'chess.js';
 import { mockPlay } from '@/features/play/mockPlayBackend';
-import { getPlayGuestId } from '@/features/play/playIdentity';
+import {
+  clearStoredGuestToken,
+  ensureGuestSession,
+  setAuthoritativePlayUserId,
+} from '@/features/play/playIdentity';
 
 export interface ScidbApiClient {
   listDatabases(): Promise<Database[]>;
@@ -118,26 +126,149 @@ export interface ScidbApiClient {
   abortMatch(matchId: string): Promise<PlayResult>;
   chatMatch(matchId: string, text: string): Promise<{ side: 'w' | 'b'; text: string }>;
   archiveMatch(matchId: string, databaseId: string): Promise<{ jobId: string }>;
+  mintPlayGuest(): Promise<PlayGuestSession>;
+  createPlayWsTicket(): Promise<PlayWsTicket>;
+  getPlayMe(): Promise<PlayMe>;
+  getBillingStatus(): Promise<BillingStatus>;
+  createBillingCheckout(): Promise<{ url: string }>;
+  createBillingPortal(): Promise<{ url: string }>;
 }
 
-const defaultHeaders = { Accept: 'application/json' };
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly detail?: unknown;
+
+  constructor(status: number, message: string, opts?: { code?: string; detail?: unknown }) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = opts?.code;
+    this.detail = opts?.detail;
+  }
+}
+
+const defaultHeaders: Record<string, string> = { Accept: 'application/json' };
+
+async function parseApiError(response: Response): Promise<ApiError> {
+  const fallbackMessage = `scidb API ${response.status}`;
+  let text = '';
+  try {
+    text = await response.text();
+  } catch {
+    return new ApiError(response.status, fallbackMessage);
+  }
+  if (!text) {
+    return new ApiError(response.status, fallbackMessage);
+  }
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const detail = parsed?.detail ?? parsed?.error ?? parsed?.message;
+    if (typeof detail === 'string' && detail.trim()) {
+      return new ApiError(response.status, detail.trim(), { detail });
+    }
+    if (detail && typeof detail === 'object') {
+      const obj = detail as Record<string, unknown>;
+      const code = typeof obj.code === 'string' ? obj.code : undefined;
+      const msg = typeof obj.message === 'string' && obj.message.trim()
+        ? obj.message.trim()
+        : fallbackMessage;
+      return new ApiError(response.status, msg, { code, detail });
+    }
+  } catch {
+    // Non-JSON error body; keep plain-text detail if short and readable.
+    const trimmed = text.trim();
+    if (trimmed && trimmed.length <= 240 && !trimmed.startsWith('<')) {
+      return new ApiError(response.status, trimmed, { detail: trimmed });
+    }
+  }
+  return new ApiError(response.status, fallbackMessage);
+}
+
+export function mergeHeaders(base: Record<string, string>, extra?: HeadersInit): Record<string, string> {
+  if (!extra) return { ...base };
+  const merged: Record<string, string> = { ...base };
+  const lowerToKey = new Map<string, string>();
+  for (const key of Object.keys(merged)) {
+    lowerToKey.set(key.toLowerCase(), key);
+  }
+  const applyEntry = (key: string, value: string) => {
+    const existing = lowerToKey.get(key.toLowerCase());
+    if (existing && existing !== key) {
+      delete merged[existing];
+    }
+    merged[key] = value;
+    lowerToKey.set(key.toLowerCase(), key);
+  };
+  if (extra instanceof Headers) {
+    extra.forEach((value, key) => applyEntry(key, value));
+  } else if (Array.isArray(extra)) {
+    for (const [key, value] of extra) applyEntry(key, value);
+  } else {
+    for (const [key, value] of Object.entries(extra)) {
+      if (value !== undefined) applyEntry(key, value);
+    }
+  }
+  return merged;
+}
+
+async function mintPlayGuestDirect(baseUrl: string): Promise<PlayGuestSession> {
+  const response = await fetch(`${baseUrl}/play/guest`, {
+    method: 'POST',
+    headers: { ...defaultHeaders },
+  });
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+  return response.json() as Promise<PlayGuestSession>;
+}
 
 async function httpRequest<T>(baseUrl: string, path: string, options: RequestInit = {}): Promise<T> {
-  // Guest identity: the play backend (and only it) keys the local player by
-  // the X-Play-Guest-Id header. Sending our stable session id means seeks,
-  // matches and moves round-trip under a consistent identity (see
-  // playIdentity.ts). For non-play routes the backend ignores this header.
-  const guestId = getPlayGuestId();
-  const response = await fetch(`${baseUrl}${path}`, {
-    headers: {
+  const { headers: optionHeaders, ...restOptions } = options;
+  const auth = await authHeaders();
+  const isPlayRoute = path.startsWith('/play/') && path !== '/play/guest';
+  const useGuestToken = isPlayRoute && !auth['Authorization'];
+
+  const send = async (guestToken: string | null): Promise<Response> => {
+    const baseHeaders: Record<string, string> = {
       ...defaultHeaders,
-      ...(await authHeaders()),
-      ...(guestId ? { 'X-Play-Guest-Id': guestId } : {}),
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-    },
-    ...options,
-  });
-  if (!response.ok) throw new Error(`scidb API ${response.status}`);
+      ...auth,
+      ...(guestToken ? { 'X-Play-Guest-Token': guestToken } : {}),
+      ...(restOptions.body !== undefined && restOptions.body !== null ? { 'Content-Type': 'application/json' } : {}),
+    };
+    return fetch(`${baseUrl}${path}`, {
+      ...restOptions,
+      headers: mergeHeaders(baseHeaders, optionHeaders),
+    });
+  };
+
+  let guestToken: string | null = null;
+  if (useGuestToken) {
+    const session = await ensureGuestSession(() => mintPlayGuestDirect(baseUrl));
+    guestToken = session.guestToken;
+  }
+
+  let response = await send(guestToken);
+
+  if (!response.ok) {
+    const err = await parseApiError(response);
+    // Only clear and re-mint when the server explicitly rejected the guest token itself
+    // (e.g. after server restart), never on auth_required (such as archiving a match as a guest).
+    if (
+      response.status === 401 &&
+      useGuestToken &&
+      (err.code === 'invalid_guest_token' || err.code === 'guest_token_required')
+    ) {
+      clearStoredGuestToken();
+      const refreshed = await ensureGuestSession(() => mintPlayGuestDirect(baseUrl));
+      response = await send(refreshed.guestToken);
+      if (!response.ok) {
+        throw await parseApiError(response);
+      }
+    } else {
+      throw err;
+    }
+  }
   return response.status === 204 ? (null as T) : (response.json() as Promise<T>);
 }
 
@@ -255,7 +386,7 @@ export class HttpScidbApiClient implements ScidbApiClient {
     const response = await fetch(`${this.baseUrl}/games/${gameId}/pgn`, {
       headers: { ...defaultHeaders, Accept: 'application/x-chess-pgn', ...(await authHeaders()) },
     });
-    if (!response.ok) throw new Error(`scidb API ${response.status}`);
+    if (!response.ok) throw await parseApiError(response);
     return response.text();
   }
 
@@ -420,6 +551,28 @@ export class HttpScidbApiClient implements ScidbApiClient {
   }
   archiveMatch(matchId: string, databaseId: string): Promise<{ jobId: string }> {
     return httpRequest<{ jobId: string }>(this.baseUrl, `/play/match/${matchId}/archive`, { method: 'POST', body: JSON.stringify({ databaseId }) });
+  }
+  async mintPlayGuest(): Promise<PlayGuestSession> {
+    return ensureGuestSession(() => mintPlayGuestDirect(this.baseUrl));
+  }
+  async createPlayWsTicket(): Promise<PlayWsTicket> {
+    const ticket = await httpRequest<PlayWsTicket>(this.baseUrl, '/play/ws-ticket', { method: 'POST' });
+    if (ticket?.userId) setAuthoritativePlayUserId(ticket.userId);
+    return ticket;
+  }
+  async getPlayMe(): Promise<PlayMe> {
+    const me = await httpRequest<PlayMe>(this.baseUrl, '/play/me');
+    if (me?.userId) setAuthoritativePlayUserId(me.userId);
+    return me;
+  }
+  getBillingStatus(): Promise<BillingStatus> {
+    return httpRequest<BillingStatus>(this.baseUrl, '/billing/status');
+  }
+  createBillingCheckout(): Promise<{ url: string }> {
+    return httpRequest<{ url: string }>(this.baseUrl, '/billing/checkout', { method: 'POST' });
+  }
+  createBillingPortal(): Promise<{ url: string }> {
+    return httpRequest<{ url: string }>(this.baseUrl, '/billing/portal', { method: 'POST' });
   }
 }
 
@@ -1275,7 +1428,34 @@ export class MockScidbApiClient implements ScidbApiClient {
   async archiveMatch(_matchId: string, _databaseId: string): Promise<{ jobId: string }> {
     return { jobId: `mock-archive-${Date.now()}` };
   }
+  async mintPlayGuest(): Promise<PlayGuestSession> {
+    throw new Error('Play guest minting requires a configured server');
+  }
+  async createPlayWsTicket(): Promise<PlayWsTicket> {
+    throw new Error('Play WebSocket ticket requires a configured server');
+  }
+  async getPlayMe(): Promise<PlayMe> {
+    return { userId: mockPlay.me.id, name: mockPlay.me.name, isGuest: true };
+  }
+  async getBillingStatus(): Promise<BillingStatus> {
+    return { active: false, status: 'none', plan: 'monthly', currentPeriodEnd: 0, cancelAtPeriodEnd: false };
+  }
+  async createBillingCheckout(): Promise<{ url: string }> {
+    throw new Error('Billing checkout requires a configured server');
+  }
+  async createBillingPortal(): Promise<{ url: string }> {
+    throw new Error('Billing portal requires a configured server');
+  }
 }
+
+const NO_MOCK_FALLBACK_METHODS = new Set([
+  'getBillingStatus',
+  'createBillingCheckout',
+  'createBillingPortal',
+  'mintPlayGuest',
+  'createPlayWsTicket',
+  'getPlayMe',
+]);
 
 export function createApiClient(): ScidbApiClient {
   const baseUrl = import.meta.env?.VITE_SCIDB_API_BASE || (typeof window !== 'undefined' ? window.SCIDB_API_BASE || '/api' : '/api');
@@ -1288,6 +1468,15 @@ export function createApiClient(): ScidbApiClient {
         try {
           return await value.apply(target, args);
         } catch (err) {
+          const status = (err as { status?: number } | undefined)?.status;
+          // Never mask real HTTP 4xx/5xx responses or billing/auth/ws-ticket failures with mock data.
+          if (
+            err instanceof ApiError ||
+            (typeof status === 'number' && status >= 400) ||
+            NO_MOCK_FALLBACK_METHODS.has(String(prop))
+          ) {
+            throw err;
+          }
           console.warn(`HTTP API call ${String(prop)} failed, falling back to mock:`, err);
           const mock = new MockScidbApiClient();
           const fallback = Reflect.get(mock, prop);

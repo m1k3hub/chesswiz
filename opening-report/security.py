@@ -192,14 +192,14 @@ def validate_security_config() -> None:
     problems: list[str] = []
 
     if config.is_production():
-        if not config.oidc_configured():
+        if not config.oidc_configured() and not config.public_beta():
             problems.append(
                 "production requires OIDC: set OIDC_JWKS_URI (RS256 JWT "
                 "verification) and/or OIDC_INTROSPECTION_URI"
             )
-        if os.environ.get("SCIDB_ALLOW_INSECURE_DEV_AUTH"):
+        if os.environ.get("SCIDB_ALLOW_INSECURE_DEV_AUTH", "").strip().lower() in config._TRUE_VALUES:
             problems.append(
-                "SCIDB_ALLOW_INSECURE_DEV_AUTH must not be set in production"
+                "SCIDB_ALLOW_INSECURE_DEV_AUTH must not be enabled in production"
             )
         if config.OIDC_JWKS_URI and not pyjwt_available():
             problems.append(
@@ -212,10 +212,28 @@ def validate_security_config() -> None:
     except ValueError as exc:
         problems.append(f"CORS misconfigured: {exc}")
 
+    if config.is_production():
+        # Include native runtime, separate play/billing stores, and optional
+        # paid-enforcement checks in the same fail-closed startup gate.
+        runtime_env = dict(os.environ)
+        runtime_env["SCIDB_ENV"] = config.SCIDB_ENV
+        runtime_env["OIDC_JWKS_URI"] = config.OIDC_JWKS_URI
+        runtime_env["OIDC_INTROSPECTION_URI"] = config.OIDC_INTROSPECTION_URI
+        for item in config.Settings.from_env(runtime_env).validate_for_production():
+            if item not in problems:
+                problems.append(item)
+
     if problems:
         raise SecurityConfigError(
             "Unsafe security configuration; refusing to start:\n  - "
             + "\n  - ".join(problems)
+        )
+
+    if config.is_production() and not os.environ.get("SCIDB_GUEST_SECRET", "").strip():
+        print(
+            "WARNING: SCIDB_GUEST_SECRET is not set in production; guest tokens "
+            "use an ephemeral per-process secret and will invalidate across restarts.",
+            flush=True,
         )
 
     if config.allow_insecure_dev_auth():

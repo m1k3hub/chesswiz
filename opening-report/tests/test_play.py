@@ -16,7 +16,7 @@ os.environ.setdefault("SCIDB_ALLOW_INSECURE_DEV_AUTH", "1")
 import pytest
 from fastapi.testclient import TestClient
 
-from runtime_adapter import app
+from runtime_adapter import app, _rate_buckets
 from play_service import play_service
 
 client = TestClient(app)
@@ -44,8 +44,10 @@ def _dummy_auth_headers(sub: str = "alice", name: str = "Alice") -> dict[str, st
 @pytest.fixture(autouse=True)
 def _reset_play_state():
     play_service.reset()
+    _rate_buckets.clear()
     yield
     play_service.reset()
+    _rate_buckets.clear()
 
 
 def test_guest_create_seek_returns_guest_id_header():
@@ -58,6 +60,7 @@ def test_guest_create_seek_returns_guest_id_header():
     assert seek["id"].startswith("seek-")
     assert seek["owner"]["id"].startswith("guest-")
     assert resp.headers.get("x-play-guest-id", "").startswith("guest-")
+    assert resp.headers.get("x-play-guest-token", "").startswith(resp.headers["x-play-guest-id"] + ".")
 
 
 def test_guest_id_is_stable_across_requests_when_repeated():
@@ -65,9 +68,9 @@ def test_guest_id_is_stable_across_requests_when_repeated():
         "timeControl": {"kind": "blitz", "baseSeconds": 180, "incrementSeconds": 2},
         "rated": False, "color": "w",
     })
-    guest_id = resp.headers["x-play-guest-id"]
-    # Re-present the same guest id; my-seeks should list it (same owner).
-    mine = client.get("/api/play/seeks/mine", headers={"X-Play-Guest-Id": guest_id})
+    guest_token = resp.headers["x-play-guest-token"]
+    # Re-present the signed guest token; my-seeks should list it (same owner).
+    mine = client.get("/api/play/seeks/mine", headers={"X-Play-Guest-Token": guest_token})
     assert mine.status_code == 200
     assert any(s["id"] == resp.json()["id"] for s in mine.json())
 
@@ -78,8 +81,9 @@ def test_list_seeks_excludes_own_seek():
         "rated": False, "color": "w",
     })
     gid = a.headers["x-play-guest-id"]
+    gtok = a.headers["x-play-guest-token"]
     # As the same guest, the open list excludes our own seek.
-    open_seeks = client.get("/api/play/seeks", headers={"X-Play-Guest-Id": gid})
+    open_seeks = client.get("/api/play/seeks", headers={"X-Play-Guest-Token": gtok})
     assert open_seeks.status_code == 200
     assert all(s["owner"]["id"] != gid for s in open_seeks.json())
 
@@ -121,8 +125,8 @@ def test_cannot_accept_own_seek():
         "rated": False, "color": "w",
     })
     seek_id = a.json()["id"]
-    gid = a.headers["x-play-guest-id"]
-    resp = client.post(f"/api/play/seek/{seek_id}/accept", headers={"X-Play-Guest-Id": gid})
+    gtok = a.headers["x-play-guest-token"]
+    resp = client.post(f"/api/play/seek/{seek_id}/accept", headers={"X-Play-Guest-Token": gtok})
     assert resp.status_code == 400
     assert "own seek" in resp.json()["detail"]
 
@@ -133,11 +137,11 @@ def test_cancel_seek_by_owner():
         "rated": False, "color": "w",
     })
     seek_id = a.json()["id"]
-    gid = a.headers["x-play-guest-id"]
-    resp = client.delete(f"/api/play/seek/{seek_id}", headers={"X-Play-Guest-Id": gid})
+    gtok = a.headers["x-play-guest-token"]
+    resp = client.delete(f"/api/play/seek/{seek_id}", headers={"X-Play-Guest-Token": gtok})
     assert resp.status_code == 200
     assert resp.json() == {"ok": True}
-    mine = client.get("/api/play/seeks/mine", headers={"X-Play-Guest-Id": gid})
+    mine = client.get("/api/play/seeks/mine", headers={"X-Play-Guest-Token": gtok})
     assert mine.json() == []
 
 

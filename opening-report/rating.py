@@ -90,9 +90,11 @@ def _update_one(r: float, rd: float, vol: float, r_j: float, rd_j: float, score:
 
 
 class RatingStore:
-    def __init__(self) -> None:
-        self._ratings: dict[tuple[str, str], dict[str, float]] = {}  # (userId, key) -> {r, rd, vol}
+    def __init__(self, store=None) -> None:
+        self.store = store
+        self._ratings: dict[tuple[str, str], dict[str, float]] = {}
         self._lock = threading.Lock()
+        self.restore()
 
     def _get_or_default(self, user_id: str, key: str) -> dict[str, float]:
         rec = self._ratings.get((user_id, key))
@@ -117,23 +119,63 @@ class RatingStore:
                 out.append({"variant": "standard", "timeControl": "blitz", "rating": 1500.0, "rd": 350.0, "vol": 0.06})
             return out
 
-    def update(self, user_a: str, user_b: str, score_a: float, variant: str, time_control_kind: str) -> None:
-        """Apply a single-game Glicko-2 update for both players."""
+    def get_rating_value(self, user_id: str, variant: str, time_control_kind: str) -> float:
+        key = f"{variant}:{time_control_kind}"
+        with self._lock:
+            return self._get_or_default(user_id, key)["r"]
+
+    def update(self, user_a: str, user_b: str, score_a: float, variant: str, time_control_kind: str, *, persist: bool = True) -> dict[tuple[str, str], dict[str, float]]:
+        """Apply a single-game Glicko-2 update for both players.
+
+        Returns the changed rows so PlayService can commit match completion and
+        ratings atomically. With persist=True (direct RatingStore callers), the
+        rows are committed here and memory is rolled back on commit failure.
+        """
         key = f"{variant}:{time_control_kind}"
         with self._lock:
             a = self._get_or_default(user_a, key)
             b = self._get_or_default(user_b, key)
-        ra, rda, vola = a["r"], a["rd"], a["vol"]
-        rb, rdb, volb = b["r"], b["rd"], b["vol"]
-        na = _update_one(ra, rda, vola, rb, rdb, score_a)
-        nb = _update_one(rb, rdb, volb, ra, rda, 1.0 - score_a)
-        with self._lock:
+            ra, rda, vola = a["r"], a["rd"], a["vol"]
+            rb, rdb, volb = b["r"], b["rd"], b["vol"]
+            na = _update_one(ra, rda, vola, rb, rdb, score_a)
+            nb = _update_one(rb, rdb, volb, ra, rda, 1.0 - score_a)
+            changed = {
+                (user_a, key): {"r": na[0], "rd": na[1], "vol": na[2]},
+                (user_b, key): {"r": nb[0], "rd": nb[1], "vol": nb[2]},
+            }
+            if persist and self.store is not None:
+                try:
+                    self.store.commit(ratings=changed)
+                except Exception:
+                    self._restore_locked()
+                    raise
             self._ratings[(user_a, key)] = {"r": na[0], "rd": na[1], "vol": na[2]}
             self._ratings[(user_b, key)] = {"r": nb[0], "rd": nb[1], "vol": nb[2]}
+        return changed
+
+    def _restore_locked(self) -> None:
+        if self.store is None:
+            return
+        if hasattr(self.store, "load_ratings"):
+            self._ratings = self.store.load_ratings()
+        else:
+            self._ratings = self.store.load()["ratings"]
+
+    def load_from_dict(self, ratings: dict[tuple[str, str], dict[str, float]]) -> None:
+        with self._lock:
+            self._ratings = {k: dict(v) for k, v in ratings.items()}
+
+    def restore(self) -> None:
+        if self.store is None:
+            return
+        with self._lock:
+            self._restore_locked()
 
     def reset(self) -> None:
         with self._lock:
             self._ratings.clear()
+            if self.store is not None:
+                self.store.clear_ratings()
 
 
 # Module singleton.

@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
+import { isAuthEnabled } from '@/config';
 import { createApiClient } from '@/api/client';
 import { useWorkspaceStore } from '@/state/workspace';
 import type { Database, DatabaseFormat } from '@/types';
@@ -15,6 +16,7 @@ export default function DatabaseModal() {
   const [selectedDbForImport, setSelectedDbForImport] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const setActiveDatabaseId = useWorkspaceStore((s) => s.setActiveDatabaseId);
+  const authEnabled = isAuthEnabled();
   const toast = window.ScidbWorkspace?.toast || console.log;
 
   const loadDatabases = useCallback(async () => {
@@ -49,6 +51,10 @@ export default function DatabaseModal() {
   };
 
   const handleCreate = () => {
+    if (!authEnabled) {
+      toast('Sign in required to create databases', 'accent');
+      return;
+    }
     const name = window.prompt('Database name:');
     if (!name) return;
     const format = (window.prompt('Format (SCI, PGN):', 'PGN') || 'PGN').toUpperCase() as DatabaseFormat;
@@ -61,6 +67,10 @@ export default function DatabaseModal() {
   };
 
   const handleImportExport = (db: Database) => {
+    if (!authEnabled) {
+      toast('Sign in required to import or export databases', 'accent');
+      return;
+    }
     setSelectedDbForImport(db.id);
     setShowImportExport(true);
   };
@@ -96,7 +106,13 @@ export default function DatabaseModal() {
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
-          <button className="primary-btn" id="database-create" onClick={handleCreate}>
+          <button
+            className="primary-btn"
+            id="database-create"
+            disabled={!authEnabled}
+            title={authEnabled ? 'Create a new database' : 'Sign in required to create databases'}
+            onClick={handleCreate}
+          >
             ＋ Create database
           </button>
         </div>
@@ -122,6 +138,8 @@ export default function DatabaseModal() {
                 <button
                   className="ghost-btn"
                   style={{ fontSize: '11px', padding: '2px 8px' }}
+                  disabled={!authEnabled}
+                  title={authEnabled ? 'Import or export PGN' : 'Sign in required to import or export databases'}
                   onClick={(e) => { e.stopPropagation(); handleImportExport(db); }}
                 >
                   Import/Export

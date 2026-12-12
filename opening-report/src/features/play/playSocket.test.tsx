@@ -1,20 +1,32 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { createPlaySocket } from './playSocket';
-import type { PlayEvent } from '@/types';
+import { createPlaySocket, closeSharedPlaySocket, wsBase } from './playSocket';
+import { __resetPlayIdentity, isLocalPlayer } from './playIdentity';
+import type { PlayEvent, PlayWsTicket } from '@/types';
 
 // Stub the browser WebSocket so WsPlaySocket can be exercised in jsdom.
 class StubWebSocket {
-  static last: StubWebSocket | null = null;
+  static instances: StubWebSocket[] = [];
+  static get last(): StubWebSocket | null {
+    return StubWebSocket.instances[StubWebSocket.instances.length - 1] ?? null;
+  }
+  static readonly OPEN = 1;
+  readyState = 1;
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
   onmessage: ((ev: { data: string }) => void) | null = null;
+  closed = false;
   url: string;
   constructor(url: string) {
     this.url = url;
-    StubWebSocket.last = this;
-    setTimeout(() => this.onopen?.(), 0);
+    StubWebSocket.instances.push(this);
+    queueMicrotask(() => {
+      if (!this.closed) this.onopen?.();
+    });
   }
   close() {
+    this.closed = true;
+    this.readyState = 3;
     this.onclose?.();
   }
   emit(data: unknown) {
@@ -22,40 +34,60 @@ class StubWebSocket {
   }
 }
 
+const makeTicket = (overrides: Partial<PlayWsTicket> = {}): PlayWsTicket => ({
+  ticket: 'ticket-abc123',
+  userId: 'oidc-user-99',
+  name: 'Alice',
+  isGuest: false,
+  expiresIn: 30,
+  ...overrides,
+});
+
+const flushMicrotasks = async (n = 4) => {
+  for (let i = 0; i < n; i++) await Promise.resolve();
+};
+
 beforeEach(() => {
   (window as unknown as { SCIDB_PLAY_WS: unknown }).SCIDB_PLAY_WS = 1;
   (globalThis as unknown as { WebSocket: unknown }).WebSocket = StubWebSocket;
-  StubWebSocket.last = null;
+  StubWebSocket.instances = [];
+  sessionStorage.clear();
+  __resetPlayIdentity();
 });
 
 afterEach(() => {
+  closeSharedPlaySocket();
   delete (window as unknown as { SCIDB_PLAY_WS?: unknown }).SCIDB_PLAY_WS;
+  delete (window as unknown as { SCIDB_API_BASE?: unknown }).SCIDB_API_BASE;
+  vi.useRealTimers();
   vi.restoreAllMocks();
+  sessionStorage.clear();
+  __resetPlayIdentity();
 });
 
-describe('playSocket — WS transport (Phase 4)', () => {
-  it('forwards match.move events to subscribers', async () => {
-    const socket = createPlaySocket();
-    const events: PlayEvent[] = [];
-    const unsub = socket.subscribe((e) => events.push(e));
-    await new Promise((r) => setTimeout(r, 10));
-    StubWebSocket.last!.emit({
-      type: 'match.move',
-      matchId: 'm1',
-      move: { ply: 1, san: 'e4', uci: 'e2e4', fen: 'x', clockMsAfter: 0, latencyMs: 0 },
-      clocks: { whiteMs: 178000, blackMs: 180000 },
-      clockUpdatedAt: Date.now(),
-    });
-    expect(events.some((e) => e.type === 'match.move')).toBe(true);
-    unsub();
+describe('playSocket — ticket-authenticated WS transport', () => {
+  it('requests a short-lived ticket, connects with ?ticket= (never ?guest= or ?token=), and sets authoritative userId', async () => {
+    const requestTicket = vi.fn().mockResolvedValue(makeTicket({ ticket: 'sec-tkt-1', userId: 'sub-42' }));
+    const socket = createPlaySocket({ requestTicket });
+    await flushMicrotasks();
+
+    expect(requestTicket).toHaveBeenCalledOnce();
+    expect(StubWebSocket.last).not.toBeNull();
+    expect(StubWebSocket.last!.url).toContain('/api/ws/play?ticket=sec-tkt-1');
+    expect(StubWebSocket.last!.url).not.toContain('guest=');
+    expect(StubWebSocket.last!.url).not.toContain('token=');
+    expect(isLocalPlayer('sub-42')).toBe(true);
+    socket.close();
   });
 
-  it('turns a seek.list payload into seek.created events', async () => {
-    const socket = createPlaySocket();
+  it('forwards match.move, seek.list, match.resync, match.offer, match.offer.response, match.chat, and match.error events directly', async () => {
+    const socket = createPlaySocket({ requestTicket: vi.fn().mockResolvedValue(makeTicket()) });
     const events: PlayEvent[] = [];
     const unsub = socket.subscribe((e) => events.push(e));
-    await new Promise((r) => setTimeout(r, 10));
-    StubWebSocket.last!.emit({
+    await flushMicrotasks();
+
+    const ws = StubWebSocket.last!;
+    ws.emit({
       type: 'seek.list',
       seeks: [
         {
@@ -64,9 +96,95 @@ describe('playSocket — WS transport (Phase 4)', () => {
           timeControl: { kind: 'blitz', baseSeconds: 180, incrementSeconds: 2 },
           variant: 'standard', rated: false, color: 'w', ratingRange: null, createdAt: 0,
         },
+        {
+          id: 's2',
+          owner: { id: 'other2', name: 'Other2', rating: 1500 },
+          timeControl: { kind: 'rapid', baseSeconds: 600, incrementSeconds: 0 },
+          variant: 'chess960', rated: false, color: 'b', ratingRange: null, createdAt: 0,
+        },
       ],
     });
-    expect(events.some((e) => e.type === 'seek.created' && e.seek.id === 's1')).toBe(true);
+    ws.emit({
+      type: 'match.move',
+      matchId: 'm1',
+      move: { ply: 1, san: 'e4', uci: 'e2e4', fen: 'x', clockMsAfter: 0, latencyMs: 0 },
+      clocks: { whiteMs: 178000, blackMs: 180000 },
+      clockUpdatedAt: Date.now(),
+    });
+    ws.emit({ type: 'match.offer', matchId: 'm1', offer: 'draw', side: 'b' });
+    ws.emit({ type: 'match.offer.response', matchId: 'm1', offer: 'draw', accepted: false, side: 'w' });
+    ws.emit({
+      type: 'match.resync',
+      match: {
+        id: 'm1', variant: 'standard',
+        timeControl: { kind: 'blitz', baseSeconds: 180, incrementSeconds: 2 },
+        rated: false,
+        white: { id: 'oidc-user-99', name: 'Alice', rating: 1500 },
+        black: { id: 'other', name: 'Other', rating: 1500 },
+        startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+        ply: 1, status: 'playing', result: null,
+        clocks: { whiteMs: 178000, blackMs: 180000 }, clockUpdatedAt: 1,
+        drawOfferSide: null, rematchOfferSide: null,
+      },
+      moves: [{ ply: 1, san: 'e4', uci: 'e2e4', fen: 'x', clockMsAfter: 178000, latencyMs: 0 }],
+    });
+    ws.emit({ type: 'match.error', code: 'illegal_move', message: 'Illegal move' });
+
+    // seek.list must be forwarded as a single seek.list event (not exploded into N seek.created events).
+    expect(events.filter((e) => e.type === 'seek.list')).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'seek.created')).toHaveLength(0);
+    expect(events.some((e) => e.type === 'match.move')).toBe(true);
+    expect(events.some((e) => e.type === 'match.offer' && e.offer === 'draw')).toBe(true);
+    expect(events.some((e) => e.type === 'match.offer.response' && !e.accepted)).toBe(true);
+    expect(events.some((e) => e.type === 'match.resync')).toBe(true);
+    expect(events.some((e) => e.type === 'match.error' && e.code === 'illegal_move')).toBe(true);
+
     unsub();
+    socket.close();
+  });
+
+  it('tracks accurate connection status and stops exponential backoff timers on close()', async () => {
+    vi.useFakeTimers();
+    const requestTicket = vi.fn().mockResolvedValue(makeTicket());
+    const socket = createPlaySocket({ requestTicket, baseReconnectMs: 500, maxReconnectAttempts: 3 });
+    const statuses: boolean[] = [];
+    socket.onStatusChange((c) => statuses.push(c));
+
+    await flushMicrotasks();
+    expect(statuses).toEqual([false, true]);
+    expect(socket.connected).toBe(true);
+
+    // Simulate disconnect: status becomes false and reconnect is scheduled with backoff.
+    StubWebSocket.last!.close();
+    expect(socket.connected).toBe(false);
+    expect(statuses).toEqual([false, true, false]);
+
+    // First reconnect fires after 500ms.
+    await vi.advanceTimersByTimeAsync(500);
+    await flushMicrotasks();
+    expect(requestTicket).toHaveBeenCalledTimes(2);
+    expect(StubWebSocket.instances).toHaveLength(2);
+
+    // Trigger another close, then explicitly close() the client before timer fires.
+    StubWebSocket.last!.close();
+    socket.close();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requestTicket).toHaveBeenCalledTimes(2);
+    expect(StubWebSocket.instances).toHaveLength(2);
+  });
+
+  it('wsBase normalizes absolute and relative API origins without duplicating /api', async () => {
+    (window as unknown as { SCIDB_API_BASE: string }).SCIDB_API_BASE = 'https://chess.example/api';
+    expect(wsBase()).toBe('wss://chess.example');
+    const socket = createPlaySocket({ requestTicket: vi.fn().mockResolvedValue(makeTicket({ ticket: 't1' })) });
+    await flushMicrotasks();
+    expect(StubWebSocket.last!.url).toBe('wss://chess.example/api/ws/play?ticket=t1');
+    socket.close();
+
+    (window as unknown as { SCIDB_API_BASE: string }).SCIDB_API_BASE = 'https://chess.example/subpath/api/';
+    expect(wsBase()).toBe('wss://chess.example/subpath');
+
+    (window as unknown as { SCIDB_API_BASE: string }).SCIDB_API_BASE = '/nested/api';
+    expect(wsBase()).toMatch(/^wss?:\/\/.+\/nested$/);
   });
 });

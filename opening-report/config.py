@@ -26,6 +26,9 @@ SCIDB_ANALYSIS_TTL_SECONDS   Redis TTL for analysis records (default 86400).
 SCIDB_CACHE_TTL_SECONDS      TTL for the idempotent-GET cache (default 300).
 OIDC_ISSUER / OIDC_AUDIENCE / OIDC_JWKS_URI / OIDC_INTROSPECTION_URI
                              OIDC/JWT verification configuration.
+SCIDB_PUBLIC_BETA            "1" enables explicit free public-beta mode in
+                             production (no OIDC required; forbids billing
+                             enforcement and dev auth; requires SCIDB_GUEST_SECRET).
 SCIDB_ALLOW_INSECURE_DEV_AUTH
                              "1" allows the dummy-JWT fallback in development.
 """
@@ -33,8 +36,10 @@ SCIDB_ALLOW_INSECURE_DEV_AUTH
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass
 from typing import Mapping
+from urllib.parse import urlsplit
 
 _DEFAULT_ORIGINS = (
     "http://localhost:8765",
@@ -74,6 +79,23 @@ def _get_bool(env: Mapping[str, str], name: str, default: bool = False) -> bool:
     return raw.strip().lower() in _TRUE_VALUES
 
 
+def _is_executable_path(path: str) -> bool:
+    if not path:
+        return False
+    if os.path.isfile(path) and os.access(path, os.X_OK):
+        return True
+    resolved = shutil.which(path)
+    return bool(resolved and os.path.isfile(resolved) and os.access(resolved, os.X_OK))
+
+
+def _is_https_url(value: str) -> bool:
+    try:
+        parsed = urlsplit(value)
+    except Exception:
+        return False
+    return parsed.scheme == "https" and bool(parsed.netloc)
+
+
 @dataclass(frozen=True)
 class Settings:
     """Immutable runtime settings parsed from the environment."""
@@ -91,6 +113,18 @@ class Settings:
 
     data_dir: str = ""
     stockfish_path: str = ""
+    play_database_url: str = ""
+    billing_database_url: str = ""
+    tcl_interp: str = ""
+    tcl_bridge_path: str = ""
+    billing_enforce: bool = False
+    stripe_secret_key: str = ""
+    stripe_price_id: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_success_url: str = ""
+    stripe_cancel_url: str = ""
+    stripe_portal_return_url: str = ""
+    guest_secret: str = ""
 
     allowed_origins: tuple[str, ...] = _DEFAULT_ORIGINS
     trust_proxy_hops: int = 0
@@ -104,6 +138,7 @@ class Settings:
     oidc_audience: str = ""
     oidc_jwks_uri: str = ""
     oidc_introspection_uri: str = ""
+    public_beta: bool = False
     allow_insecure_dev_auth: bool = False
 
     @property
@@ -122,7 +157,16 @@ class Settings:
         and ``is_production`` is True.
         """
         problems: list[str] = []
-        if not self.oidc_configured:
+        if self.public_beta:
+            if self.billing_enforce:
+                problems.append(
+                    "SCIDB_PUBLIC_BETA cannot be enabled together with BILLING_ENFORCE=1"
+                )
+            if not self.guest_secret:
+                problems.append(
+                    "SCIDB_GUEST_SECRET is required when SCIDB_PUBLIC_BETA=1 in production"
+                )
+        if not self.oidc_configured and not self.public_beta:
             problems.append(
                 "OIDC is not configured (set OIDC_JWKS_URI or OIDC_INTROSPECTION_URI); "
                 "production startup without authentication is not allowed"
@@ -141,6 +185,36 @@ class Settings:
             problems.append(
                 "DATABASE_URL is not set; production requires PostgreSQL persistence"
             )
+        if not self.play_database_url:
+            problems.append("PLAY_DATABASE_URL is required in production")
+        if not self.billing_database_url:
+            problems.append("BILLING_DATABASE_URL is required in production")
+        if not self.tcl_interp:
+            problems.append("TCL_INTERP is required for the native Chesswiz bridge in production")
+        elif not (_is_executable_path(self.tcl_interp)):
+            problems.append(f"TCL_INTERP does not point to an executable binary: {self.tcl_interp!r}")
+        if not self.tcl_bridge_path:
+            problems.append("TCL_BRIDGE_PATH is required for the native Chesswiz bridge in production")
+        elif not os.path.isfile(self.tcl_bridge_path):
+            problems.append(f"TCL_BRIDGE_PATH does not point to an existing file: {self.tcl_bridge_path!r}")
+        if not self.stockfish_path:
+            problems.append("STOCKFISH_PATH is required in production; mock engine is not a paid-service fallback")
+        elif not (_is_executable_path(self.stockfish_path)):
+            problems.append(f"STOCKFISH_PATH does not point to an executable binary: {self.stockfish_path!r}")
+        if self.billing_enforce:
+            if not all((
+                self.stripe_secret_key, self.stripe_price_id, self.stripe_webhook_secret,
+                self.stripe_success_url, self.stripe_cancel_url, self.stripe_portal_return_url,
+            )):
+                problems.append("BILLING_ENFORCE requires the complete Stripe checkout/portal/webhook configuration")
+            else:
+                for label, url in (
+                    ("STRIPE_SUCCESS_URL", self.stripe_success_url),
+                    ("STRIPE_CANCEL_URL", self.stripe_cancel_url),
+                    ("STRIPE_PORTAL_RETURN_URL", self.stripe_portal_return_url),
+                ):
+                    if not _is_https_url(url):
+                        problems.append(f"{label} must be a valid https:// URL in production")
         return problems
 
     @classmethod
@@ -165,6 +239,18 @@ class Settings:
             s3_prefix=_get_str(env, "S3_PREFIX"),
             data_dir=_get_str(env, "DATA_DIR") or _default_data_dir(),
             stockfish_path=_get_str(env, "STOCKFISH_PATH"),
+            play_database_url=_get_str(env, "PLAY_DATABASE_URL"),
+            billing_database_url=_get_str(env, "BILLING_DATABASE_URL"),
+            tcl_interp=_get_str(env, "TCL_INTERP"),
+            tcl_bridge_path=_get_str(env, "TCL_BRIDGE_PATH"),
+            billing_enforce=_get_bool(env, "BILLING_ENFORCE", False),
+            stripe_secret_key=_get_str(env, "STRIPE_SECRET_KEY"),
+            stripe_price_id=_get_str(env, "STRIPE_PRICE_ID"),
+            stripe_webhook_secret=_get_str(env, "STRIPE_WEBHOOK_SECRET"),
+            stripe_success_url=_get_str(env, "STRIPE_SUCCESS_URL"),
+            stripe_cancel_url=_get_str(env, "STRIPE_CANCEL_URL"),
+            stripe_portal_return_url=_get_str(env, "STRIPE_PORTAL_RETURN_URL"),
+            guest_secret=_get_str(env, "SCIDB_GUEST_SECRET"),
             allowed_origins=origins,
             trust_proxy_hops=_get_int(env, "SCIDB_TRUST_PROXY_HOPS", 0),
             max_upload_bytes=_get_int(env, "SCIDB_MAX_UPLOAD_BYTES", 256 * 1024 * 1024),
@@ -175,6 +261,7 @@ class Settings:
             oidc_audience=_get_str(env, "OIDC_AUDIENCE"),
             oidc_jwks_uri=_get_str(env, "OIDC_JWKS_URI"),
             oidc_introspection_uri=_get_str(env, "OIDC_INTROSPECTION_URI"),
+            public_beta=_get_bool(env, "SCIDB_PUBLIC_BETA", False),
             allow_insecure_dev_auth=_get_bool(env, "SCIDB_ALLOW_INSECURE_DEV_AUTH", False),
         )
 
@@ -210,6 +297,13 @@ OIDC_INTROSPECTION_URI = os.environ.get("OIDC_INTROSPECTION_URI", "")
 def is_production(env: str | None = None) -> bool:
     """Return True when running in a production environment."""
     return (env if env is not None else SCIDB_ENV).strip().lower() in _PRODUCTION_NAMES
+
+
+def public_beta(flag: str | None = None) -> bool:
+    """Return True when explicit free public-beta mode is enabled."""
+    if flag is None:
+        flag = os.environ.get("SCIDB_PUBLIC_BETA", "")
+    return flag.strip().lower() in _TRUE_VALUES
 
 
 def allow_insecure_dev_auth(env: str | None = None, flag: str | None = None) -> bool:
@@ -263,6 +357,12 @@ def cors_settings(env: str | None = None, raw_origins: str | None = None) -> dic
             "Accept",
             "X-Requested-With",
             "X-Request-ID",
+            "X-Play-Guest-Token",
+            "X-Play-Guest-Id",
+        ],
+        "expose_headers": [
+            "X-Play-Guest-Id",
+            "X-Play-Guest-Token",
         ],
         "max_age": 600,
     }

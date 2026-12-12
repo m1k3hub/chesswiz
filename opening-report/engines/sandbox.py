@@ -57,7 +57,10 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 DEFAULT_NOFILE_LIMIT = 256        # max open file descriptors for the engine
-DEFAULT_FSIZE_MB = 64             # max file size the engine may create
+# Stockfish 19 uses a ~109 MiB NNUE shared-memory replica during thread setup,
+# so 64 MiB triggers SIGXFSZ (-25); 512 MiB covers current/future NNUE replicas
+# while still bounding runaway file writes.
+DEFAULT_FSIZE_MB = 512            # max file size the engine may create
 DEFAULT_WATCHDOG_INTERVAL_S = 0.5
 
 _MB = 1024 * 1024

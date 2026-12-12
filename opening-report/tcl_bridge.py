@@ -69,6 +69,7 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 from typing import Any, Optional
 
 # ---------------------------------------------------------------------------
@@ -95,6 +96,7 @@ class TclBridge:
         self._proc: Optional[asyncio.subprocess.Process] = None
         self._stderr_task: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
+        self._pgid_box: list[Optional[int]] = [None]
 
     # -- lifecycle --------------------------------------------------------
 
@@ -125,61 +127,69 @@ class TclBridge:
     async def _ensure_proc(self) -> bool:
         """Start the persistent interpreter and perform the handshake."""
         async with self._lock:
-            if self._proc is not None and self._proc.returncode is None:
-                return True
+            return await self._ensure_proc_locked()
 
-            # If a previous process died, clean it up.
-            if self._proc is not None:
-                await self._close_proc()
-
-            if not self.is_available():
-                return False
-
-            args: list[str] = [self.interp, self.path]
-            if not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
-                args = ["xvfb-run", "-a", *args]
-
-            try:
-                self._proc = await asyncio.create_subprocess_exec(
-                    *args,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-            except OSError as exc:
-                print(f"[tcl_bridge] failed to start interpreter: {exc}")
-                return False
-
-            # Drain stderr in the background so the pipe never blocks.
-            self._stderr_task = asyncio.create_task(self._drain_stderr())
-
-            # Wait for the handshake line.
-            try:
-                line = await asyncio.wait_for(
-                    self._readline(),
-                    timeout=max(self.timeout, 30),
-                )
-            except asyncio.TimeoutError:
-                print("[tcl_bridge] interpreter handshake timed out")
-                await self._close_proc()
-                return False
-            except Exception as exc:
-                print(f"[tcl_bridge] interpreter handshake failed: {exc}")
-                await self._close_proc()
-                return False
-
-            try:
-                handshake = json.loads(line)
-                if not handshake.get("__scidb_ready"):
-                    print(f"[tcl_bridge] unexpected handshake: {line}")
-                    await self._close_proc()
-                    return False
-            except json.JSONDecodeError:
-                print(f"[tcl_bridge] invalid handshake: {line}")
-                await self._close_proc()
-                return False
-
+    async def _ensure_proc_locked(self) -> bool:
+        """Start the persistent interpreter while ``self._lock`` is held."""
+        if self._proc is not None and self._proc.returncode is None:
             return True
+
+        # If a previous process died, clean it up.
+        if self._proc is not None:
+            await self._close_proc()
+
+        if not self.is_available():
+            return False
+
+        args: list[str] = [self.interp, self.path]
+        if not os.environ.get("DISPLAY"):
+            xvfb_run = "/usr/bin/xvfb-run" if os.access("/usr/bin/xvfb-run", os.X_OK) else shutil.which("xvfb-run")
+            if xvfb_run:
+                args = [xvfb_run, "-a", *args]
+
+        try:
+            self._proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+            self._pgid_box[0] = self._proc.pid
+        except OSError as exc:
+            print(f"[tcl_bridge] failed to start interpreter: {exc}")
+            return False
+
+        # Drain stderr in the background so the pipe never blocks.
+        self._stderr_task = asyncio.create_task(self._drain_stderr())
+
+        # Wait for the handshake line.
+        try:
+            line = await asyncio.wait_for(
+                self._readline(),
+                timeout=max(self.timeout, 30),
+            )
+        except asyncio.TimeoutError:
+            print("[tcl_bridge] interpreter handshake timed out")
+            await self._close_proc()
+            return False
+        except Exception as exc:
+            print(f"[tcl_bridge] interpreter handshake failed: {exc}")
+            await self._close_proc()
+            return False
+
+        try:
+            handshake = json.loads(line)
+            if not handshake.get("__scidb_ready"):
+                print(f"[tcl_bridge] unexpected handshake: {line}")
+                await self._close_proc()
+                return False
+        except json.JSONDecodeError:
+            print(f"[tcl_bridge] invalid handshake: {line}")
+            await self._close_proc()
+            return False
+
+        return True
 
     async def _readline(self) -> str:
         if self._proc is None or self._proc.stdout is None:
@@ -203,29 +213,74 @@ class TclBridge:
         except Exception:
             pass
 
-    async def _close_proc(self) -> None:
-        if self._proc is None:
-            return
+    @staticmethod
+    def _signal_pgid(pid: int, sig: int) -> None:
         try:
-            if self._proc.returncode is None:
-                self._proc.kill()
-                await self._proc.wait()
-        except Exception:
-            pass
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+
+    async def _terminate_proc(self, proc: asyncio.subprocess.Process) -> None:
+        if proc.returncode is None:
+            # Close stdin first so tcl_bridge_real.tcl sees EOF and exits cleanly,
+            # allowing xvfb-run's EXIT trap to tear down Xvfb and its temp dir.
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=0.5)
+            except asyncio.TimeoutError:
+                self._signal_pgid(proc.pid, signal.SIGTERM)
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    self._signal_pgid(proc.pid, signal.SIGKILL)
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=2.0)
+                    except Exception:
+                        pass
+
+    async def _close_proc(self) -> None:
+        proc = self._proc
         self._proc = None
+        self._pgid_box[0] = None
+        if proc is not None:
+            try:
+                await self._terminate_proc(proc)
+            except Exception:
+                pass
         if self._stderr_task is not None:
             self._stderr_task.cancel()
+            try:
+                await self._stderr_task
+            except BaseException:
+                pass
             self._stderr_task = None
+
+    async def aclose(self) -> None:
+        """Asynchronously terminate the persistent interpreter process group."""
+        async with self._lock:
+            await self._close_proc()
 
     def close(self) -> None:
         """Release the persistent interpreter if one is running."""
-        if self._proc is None:
+        pid = self._pgid_box[0]
+        if self._proc is None and pid is None:
             return
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(self._close_proc())
+            loop.create_task(self.aclose())
         except RuntimeError:
-            pass
+            if pid is not None:
+                self._pgid_box[0] = None
+                self._signal_pgid(pid, signal.SIGTERM)
+                self._signal_pgid(pid, signal.SIGKILL)
+            self._proc = None
 
     # -- low-level call ---------------------------------------------------
 
@@ -237,11 +292,13 @@ class TclBridge:
         args: list[str] = [self.path, method, endpoint]
         if body is not None:
             args.append(json.dumps(body))
+        proc: Optional[asyncio.subprocess.Process] = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *args,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=self.timeout)
             if proc.returncode != 0:
@@ -257,36 +314,43 @@ class TclBridge:
             return data
         except asyncio.TimeoutError:
             print(f"[tcl_bridge] {method} {endpoint} timed out after {self.timeout}s")
+            if proc is not None and proc.returncode is None:
+                await self._terminate_proc(proc)
             return None
         except (json.JSONDecodeError, OSError, Exception) as exc:
             print(f"[tcl_bridge] {method} {endpoint} error: {exc}")
+            if proc is not None and proc.returncode is None:
+                await self._terminate_proc(proc)
             return None
 
     async def _call_persistent(self, method: str, endpoint: str, body: Optional[dict]) -> Any:
-        """JSON-line RPC to the persistent interpreter."""
-        if not await self._ensure_proc():
-            return None
-
-        req = {"method": method, "endpoint": endpoint, "body": body or {}}
-        assert self._proc is not None
-        assert self._proc.stdin is not None
-        try:
-            self._proc.stdin.write((json.dumps(req) + "\n").encode())
-            await self._proc.stdin.drain()
-
-            line = await asyncio.wait_for(self._readline(), timeout=self.timeout)
-            data = json.loads(line)
-            if self._should_fallback(data):
+        """Serialized JSON-line RPC to the persistent interpreter."""
+        async with self._lock:
+            if not await self._ensure_proc_locked():
                 return None
-            return data
-        except asyncio.TimeoutError:
-            print(f"[tcl_bridge] {method} {endpoint} timed out after {self.timeout}s")
-            return None
-        except (json.JSONDecodeError, RuntimeError, Exception) as exc:
-            print(f"[tcl_bridge] {method} {endpoint} error: {exc}")
-            # If the process died, clear it so the next call can retry.
-            await self._close_proc()
-            return None
+
+            req = {"method": method, "endpoint": endpoint, "body": body or {}}
+            assert self._proc is not None
+            assert self._proc.stdin is not None
+            try:
+                self._proc.stdin.write((json.dumps(req) + "\n").encode())
+                await self._proc.stdin.drain()
+
+                line = await asyncio.wait_for(self._readline(), timeout=self.timeout)
+                data = json.loads(line)
+                if self._should_fallback(data):
+                    return None
+                return data
+            except asyncio.TimeoutError:
+                print(f"[tcl_bridge] {method} {endpoint} timed out after {self.timeout}s")
+                # Restart the interpreter so a late reply cannot desync future RPCs.
+                await self._close_proc()
+                return None
+            except (json.JSONDecodeError, RuntimeError, Exception) as exc:
+                print(f"[tcl_bridge] {method} {endpoint} error: {exc}")
+                # If the process died, clear it so the next call can retry.
+                await self._close_proc()
+                return None
 
     async def _call(self, method: str, endpoint: str, body: Optional[dict] = None) -> Any:
         """Invoke the bridge and return parsed JSON, or ``None`` on error."""
@@ -337,3 +401,12 @@ class TclBridge:
     async def workspace(self) -> Optional[dict]:
         """GET /api/workspace → workspace state."""
         return await self._call("GET", "/api/workspace")
+
+    async def chess960_start(self, index: Optional[int] = None) -> Optional[dict]:
+        """POST /api/position/chess960 → native Chess960 start FEN."""
+        body = {} if index is None else {"index": index}
+        return await self._call("POST", "/api/position/chess960", body)
+
+    async def position_legal(self, payload: dict) -> Optional[dict]:
+        """POST /api/position/legal → variant-aware move result."""
+        return await self._call("POST", "/api/position/legal", payload)

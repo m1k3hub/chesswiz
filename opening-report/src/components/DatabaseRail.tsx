@@ -86,7 +86,7 @@ export default function DatabaseRail() {
         <button className="rail-item" onClick={() => toast('Settings module selected')}>
           <span>⚙</span> Settings
         </button>
-        <small>scidb-beta 1.0 · ready</small>
+        <small>Chesswiz · public beta</small>
       </div>
     </aside>
   );

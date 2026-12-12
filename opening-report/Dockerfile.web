@@ -1,0 +1,29 @@
+# Calabar browser SPA: reproducible Node build, then nginx static/proxy image.
+FROM node:22-bookworm-slim AS frontend-builder
+WORKDIR /app
+COPY opening-report/package.json opening-report/package-lock.json ./
+RUN npm ci
+COPY opening-report/ ./
+ARG VITE_ENABLE_AUTH=0
+ARG VITE_ENABLE_BILLING=0
+ARG VITE_OIDC_AUTHORITY=""
+ARG VITE_OIDC_CLIENT_ID=""
+ARG VITE_OIDC_REDIRECT_URI=""
+ARG VITE_SCIDB_API_BASE="/api"
+ARG VITE_SCIDB_PLAY_WS=1
+ENV VITE_ENABLE_AUTH=$VITE_ENABLE_AUTH \
+    VITE_ENABLE_BILLING=$VITE_ENABLE_BILLING \
+    VITE_OIDC_AUTHORITY=$VITE_OIDC_AUTHORITY \
+    VITE_OIDC_CLIENT_ID=$VITE_OIDC_CLIENT_ID \
+    VITE_OIDC_REDIRECT_URI=$VITE_OIDC_REDIRECT_URI \
+    VITE_SCIDB_API_BASE=$VITE_SCIDB_API_BASE \
+    VITE_SCIDB_PLAY_WS=$VITE_SCIDB_PLAY_WS
+RUN npm run build
+
+FROM nginxinc/nginx-unprivileged:1.27-alpine
+COPY --chown=nginx:nginx opening-report/docker/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chown=nginx:nginx --from=frontend-builder /app/dist /usr/share/nginx/html
+USER nginx
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+  CMD wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1

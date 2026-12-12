@@ -9,6 +9,7 @@ import {
 import { UserManager, type User } from 'oidc-client-ts';
 import { getOidcConfig, isAuthEnabled } from '@/config';
 import { setAccessToken, setUserManager } from '@/api/auth';
+import { setAuthenticatedUserId } from '@/features/play/playIdentity';
 
 export interface AuthContextValue {
   user: User | null;
@@ -70,6 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         setUser(u);
         setAccessToken(u.access_token, (u.expires_at ?? 0) * 1000);
+        setAuthenticatedUserId(u.profile?.sub ?? null);
         setIsLoading(false);
       })
       .catch(() => {
@@ -81,6 +83,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             if (u && !u.expired) {
               setUser(u);
               setAccessToken(u.access_token, (u.expires_at ?? 0) * 1000);
+              setAuthenticatedUserId(u.profile?.sub ?? null);
+            } else {
+              setAuthenticatedUserId(null);
             }
           })
           .catch(() => { /* user lookup failed; stay unauthenticated */ })
@@ -102,7 +107,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAuthenticated: !!user && !user.expired,
       isLoading,
       signinRedirect: () => userManager.signinRedirect(),
-      signoutRedirect: () => userManager.signoutRedirect(),
+      signoutRedirect: () => {
+        setAccessToken(null);
+        setAuthenticatedUserId(null);
+        return userManager.signoutRedirect();
+      },
       signinCallback: () => userManager.signinRedirectCallback() as Promise<User | void>,
     };
   }, [user, isLoading, userManager]);

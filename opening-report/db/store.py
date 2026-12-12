@@ -195,6 +195,10 @@ class Store:
 
     # --- Lifecycle ------------------------------------------------------------
 
+    async def ping(self) -> bool:
+        """Verify primary store connectivity (raises or returns False on failure)."""
+        return True
+
     async def close(self) -> None:
         pass
 
@@ -587,6 +591,10 @@ class RedisStore(Store):
             self._redis = aioredis.from_url(self._redis_url, decode_responses=True)
         return self._redis
 
+    async def ping(self) -> bool:
+        r = await self._ensure_redis()
+        return bool(await r.ping())
+
     async def get_job(self, job_id: str) -> dict[str, Any] | None:
         r = await self._ensure_redis()
         raw = await r.get(f"job:{job_id}")
@@ -866,6 +874,7 @@ class PostgresStore(Store):
     ) -> None:
         self._database_url = config.normalize_database_url_for_async(database_url)
         self._engine = None
+        self._engine_loop: asyncio.AbstractEventLoop | None = None
         self._session_factory = None
         self._schema_lock: asyncio.Lock | None = None
         self._schema_ready = False
@@ -883,6 +892,15 @@ class PostgresStore(Store):
     # --- Engine / session lifecycle -----------------------------------------
 
     async def _ensure_ready(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._engine_loop is not None and self._engine_loop is not loop:
+            # Event loop changed (e.g. separate TestClient / asyncio.run calls);
+            # asyncpg connections are loop-bound so rebuild the engine on this loop.
+            self._engine = None
+            self._session_factory = None
+            self._schema_lock = None
+            self._schema_ready = False
+            self._engine_loop = None
         if self._schema_ready:
             return
         if self._schema_lock is None:
@@ -895,11 +913,21 @@ class PostgresStore(Store):
 
                 self._engine = create_async_engine(self._database_url, pool_pre_ping=True)
                 self._session_factory = async_sessionmaker(self._engine, expire_on_commit=False)
-            from .models import Base
+                self._engine_loop = loop
+            if not config.is_production():
+                from .models import Base
 
-            async with self._engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
+                async with self._engine.begin() as conn:
+                    await conn.run_sync(Base.metadata.create_all)
             self._schema_ready = True
+
+    async def ping(self) -> bool:
+        """Verify PostgreSQL connectivity directly (never falls back to Redis/memory)."""
+        from sqlalchemy import text
+
+        async with self._session_scope() as session:
+            result = await session.execute(text("SELECT 1"))
+            return result.scalar() == 1
 
     @asynccontextmanager
     async def _session_scope(self) -> AsyncIterator[Any]:
@@ -1309,9 +1337,15 @@ class PostgresStore(Store):
         if self._redis_store:
             await self._redis_store.close()
         if self._engine is not None:
-            await self._engine.dispose()
+            try:
+                if self._engine_loop is None or self._engine_loop is asyncio.get_running_loop():
+                    await self._engine.dispose()
+            except Exception:
+                pass
             self._engine = None
+            self._engine_loop = None
             self._session_factory = None
+            self._schema_lock = None
             self._schema_ready = False
 
 

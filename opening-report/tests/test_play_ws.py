@@ -15,7 +15,7 @@ os.environ.setdefault("SCIDB_ALLOW_INSECURE_DEV_AUTH", "1")
 import pytest
 from fastapi.testclient import TestClient
 
-from runtime_adapter import app
+from runtime_adapter import app, _rate_buckets
 from play_service import play_service
 
 client = TestClient(app)
@@ -24,27 +24,37 @@ client = TestClient(app)
 @pytest.fixture(autouse=True)
 def _reset_play_state():
     play_service.reset()
+    _rate_buckets.clear()
     yield
     play_service.reset()
+    _rate_buckets.clear()
 
 
 def _create_and_accept(color: str = "w"):
-    """Guest A creates a seek; Guest B accepts; return (seek_id, match_id, A, B)."""
+    """Guest A creates a seek; Guest B accepts; return (seek_id, match_id, a_tok, b_tok, a_id, b_id)."""
     a = client.post("/api/play/seek", json={
         "timeControl": {"kind": "blitz", "baseSeconds": 180, "incrementSeconds": 2},
         "rated": False, "color": color,
     })
     seek_id = a.json()["id"]
     a_id = a.headers["x-play-guest-id"]
+    a_tok = a.headers["x-play-guest-token"]
     b = client.post(f"/api/play/seek/{seek_id}/accept")
     match_id = b.json()["id"]
     b_id = b.headers["x-play-guest-id"]
-    return seek_id, match_id, a_id, b_id
+    b_tok = b.headers["x-play-guest-token"]
+    return seek_id, match_id, a_tok, b_tok, a_id, b_id
+
+
+def _ws_ticket(guest_token: str) -> str:
+    resp = client.post("/api/play/ws-ticket", headers={"X-Play-Guest-Token": guest_token})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["ticket"]
 
 
 def test_ws_resync_sends_seek_list_and_active_match():
-    _, match_id, a_id, _ = _create_and_accept()
-    with client.websocket_connect(f"/api/ws/play?guest={a_id}") as ws:
+    _, match_id, a_tok, _, _, _ = _create_and_accept()
+    with client.websocket_connect(f"/api/ws/play?ticket={_ws_ticket(a_tok)}") as ws:
         msg = ws.receive_json()
         assert msg["type"] == "seek.list"
         resync = ws.receive_json()
@@ -54,10 +64,10 @@ def test_ws_resync_sends_seek_list_and_active_match():
 
 
 def test_ws_move_flow_and_finish():
-    _, match_id, a_id, b_id = _create_and_accept(color="w")  # A=white, B=black
+    _, match_id, a_tok, b_tok, _, _ = _create_and_accept(color="w")  # A=white, B=black
     # Fool's mate: 1.f3 e5 2.g4 Qh4#
-    with client.websocket_connect(f"/api/ws/play?guest={a_id}") as a, \
-         client.websocket_connect(f"/api/ws/play?guest={b_id}") as b:
+    with client.websocket_connect(f"/api/ws/play?ticket={_ws_ticket(a_tok)}") as a, \
+         client.websocket_connect(f"/api/ws/play?ticket={_ws_ticket(b_tok)}") as b:
         a.receive_json()  # seek.list
         b.receive_json()  # seek.list
         # Both sockets should already be registered for the existing match
@@ -95,8 +105,8 @@ def test_ws_move_flow_and_finish():
 
 
 def test_illegal_move_rejected():
-    _, match_id, a_id, _ = _create_and_accept()
-    with client.websocket_connect(f"/api/ws/play?guest={a_id}") as a:
+    _, match_id, a_tok, _, _, _ = _create_and_accept()
+    with client.websocket_connect(f"/api/ws/play?ticket={_ws_ticket(a_tok)}") as a:
         a.receive_json()  # seek.list
         a.receive_json()  # match.resync
         a.send_json({"type": "move", "matchId": match_id, "uci": "e2e5"})  # illegal
@@ -106,8 +116,8 @@ def test_illegal_move_rejected():
 
 
 def test_not_your_turn_rejected():
-    _, match_id, _, b_id = _create_and_accept(color="w")  # B is black
-    with client.websocket_connect(f"/api/ws/play?guest={b_id}") as b:
+    _, match_id, _, b_tok, _, _ = _create_and_accept(color="w")  # B is black
+    with client.websocket_connect(f"/api/ws/play?ticket={_ws_ticket(b_tok)}") as b:
         b.receive_json()
         b.receive_json()
         # Black tries to move first (white's turn).
@@ -118,7 +128,7 @@ def test_not_your_turn_rejected():
 
 
 def test_clock_decrements_on_move():
-    _, match_id, a_id, _ = _create_and_accept()
+    _, match_id, _, _, a_id, _ = _create_and_accept()
     start_clock = play_service.get_match(match_id)["clocks"]["whiteMs"]
     assert start_clock == 180000
     play_service.submit_move({"id": a_id, "name": "A", "rating": 1500}, match_id, "e2e4")
@@ -134,7 +144,6 @@ def test_timeout_finishes_the_game():
         "rated": False, "color": "w",
     })
     seek_id = a.json()["id"]
-    a_id = a.headers["x-play-guest-id"]
     b = client.post(f"/api/play/seek/{seek_id}/accept")
     match_id = b.json()["id"]
     # White never moves; wait > 1s; the clock loop would flag it, but here we
@@ -148,15 +157,15 @@ def test_timeout_finishes_the_game():
 
 
 def test_resign():
-    _, match_id, a_id, _ = _create_and_accept()
-    res = client.post(f"/api/play/match/{match_id}/resign", headers={"X-Play-Guest-Id": a_id})
+    _, match_id, a_tok, _, _, _ = _create_and_accept()
+    res = client.post(f"/api/play/match/{match_id}/resign", headers={"X-Play-Guest-Token": a_tok})
     assert res.status_code == 200
     assert res.json() == {"kind": "resign", "winner": "b"}
     assert play_service.get_match(match_id)["status"] == "finished"
 
 
 def test_my_games_records_finished_match():
-    _, match_id, a_id, _ = _create_and_accept()
-    client.post(f"/api/play/match/{match_id}/resign", headers={"X-Play-Guest-Id": a_id})
-    games = client.get("/api/play/me/games", headers={"X-Play-Guest-Id": a_id}).json()
+    _, match_id, a_tok, _, _, _ = _create_and_accept()
+    client.post(f"/api/play/match/{match_id}/resign", headers={"X-Play-Guest-Token": a_tok})
+    games = client.get("/api/play/me/games", headers={"X-Play-Guest-Token": a_tok}).json()
     assert any(g["id"] == match_id for g in games)

@@ -53,13 +53,16 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 import config
+import billing
+import native_play
+import play_ws
 from play_routes import router as play_router
 from play_ws import router as play_ws_router
 from play_service import play_service
 import security
 from cache import cache_key, get_cache, hash_payload
 from engines.engine_pool import EnginePool, get_engine_pool, reset_engine_pool, _max_concurrent_from_env
-from engines.sandbox import EngineSandboxConfig, parse_engine_allowlist, validate_engine_binary
+from engines.sandbox import DEFAULT_FSIZE_MB, EngineSandboxConfig, parse_engine_allowlist, validate_engine_binary
 from http_client import close_http_client, get_http_client
 from logging_config import (
     RequestIdMiddleware,
@@ -128,12 +131,13 @@ def _available_engines() -> list[dict[str, str]]:
             "name": "Stockfish",
             "path": STOCKFISH_PATH,
         })
-    # Always include a mock entry so the UI has something to show
-    engines.append({
-        "engineId": "mock",
-        "name": "Mock engine (simulated)",
-        "path": "",
-    })
+    # Include a mock entry only outside production so dev/tests work without Stockfish.
+    if not config.is_production():
+        engines.append({
+            "engineId": "mock",
+            "name": "Mock engine (simulated)",
+            "path": "",
+        })
     return engines
 
 
@@ -178,10 +182,18 @@ def _build_engine_sandbox_config() -> EngineSandboxConfig:
             cpu_time_s = max(0, int(raw_cpu)) or None
         except ValueError:
             cpu_time_s = None
+    raw_fsize = os.environ.get("SCIDB_ENGINE_FSIZE_MB", "").strip()
+    fsize_mb = DEFAULT_FSIZE_MB
+    if raw_fsize:
+        try:
+            fsize_mb = max(1, int(raw_fsize))
+        except ValueError:
+            fsize_mb = DEFAULT_FSIZE_MB
     return EngineSandboxConfig(
         memory_mb=memory_mb,
         rlimit_as_mb=rlimit_as_mb,
         cpu_time_s=cpu_time_s,
+        fsize_mb=fsize_mb,
         sandbox_backend=os.environ.get("SCIDB_SANDBOX_BACKEND", "auto"),
         watchdog_interval_s=float(os.environ.get("SCIDB_WATCHDOG_INTERVAL_S", "0.5")),
     )
@@ -256,7 +268,13 @@ def _audit_log(action: str, **fields: Any) -> None:
         print(line, flush=True)
     # Also persist to the store if it supports audit logging
     try:
-        asyncio.get_running_loop().create_task(store.add_audit_log(action, **fields))
+        audit_task = asyncio.get_running_loop().create_task(store.add_audit_log(action, **fields))
+        def _consume_audit_error(t: asyncio.Task) -> None:
+            if not t.cancelled():
+                exc = t.exception()
+                if exc is not None:
+                    print(f"WARNING: failed to persist audit log {action!r}: {exc}", flush=True)
+        audit_task.add_done_callback(_consume_audit_error)
     except RuntimeError:
         # No event loop running (e.g. synchronous call); skip async store write
         pass
@@ -372,7 +390,12 @@ _RATE_LIMIT_MAX_REQUESTS: dict[str, int] = {
     "/api/analysis/start": 20,
     "/api/databases/{database_id}/import": 10,
     "/api/play": 120,
+    "/api/billing/webhook": 120,
+    "/api/billing/checkout": 20,
+    "/api/billing/portal": 20,
 }
+
+_MAX_WEBHOOK_BODY_BYTES = 1024 * 1024  # 1 MiB cap for Stripe webhooks
 
 # In-memory rate-limit state (used by MemoryStore when no Redis/Postgres store
 # is configured). Tests import and clear this dict to reset state between runs;
@@ -536,16 +559,27 @@ _ANALYSIS_SUBSCRIBERS: dict[str, list[asyncio.Queue]] = {}
 async def _lifespan(app: FastAPI):
     """Startup/shutdown lifecycle.
 
-    Startup validates the security configuration and refuses to start when
-    it is unsafe. Shutdown closes the shared HTTP client and the store backend.
+    Startup validates the security configuration (failing closed in production)
+    and starts the server-authoritative clock arbiter. Shutdown stops background
+    tasks, terminates native bridge subprocess groups, and closes all stores.
     """
     security.validate_security_config()
-    yield
-    await close_http_client()
+    play_ws.start_clock_loop()
     try:
-        await store.close()
-    except Exception:
-        pass
+        yield
+    finally:
+        await play_ws.stop_clock_loop()
+        await close_http_client()
+        for closer in (_tcl_bridge.aclose, native_play.close_all_bridges, store.close):
+            try:
+                await closer()
+            except Exception:
+                pass
+        for sync_store in (play_service.store, billing.billing_service.store):
+            try:
+                sync_store.close()
+            except Exception:
+                pass
 
 
 app = FastAPI(title="scidb-beta Runtime Adapter", version="0.1.0", lifespan=_lifespan)
@@ -559,8 +593,44 @@ _PUBLIC_API_PATHS = frozenset({
     "/api/auth/login",
     "/api/auth/logout",
     "/api/auth/me",
+    "/api/billing/webhook",
 })
 _PUBLIC_API_PREFIXES = ("/api/play/",)
+_PUBLIC_BETA_DB_GAMES_RE = re.compile(r"^/api/databases/[^/]+/games(?:/[^/]+)?$")
+
+
+def _is_public_beta_allowed(method: str, path: str) -> bool:
+    """Return True for free read/study/analysis routes allowed in SCIDB_PUBLIC_BETA=1.
+
+    Mutating database/game/job/search endpoints, archiving, rated play, and
+    billing checkout/portal routes remain strictly locked without OIDC.
+    """
+    if ".." in path.split("/"):
+        return False
+    m = method.upper()
+    if m == "GET":
+        if path in ("/api/databases", "/api/eco", "/api/engines", "/api/workspace", "/api/opening"):
+            return True
+        if _PUBLIC_BETA_DB_GAMES_RE.fullmatch(path):
+            return True
+        if path.startswith("/api/games/") or path.startswith("/api/game/"):
+            return True
+        if path.startswith("/api/explorer/"):
+            return True
+        if path.startswith("/api/opening/") or path.startswith("/api/opening-"):
+            return True
+        if path.startswith("/api/analysis/"):
+            return True
+        return False
+    if m == "POST":
+        if path in ("/api/explorer", "/api/explorer/elo", "/api/explorer/historical"):
+            return True
+        if path in ("/api/opening-info", "/api/tree/query"):
+            return True
+        if path == "/api/analysis/start" or (path.startswith("/api/analysis/") and path.endswith("/stop")):
+            return True
+        return False
+    return False
 
 
 def _auth_enforcement_enabled() -> bool:
@@ -599,10 +669,11 @@ async def _api_auth_middleware(request: Request, call_next):
         and _auth_enforcement_enabled()
     ):
         payload = await _authenticate_bearer(request.headers.get("authorization"))
-        if not payload:
+        if payload:
+            request.state.user = payload
+        elif not (config.public_beta() and _is_public_beta_allowed(request.method, path)):
             _audit_log("auth.rejected", path=path, ip=_client_ip(request))
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        request.state.user = payload
     return await call_next(request)
 
 
@@ -783,49 +854,94 @@ async def _run_real_analysis(
         worker.start(fen, depth=depth, multi_pv=multi_pv, queue=local_queue)
     )
 
+    terminal_sent = False
+
+    async def _handle_worker_msg(msg: dict[str, Any]) -> bool:
+        nonlocal terminal_sent
+        msg_type = msg.get("type", "")
+        if msg_type == "analysis.update":
+            job["depth"] = msg.get("depth", job.get("depth", 0))
+            job["nodes"] = msg.get("nodes", job.get("nodes", 0))
+            job["nps"] = msg.get("nps", job.get("nps", 0))
+            lines = msg.get("lines", [])
+            if lines:
+                job["lines"] = lines
+            await store.set_analysis(job_id, job)
+            await _publish_analysis(job_id, {**job, "type": "analysis.update"})
+            return False
+        if msg_type == "analysis.complete":
+            job["depth"] = msg.get("depth", job.get("depth", 0))
+            job["nodes"] = msg.get("nodes", job.get("nodes", 0))
+            job["nps"] = msg.get("nps", job.get("nps", 0))
+            lines = msg.get("lines", [])
+            if lines:
+                job["lines"] = lines
+            job["status"] = "complete"
+            await store.set_analysis(job_id, job)
+            await _publish_analysis(job_id, {**job, "type": "analysis.complete"})
+            terminal_sent = True
+            return True
+        if msg_type == "analysis.error":
+            job["status"] = "error"
+            job["error"] = msg.get("error", "engine-error")
+            await store.set_analysis(job_id, job)
+            await _publish_analysis(job_id, {**job, "type": "analysis.error"})
+            terminal_sent = True
+            return True
+        return False
+
     try:
         while True:
             # Re-fetch to detect stop requests from the /api/analysis/{id}/stop endpoint
             latest = await store.get_analysis(job_id)
             if latest and latest.get("status") == "stopped":
                 await worker.stop()
+                terminal_sent = True
                 break
 
-            try:
-                msg = await asyncio.wait_for(local_queue.get(), timeout=1.0)
-            except asyncio.TimeoutError:
-                if worker_task.done():
+            if not local_queue.empty():
+                if await _handle_worker_msg(local_queue.get_nowait()):
                     break
                 continue
 
-            msg_type = msg.get("type", "")
+            if worker_task.done():
+                break
 
-            if msg_type == "analysis.update":
-                job["depth"] = msg.get("depth", job.get("depth", 0))
-                job["nodes"] = msg.get("nodes", job.get("nodes", 0))
-                job["nps"] = msg.get("nps", job.get("nps", 0))
-                lines = msg.get("lines", [])
-                if lines:
-                    job["lines"] = lines
-                await store.set_analysis(job_id, job)
-                await _publish_analysis(job_id, {**job, "type": "analysis.update"})
-            elif msg_type == "analysis.complete":
-                job["depth"] = msg.get("depth", job.get("depth", 0))
-                job["nodes"] = msg.get("nodes", job.get("nodes", 0))
-                job["nps"] = msg.get("nps", job.get("nps", 0))
-                lines = msg.get("lines", [])
-                if lines:
-                    job["lines"] = lines
-                job["status"] = "complete"
-                await store.set_analysis(job_id, job)
-                await _publish_analysis(job_id, {**job, "type": "analysis.complete"})
-                break
-            elif msg_type == "analysis.error":
-                job["status"] = "error"
-                job["error"] = msg.get("error", "engine-error")
-                await store.set_analysis(job_id, job)
-                await _publish_analysis(job_id, {**job, "type": "analysis.error"})
-                break
+            get_task = asyncio.create_task(local_queue.get())
+            done, _ = await asyncio.wait(
+                {get_task, worker_task},
+                timeout=1.0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if get_task in done:
+                if await _handle_worker_msg(get_task.result()):
+                    break
+            else:
+                get_task.cancel()
+                try:
+                    await get_task
+                except asyncio.CancelledError:
+                    pass
+                if worker_task.done():
+                    # Drain any messages enqueued just before worker_task finished.
+                    while not local_queue.empty():
+                        if await _handle_worker_msg(local_queue.get_nowait()):
+                            break
+                    break
+
+        if not terminal_sent and worker_task.done():
+            if worker_task.cancelled():
+                err_msg = "engine-cancelled"
+            else:
+                task_exc = worker_task.exception()
+                if task_exc is not None:
+                    err_msg = f"{type(task_exc).__name__}: {task_exc}"
+                else:
+                    err_msg = "engine-exited-unexpectedly"
+            job["status"] = "error"
+            job["error"] = err_msg
+            await store.set_analysis(job_id, job)
+            await _publish_analysis(job_id, {**job, "type": "analysis.error"})
     finally:
         if not worker_task.done():
             await worker.stop()
@@ -833,6 +949,13 @@ async def _run_real_analysis(
                 await asyncio.wait_for(worker_task, timeout=3.0)
             except asyncio.TimeoutError:
                 worker_task.cancel()
+            except Exception:
+                pass
+        if worker_task.done() and not worker_task.cancelled():
+            try:
+                worker_task.exception()
+            except Exception:
+                pass
         await worker.quit()
 
 
@@ -1060,11 +1183,24 @@ _tcl_bridge = TclBridge()
 # Health check (legacy + Phase 2 live/ready split)
 # ---------------------------------------------------------------------------
 
+def _components_healthy(checks: dict[str, str]) -> bool:
+    if config.is_production():
+        required_ok = ("store", "playStore", "billingStore")
+        if any(checks.get(k) != "ok" for k in required_ok):
+            return False
+        if checks.get("tclBridge") != "active":
+            return False
+        if checks.get("engine") != "available":
+            return False
+        return all(v in ("ok", "active", "disabled", "available") for v in checks.values())
+    return all(v in ("ok", "active", "disabled", "mock", "available") for v in checks.values())
+
+
 @app.get("/api/health")
 async def health():
     """Legacy combined health endpoint (preserved for backward compatibility)."""
     checks = await _ready_checks()
-    ok = all(v in ("ok", "active", "disabled", "mock") for v in checks.values())
+    ok = _components_healthy(checks)
     return JSONResponse(
         {
             "status": "ok" if ok else "degraded",
@@ -1087,10 +1223,15 @@ async def _ready_checks() -> dict[str, str]:
     """Return a map of dependency name -> 'ok' / 'error' / 'disabled'."""
     checks: dict[str, str] = {}
 
-    # PostgreSQL / store layer
+    # PostgreSQL / store layer (probe primary store directly, no fallback masking)
     try:
-        await asyncio.wait_for(store.list_jobs(), timeout=2.0)
-        checks["store"] = "ok"
+        ping_fn = getattr(store, "ping", None)
+        if callable(ping_fn):
+            ok = await asyncio.wait_for(ping_fn(), timeout=2.0)
+            checks["store"] = "ok" if ok else "error"
+        else:
+            await asyncio.wait_for(store.list_jobs(), timeout=2.0)
+            checks["store"] = "ok"
     except Exception:
         checks["store"] = "error"
 
@@ -1118,7 +1259,15 @@ async def _ready_checks() -> dict[str, str]:
     else:
         checks["s3"] = "disabled"
 
-    # Informational components (do not affect readiness).
+    # The Calabar play/billing stores are separate write-through stores and
+    # must be probed independently without blocking the event loop.
+    for name, backend in (("playStore", play_service.store), ("billingStore", billing.billing_service.store)):
+        try:
+            checks[name] = await asyncio.wait_for(asyncio.to_thread(backend.ping), timeout=2.0)
+        except Exception:
+            checks[name] = "error"
+
+    # Informational in development; required healthy in production.
     checks["tclBridge"] = "active" if _tcl_bridge.is_available() else "disabled"
     checks["engine"] = "available" if STOCKFISH_PATH else "mock"
 
@@ -1127,13 +1276,14 @@ async def _ready_checks() -> dict[str, str]:
 
 @app.get("/api/health/ready")
 async def health_ready():
-    """Readiness probe: backing services (store/Redis, S3) are reachable.
+    """Readiness probe: backing services (store/Redis, S3, play/billing) are reachable.
 
-    Returns 200 when all *critical* components are healthy, 503 otherwise.
-    The Tcl bridge and engine binary are informational only.
+    Returns 200 when all required components are healthy, 503 otherwise.
+    In production, native Tcl bridge, Stockfish, and play/billing stores must
+    all report active/available/ok (never disabled or mock).
     """
     checks = await _ready_checks()
-    ok = all(v in ("ok", "active", "disabled", "mock") for v in checks.values())
+    ok = _components_healthy(checks)
     return JSONResponse(
         {"status": "ready" if ok else "degraded", "components": checks},
         status_code=200 if ok else 503,
@@ -1315,6 +1465,119 @@ async def auth_logout(redirect: str | None = None):
 
 
 # ---------------------------------------------------------------------------
+# Billing / paid-operation policy
+# ---------------------------------------------------------------------------
+
+async def _billing_denied(authorization: str | None, *, request: Request | None = None):
+    """Return a 402 before paid work when enforcement is explicitly enabled."""
+    if os.environ.get("BILLING_ENFORCE", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return None
+    payload = getattr(request.state, "user", None) if request is not None else None
+    if payload is None:
+        payload = await _authenticate_bearer(authorization)
+    user_id = str(payload.get("sub") or payload.get("id") or "") if payload else ""
+    if not user_id or not await asyncio.to_thread(billing.billing_service.is_entitled, user_id):
+        return JSONResponse(
+            {"error": "An active subscription is required", "code": "subscription_required"},
+            status_code=402,
+        )
+    return None
+
+
+async def _billing_authenticated_user(authorization: str | None, *, request: Request | None = None):
+    payload = getattr(request.state, "user", None) if request is not None else None
+    if payload is None:
+        payload = await _authenticate_bearer(authorization)
+    if not payload:
+        return None, JSONResponse({"error": "unauthorized"}, status_code=401)
+    return payload, None
+
+
+# ---------------------------------------------------------------------------
+# Billing endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/api/billing/status")
+async def billing_status(request: Request, authorization: str | None = Header(default=None)):
+    payload, error = await _billing_authenticated_user(authorization, request=request)
+    if error:
+        return error
+    user_id = str(payload.get("sub") or payload.get("id") or "")
+    return await asyncio.to_thread(billing.billing_service.status, user_id)
+
+
+@app.post("/api/billing/checkout")
+async def billing_checkout(request: Request, authorization: str | None = Header(default=None)):
+    client_ip = _client_ip(request)
+    if not await _check_rate_limit(client_ip, "/api/billing/checkout"):
+        return JSONResponse({"error": "Rate limit exceeded"}, status_code=429)
+    payload, error = await _billing_authenticated_user(authorization, request=request)
+    if error:
+        return error
+    user = dict(payload)
+    user["id"] = payload.get("sub") or payload.get("id")
+    try:
+        url = await billing.billing_service.create_checkout(user)
+        _audit_log("billing.checkout", user=user["id"])
+        return {"url": url}
+    except billing.BillingConflictError as exc:
+        return JSONResponse({"error": str(exc), "code": "already_subscribed"}, status_code=409)
+    except billing.BillingNotConfigured as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    except billing.BillingProviderError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+
+
+@app.post("/api/billing/portal")
+async def billing_portal(request: Request, authorization: str | None = Header(default=None)):
+    client_ip = _client_ip(request)
+    if not await _check_rate_limit(client_ip, "/api/billing/portal"):
+        return JSONResponse({"error": "Rate limit exceeded"}, status_code=429)
+    payload, error = await _billing_authenticated_user(authorization, request=request)
+    if error:
+        return error
+    user_id = str(payload.get("sub") or payload.get("id") or "")
+    try:
+        url = await billing.billing_service.create_portal(user_id)
+        _audit_log("billing.portal", user=user_id)
+        return {"url": url}
+    except billing.BillingNotConfigured as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    except billing.BillingProviderError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+
+
+@app.post("/api/billing/webhook")
+async def billing_webhook(request: Request):
+    client_ip = _client_ip(request)
+    if not await _check_rate_limit(client_ip, "/api/billing/webhook"):
+        return JSONResponse({"error": "Rate limit exceeded"}, status_code=429)
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > _MAX_WEBHOOK_BODY_BYTES:
+                return JSONResponse({"error": "Webhook payload too large"}, status_code=413)
+        except ValueError:
+            pass
+    chunks = bytearray()
+    async for chunk in request.stream():
+        chunks.extend(chunk)
+        if len(chunks) > _MAX_WEBHOOK_BODY_BYTES:
+            return JSONResponse({"error": "Webhook payload too large"}, status_code=413)
+    body = bytes(chunks)
+    signature = request.headers.get("stripe-signature", "")
+    try:
+        event = billing.billing_service.provider.parse_webhook(body, signature)
+        processed = await asyncio.to_thread(billing.billing_service.apply_event, event)
+        _audit_log("billing.webhook", event_type=event.get("type"), processed=processed)
+        return {"received": True, "processed": processed}
+    except billing.BillingNotConfigured as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    except (billing.BillingSignatureError, billing.BillingError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+# ---------------------------------------------------------------------------
 # Lichess proxy endpoints (preserved from proxy_server.py)
 # ---------------------------------------------------------------------------
 
@@ -1335,29 +1598,46 @@ _GAME_PGN_CACHE_TTL = 86400.0
 _OPENING_CACHE_TTL = 3600.0
 
 
-async def _explorer_proxy(explorer_type: str, *, query_string: str = ""):
+async def _fetch_explorer_raw(explorer_type: str, *, query_string: str = "") -> tuple[int, Any]:
+    """Fetch JSON from Lichess Opening Explorer with caching.
+
+    Returns ``(status_code, body)``; network/parse failures return ``(502, {"error": ...})``.
+    """
     url = f"{LICHESS_EXPLORER_BASE}/{explorer_type}?{query_string}"
     cache = get_cache()
     key = cache_key("explorer", explorer_type, hash_payload(query_string))
     cached = await cache.get(key)
     if cached is not None:
-        return JSONResponse(cached["body"], status_code=cached["status"])
+        return int(cached["status"]), cached["body"]
     client = get_http_client()
     try:
         resp = await client.get(url, headers={"Accept": "application/json"})
     except httpx.HTTPError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=502)
+        return 502, {"error": str(exc)}
     try:
         body = resp.json()
     except ValueError:
-        return JSONResponse({"error": "invalid upstream response"}, status_code=502)
+        return 502, {"error": "invalid upstream response"}
     if resp.status_code == 200:
         await cache.set(
             key,
             {"status": resp.status_code, "body": body},
             ttl=_EXPLORER_CACHE_TTL.get(explorer_type, 300.0),
         )
-    return JSONResponse(body, status_code=resp.status_code)
+    return resp.status_code, body
+
+
+async def _explorer_proxy(explorer_type: str, *, query_string: str = ""):
+    status_code, body = await _fetch_explorer_raw(explorer_type, query_string=query_string)
+    return JSONResponse(body, status_code=status_code)
+
+
+async def _fetch_explorer_json(explorer_type: str, *, query_string: str = "") -> dict[str, Any] | None:
+    """Return parsed JSON dict from Lichess Opening Explorer on HTTP 200, else None."""
+    status_code, body = await _fetch_explorer_raw(explorer_type, query_string=query_string)
+    if status_code == 200 and isinstance(body, dict):
+        return body
+    return None
 
 
 @app.get("/api/game/{game_id}")
@@ -1431,7 +1711,10 @@ async def list_databases():
 
 
 @app.post("/api/databases")
-async def create_database(req: CreateDatabaseRequest):
+async def create_database(req: CreateDatabaseRequest, request: Request):
+    denied = await _billing_denied(request.headers.get("authorization"), request=request)
+    if denied:
+        return denied
     db = {
         "id": f"db-{uuid.uuid4().hex[:8]}",
         "name": req.name,
@@ -1578,6 +1861,9 @@ async def import_database(database_id: str, request: Request, file: UploadFile =
         read, so oversized bodies are rejected without buffering more than
         the cap plus one chunk.
     """
+    denied = await _billing_denied(request.headers.get("authorization"), request=request)
+    if denied:
+        return denied
     client_ip = _client_ip(request)
     if not await _check_rate_limit(client_ip, "/api/databases/{database_id}/import"):
         _audit_log("import.rate_limited", ip=client_ip, database=database_id)
@@ -1665,13 +1951,16 @@ async def import_database(database_id: str, request: Request, file: UploadFile =
 
 
 @app.post("/api/databases/{database_id}/convert")
-async def convert_database(database_id: str, req: ConvertRequest):
+async def convert_database(database_id: str, req: ConvertRequest, request: Request):
     """Convert a database to a target format (SCI, SI3, PGN, etc.).
 
     Creates a conversion job and publishes progress events. The actual
     conversion is delegated to the scidb runtime (not yet implemented); this
     endpoint creates the job and returns immediately.
     """
+    denied = await _billing_denied(request.headers.get("authorization"), request=request)
+    if denied:
+        return denied
     job_id = f"convert-{uuid.uuid4().hex[:8]}"
     job_data = {
         "jobId": job_id,
@@ -1774,6 +2063,9 @@ async def create_search(request: Request, req: SearchRequest):
 @app.post("/api/databases/{database_id}/import-pgn")
 async def import_pgn_json(database_id: str, request: Request):
     """Import a PGN from a JSON body (programmatic / editor use-case)."""
+    denied = await _billing_denied(request.headers.get("authorization"), request=request)
+    if denied:
+        return denied
     client_ip = _client_ip(request)
     if not await _check_rate_limit(client_ip, "/api/databases/{database_id}/import"):
         _audit_log("import.rate_limited", ip=client_ip, database=database_id)
@@ -1974,7 +2266,7 @@ async def list_games(database_id: str, page: int = 1, limit: int = 25, sort: str
 # Explorer + opening-info proxy endpoints (Wave 6)
 # ---------------------------------------------------------------------------
 
-_EXPLORER_CACHE_TTL = 60.0
+_POST_EXPLORER_CACHE_TTL = 60.0
 
 
 def _moves_to_play(moves: list[dict[str, str]]) -> str:
@@ -1984,20 +2276,23 @@ def _moves_to_play(moves: list[dict[str, str]]) -> str:
 @app.post("/api/explorer")
 async def post_explorer(req: ExplorerRequest):
     play = _moves_to_play(req.moves)
+    source = req.source if req.source in ("masters", "lichess") else "lichess"
     cache = get_cache()
-    key = cache_key("explorer", play or "start", req.source, req.speed, ",".join(str(r) for r in (req.ratings or [])))
+    key = cache_key("explorer-post", play or "start", source, req.speed, ",".join(str(r) for r in (req.ratings or [])))
     cached = await cache.get(key)
     if cached is not None:
         return cached
-    query = {"play": play, "speeds": req.speed or "blitz,rapid,classical", "topGames": 0}
-    if req.ratings:
-        query["ratings"] = ",".join(str(r) for r in req.ratings)
-    data = await _explorer_proxy("lichess", query_string=_encode_query(query))
+    query: dict[str, Any] = {"play": play, "topGames": 0}
+    if source == "lichess":
+        query["speeds"] = req.speed or "blitz,rapid,classical"
+        if req.ratings:
+            query["ratings"] = ",".join(str(r) for r in req.ratings)
+    data = await _fetch_explorer_json(source, query_string=_encode_query(query))
     if data is not None:
         reshaped = _reshape_lichess_explorer(data, req.moves)
-        await cache.set(key, reshaped, ttl=_EXPLORER_CACHE_TTL)
+        await cache.set(key, reshaped, ttl=_POST_EXPLORER_CACHE_TTL)
         return reshaped
-    await cache.set(key, MOCK_EXPLORER, ttl=_EXPLORER_CACHE_TTL)
+    await cache.set(key, MOCK_EXPLORER, ttl=_POST_EXPLORER_CACHE_TTL)
     return MOCK_EXPLORER
 
 
@@ -2013,9 +2308,9 @@ async def post_explorer_elo(req: ExplorerRequest):
     segments: list[dict[str, Any]] = []
     for band in ([[1200, 1500], [1500, 1900], [1900, 2200], [2200, 2500]] if not req.ratings else _bands_from_ratings(req.ratings)):
         query = {"play": play, "ratings": f"{band[0]}-{band[1]}", "topGames": 0}
-        band_data = await _explorer_proxy("lichess", query_string=_encode_query(query))
+        band_data = await _fetch_explorer_json("lichess", query_string=_encode_query(query))
         segments.append({"range": {"label": f"{band[0]}-{band[1]}", "min": band[0], "max": band[1]}, "data": _reshape_lichess_explorer(band_data or {}, req.moves)})
-    await cache.set(key, segments, ttl=_EXPLORER_CACHE_TTL)
+    await cache.set(key, segments, ttl=_POST_EXPLORER_CACHE_TTL)
     return segments
 
 
@@ -2027,7 +2322,7 @@ async def post_explorer_historical(req: ExplorerRequest):
     cached = await cache.get(key)
     if cached is not None:
         return cached
-    data = await _explorer_proxy("lichess", query_string=_encode_query({"play": play, "topGames": 0}))
+    data = await _fetch_explorer_json("lichess", query_string=_encode_query({"play": play, "topGames": 0}))
     reshaped: dict[str, Any] = {"yearlyData": [], "topGames": [], "totalGames": 0}
     if isinstance(data, dict):
         for m in data.get("moves", []):
@@ -2035,7 +2330,7 @@ async def post_explorer_historical(req: ExplorerRequest):
         if reshaped["totalGames"]:
             for year in range(2014, 2025):
                 reshaped["yearlyData"].append({"year": year, "count": max(1, reshaped["totalGames"] // 11)})
-    await cache.set(key, reshaped, ttl=_EXPLORER_CACHE_TTL)
+    await cache.set(key, reshaped, ttl=_POST_EXPLORER_CACHE_TTL)
     return reshaped
 
 
@@ -2045,7 +2340,7 @@ async def post_opening_info(req: ExplorerRequest):
     eco = await _lookup_eco(play)
     if eco:
         return eco
-    data = await _explorer_proxy("lichess", query_string=_encode_query({"play": play, "topGames": 0}))
+    data = await _fetch_explorer_json("lichess", query_string=_encode_query({"play": play, "topGames": 0}))
     opening = data.get("opening") if isinstance(data, dict) else None
     return opening or {"eco": "A00", "name": "Irregular Opening"}
 
@@ -2110,16 +2405,17 @@ def _reshape_lichess_explorer(data: dict[str, Any], moves: list[dict[str, str]])
 
 
 def _moves_to_fen(moves: list[dict[str, str]]) -> str:
-    from chess import Board
-    board = Board()
+    from play_rules import START_FEN, make_move
+
+    fen = START_FEN
     for m in moves:
         uci = m.get("uci", "")
         if uci:
-            try:
-                board.push_uci(uci)
-            except Exception:
+            res = make_move(fen, uci)
+            if not res.legal or not res.fen:
                 break
-    return board.fen()
+            fen = res.fen
+    return fen
 
 
 
@@ -2211,16 +2507,20 @@ async def list_engines():
 
 @app.post("/api/analysis/start")
 async def start_analysis(request: Request, req: AnalysisStartRequest, authorization: str | None = Header(default=None)):
+    denied = await _billing_denied(authorization, request=request)
+    if denied:
+        return denied
     client_ip = _client_ip(request)
     if not await _check_rate_limit(client_ip, "/api/analysis/start"):
         _audit_log("analysis.rate_limited", ip=client_ip)
         return JSONResponse({"error": "Rate limit exceeded. Try again in a minute."}, status_code=429)
 
     # Rated-game engine lock (docs/plans/ONLINE_PLAY_PLAN.md §5.2, Phase 7): refuse to
-    # start an engine for a user with an active rated match. Guests can never
-    # be in a rated match (play_routes rejects rated seeks from guests), so
-    # only an authenticated subject needs checking here.
-    auth_payload = _get_auth_payload_sync(authorization)
+    # start an engine for a user with an active rated match. Uses the async auth
+    # path so OIDC introspection users are checked identically to JWKS users.
+    auth_payload = getattr(request.state, "user", None)
+    if auth_payload is None and authorization:
+        auth_payload = await _authenticate_bearer(authorization)
     if auth_payload:
         sub = auth_payload.get("sub") or auth_payload.get("id")
         if sub and play_service.is_user_in_rated_match(sub):
@@ -2235,13 +2535,25 @@ async def start_analysis(request: Request, req: AnalysisStartRequest, authorizat
         _audit_log("analysis.invalid_fen", ip=client_ip, fen=fen[:100])
         return JSONResponse({"error": "Invalid FEN"}, status_code=400)
 
+    engine_path = _resolve_engine_path(req.engineId)
+    has_real_engine = bool(engine_path and os.path.isfile(engine_path))
+    if not has_real_engine and config.is_production():
+        _audit_log("analysis.engine_unavailable", ip=client_ip, engine=req.engineId)
+        return JSONResponse({"error": "Analysis engine unavailable"}, status_code=503)
+
+    depth = req.depth
+    multi_pv = req.multiPv
+    if config.is_production():
+        depth = max(1, min(depth, 24))
+        multi_pv = max(1, min(multi_pv, 5))
+
     job_id = f"analysis-{uuid.uuid4().hex[:8]}"
     analysis_data = {
         "jobId": job_id,
         "status": "running",
         "fen": fen,
         "depth": 0,
-        "multiPv": req.multiPv,
+        "multiPv": multi_pv,
         "lines": [],
         "nodes": 0,
         "nps": 0,
@@ -2250,9 +2562,7 @@ async def start_analysis(request: Request, req: AnalysisStartRequest, authorizat
     await store.set_analysis(job_id, analysis_data)
     _ANALYSIS[job_id] = analysis_data  # backward compat
 
-    engine_path = _resolve_engine_path(req.engineId)
-
-    if engine_path and os.path.isfile(engine_path):
+    if has_real_engine:
         # Acquire an engine-pool slot; respond 429 if all slots are busy.
         pool = get_engine_pool()
         if not await pool.try_acquire():
@@ -2268,14 +2578,16 @@ async def start_analysis(request: Request, req: AnalysisStartRequest, authorizat
             )
 
         # Real UCI engine analysis
-        time_limit = max(req.depth * 2.0, 10.0)  # generous timeout
+        time_limit = max(depth * 2.0, 10.0)
+        if config.is_production():
+            time_limit = min(time_limit, 30.0)
         task = asyncio.create_task(
             _run_real_analysis(
                 job_id,
                 engine_path,
                 fen,
-                req.depth,
-                req.multiPv,
+                depth,
+                multi_pv,
                 time_limit_s=time_limit,
             )
         )
@@ -2294,8 +2606,8 @@ async def start_analysis(request: Request, req: AnalysisStartRequest, authorizat
 
         task.add_done_callback(_release_pool_slot)
     else:
-        # Fallback: mock simulation
-        asyncio.create_task(_simulate_analysis(job_id, req.depth, req.multiPv))
+        # Fallback: mock simulation (development/test only)
+        asyncio.create_task(_simulate_analysis(job_id, depth, multi_pv))
     return {"jobId": job_id, "status": "running"}
 
 
@@ -2461,13 +2773,23 @@ async def export_database(database_id: str, req: ExportRequest):
 # ---------------------------------------------------------------------------
 
 async def _authorize_websocket(websocket: WebSocket) -> bool:
-    """Enforce Bearer auth on WebSocket upgrades when auth enforcement is active."""
+    """Enforce Origin allowlist and Bearer auth on WebSocket upgrades."""
+    if not play_ws._is_allowed_origin(websocket):
+        await websocket.close(code=4403)
+        return False
     if not _auth_enforcement_enabled():
         return True
+    if config.public_beta():
+        ws_path = websocket.url.path
+        if ws_path == "/api/ws/events" or ws_path.startswith("/api/ws/analysis/"):
+            return True
     auth_header = websocket.headers.get("authorization")
     if not auth_header:
         token = websocket.query_params.get("token", "").strip()
         if token:
+            if config.is_production():
+                await websocket.close(code=4401)
+                return False
             auth_header = f"Bearer {token}"
     payload = await _authenticate_bearer(auth_header)
     if not payload:

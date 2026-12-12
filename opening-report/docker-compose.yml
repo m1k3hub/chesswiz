@@ -1,14 +1,16 @@
-version: "3.9"
-
 services:
   adapter:
-    build: .
+    build:
+      context: ..
+      dockerfile: opening-report/Dockerfile
     ports:
       - "5001:5001"
     environment:
       - PYTHONUNBUFFERED=1
+      - SCIDB_ENV=development
+      - SCIDB_AUTO_MIGRATE=0
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/api/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/api/health', timeout=4)"]
       interval: 30s
       timeout: 5s
       retries: 3

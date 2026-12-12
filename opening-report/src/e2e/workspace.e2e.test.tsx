@@ -21,10 +21,32 @@ vi.mock('@/api/client', () => ({
   }),
 }));
 
-// Mock BoardPanel and ReportPanel to avoid complex board/engine dependencies.
-vi.mock('@/components/BoardPanel', () => ({ default: () => null }));
-vi.mock('@/components/ReportPanel', () => ({ default: () => null }));
+import { useEffect } from 'react';
+
+const lifecycle = { boardMounts: 0, boardUnmounts: 0, playMounts: 0, playUnmounts: 0 };
+const configMock = { auth: false, billing: false };
+
+// Mock BoardPanel, ReportPanel, and PlayCenter to verify lifecycle preservation.
+vi.mock('@/components/BoardPanel', () => ({
+  default: function MockBoardPanel() {
+    useEffect(() => {
+      lifecycle.boardMounts += 1;
+      return () => { lifecycle.boardUnmounts += 1; };
+    }, []);
+    return <div id="board-panel" />;
+  },
+}));
+vi.mock('@/components/ReportPanel', () => ({ default: () => <div id="report-panel" /> }));
 vi.mock('@/components/ShellFallback', () => ({ default: () => null }));
+vi.mock('@/features/play/PlayCenter', () => ({
+  default: function MockPlayCenter() {
+    useEffect(() => {
+      lifecycle.playMounts += 1;
+      return () => { lifecycle.playUnmounts += 1; };
+    }, []);
+    return <section id="play-center" />;
+  },
+}));
 
 // Mock the auth provider to avoid OIDC initialization in jsdom.
 vi.mock('@/features/auth/AuthProvider', () => ({
@@ -36,8 +58,13 @@ vi.mock('@/features/auth/AuthProvider', () => ({
 vi.mock('@/features/auth/LoginButton', () => ({ default: () => null }));
 vi.mock('@/features/auth/LogoutButton', () => ({ default: () => null }));
 
-// Mock config to disable auth.
-vi.mock('@/config', () => ({ isAuthEnabled: () => false, getOidcConfig: () => null }));
+// Mock config with controllable auth/billing flags.
+vi.mock('@/config', () => ({
+  isAuthEnabled: () => configMock.auth,
+  isBillingEnabled: () => configMock.billing,
+  getBillingAllowedOrigin: () => null,
+  getOidcConfig: () => null,
+}));
 
 // Mock all lazy-loaded modal components so Shell renders without dynamic imports.
 vi.mock('@/features/database/DatabaseModal', () => ({ default: () => null }));
@@ -56,7 +83,7 @@ vi.mock('@/features/games/GameViewerModal', () => ({ default: () => null }));
 vi.mock('@/features/jobs/JobCenter', () => ({ default: () => null }));
 
 import Shell from '@/components/Shell';
-import { installGlobalWorkspaceBridge } from '@/state/workspace';
+import { installGlobalWorkspaceBridge, useWorkspaceStore } from '@/state/workspace';
 
 // Install the global workspace bridge so DatabaseRail's toast calls work.
 installGlobalWorkspaceBridge();
@@ -91,6 +118,13 @@ describe('Shell workspace e2e (jsdom)', () => {
   let root: Root;
 
   beforeEach(() => {
+    lifecycle.boardMounts = 0;
+    lifecycle.boardUnmounts = 0;
+    lifecycle.playMounts = 0;
+    lifecycle.playUnmounts = 0;
+    configMock.auth = false;
+    configMock.billing = false;
+    useWorkspaceStore.getState().setPlayMode('analysis');
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -177,5 +211,37 @@ describe('Shell workspace e2e (jsdom)', () => {
 
     expect(seen.length).toBe(0);
     handlers.forEach(({ evt, h }) => window.removeEventListener(evt, h));
+  });
+
+  it('preserves BoardPanel and PlayCenter mounts across Play <-> Analysis toggles', async () => {
+    await renderShell();
+    expect(lifecycle.boardMounts).toBe(1);
+    expect(lifecycle.playMounts).toBe(0);
+
+    const playBtn = Array.from(container.querySelectorAll('.top-nav-item')).find((b) => b.textContent === 'Play') as HTMLButtonElement;
+    const workspaceBtn = Array.from(container.querySelectorAll('.top-nav-item')).find((b) => b.textContent === 'Workspace') as HTMLButtonElement;
+    expect(playBtn).toBeTruthy();
+    expect(workspaceBtn).toBeTruthy();
+
+    await act(async () => { playBtn.click(); });
+    await act(async () => {});
+    expect(container.querySelector('#main-layout.play-mode')).toBeTruthy();
+    expect(lifecycle.boardUnmounts).toBe(0);
+    expect(lifecycle.playMounts).toBe(1);
+
+    await act(async () => { workspaceBtn.click(); });
+    await act(async () => {});
+    expect(container.querySelector('#main-layout.play-mode')).toBeNull();
+    expect(lifecycle.boardUnmounts).toBe(0);
+    expect(lifecycle.playUnmounts).toBe(0);
+  });
+
+  it('hides BillingControl when billing is enabled without auth enabled and displays Chesswiz public beta branding', async () => {
+    configMock.billing = true;
+    configMock.auth = false;
+    await renderShell();
+    expect(container.querySelector('.billing-control')).toBeNull();
+    expect(container.querySelector('#app-header h1')?.textContent).toContain('Chesswiz');
+    expect(container.querySelector('.beta-badge')?.textContent).toBe('Guest beta');
   });
 });

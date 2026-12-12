@@ -82,14 +82,66 @@ class TestProductionValidation:
         problems = s.validate_for_production()
         assert any("wildcard" in p.lower() or "'*'" in p for p in problems)
 
-    def test_production_clean_config_passes(self):
+    def test_production_clean_config_passes(self, tmp_path):
+        interp = tmp_path / "tkchesswiz"
+        bridge = tmp_path / "tcl_bridge_real.tcl"
+        stockfish = tmp_path / "stockfish"
+        for p, executable in ((interp, True), (bridge, False), (stockfish, True)):
+            p.write_text("#!/bin/sh\n")
+            if executable:
+                p.chmod(0o755)
         s = Settings.from_env({
             "SCIDB_ENV": "production",
             "OIDC_JWKS_URI": "https://idp/jwks",
             "DATABASE_URL": "postgresql://u:p@h/db",
             "SCIDB_ALLOWED_ORIGINS": "https://scidb.example.com",
+            "PLAY_DATABASE_URL": "postgresql://u:p@h/db",
+            "BILLING_DATABASE_URL": "postgresql://u:p@h/db",
+            "TCL_INTERP": str(interp),
+            "TCL_BRIDGE_PATH": str(bridge),
+            "STOCKFISH_PATH": str(stockfish),
         })
         assert s.validate_for_production() == []
+
+    def test_production_rejects_missing_binaries_and_http_stripe_urls(self, tmp_path):
+        s = Settings.from_env({
+            "SCIDB_ENV": "production",
+            "OIDC_JWKS_URI": "https://idp/jwks",
+            "DATABASE_URL": "postgresql://u:p@h/db",
+            "SCIDB_ALLOWED_ORIGINS": "https://scidb.example.com",
+            "PLAY_DATABASE_URL": "postgresql://u:p@h/db",
+            "BILLING_DATABASE_URL": "postgresql://u:p@h/db",
+            "TCL_INTERP": str(tmp_path / "missing-tkchesswiz"),
+            "TCL_BRIDGE_PATH": str(tmp_path / "missing-bridge.tcl"),
+            "STOCKFISH_PATH": str(tmp_path / "missing-stockfish"),
+            "BILLING_ENFORCE": "1",
+            "STRIPE_SECRET_KEY": "sk_test",
+            "STRIPE_PRICE_ID": "price_1",
+            "STRIPE_WEBHOOK_SECRET": "whsec_1",
+            "STRIPE_SUCCESS_URL": "http://insecure.example/success",
+            "STRIPE_CANCEL_URL": "https://app.example/cancel",
+            "STRIPE_PORTAL_RETURN_URL": "https://app.example/portal",
+        })
+        problems = s.validate_for_production()
+        assert any("TCL_INTERP" in p for p in problems)
+        assert any("TCL_BRIDGE_PATH" in p for p in problems)
+        assert any("STOCKFISH_PATH" in p for p in problems)
+        assert any("STRIPE_SUCCESS_URL" in p and "https://" in p for p in problems)
+    def test_production_requires_native_and_separate_play_billing_stores(self):
+        s = Settings.from_env({
+            "SCIDB_ENV": "production", "OIDC_JWKS_URI": "https://idp/jwks",
+            "DATABASE_URL": "postgresql://u:p@h/db",
+        })
+        problems = s.validate_for_production()
+        assert any("PLAY_DATABASE_URL" in p for p in problems)
+        assert any("BILLING_DATABASE_URL" in p for p in problems)
+        assert any("TCL_INTERP" in p for p in problems)
+        assert any("TCL_BRIDGE_PATH" in p for p in problems)
+        assert any("STOCKFISH_PATH" in p for p in problems)
+
+    def test_paid_enforcement_requires_complete_stripe_config(self):
+        s = Settings.from_env({"BILLING_ENFORCE": "1"})
+        assert any("BILLING_ENFORCE" in p for p in s.validate_for_production())
 
 
 class TestSingleton:

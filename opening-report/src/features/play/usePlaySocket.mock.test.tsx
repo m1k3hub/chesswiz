@@ -122,4 +122,44 @@ describe('usePlaySocket (Phase 2 mock event stream)', () => {
     act(() => {});
     expect(useWorkspaceStore.getState().activeMatchId).toBeNull();
   });
+
+  it('handles match.resync, seek.list direct consumption, and deduplicates duplicate match.move plies', () => {
+    mountSocket();
+    act(() => {
+      mockPlay.__emit({ type: 'seek.list', seeks: [foreignSeek('s-list-1', userB)] });
+    });
+    expect(useWorkspaceStore.getState().seeks.map((s) => s.id)).toEqual(['s-list-1']);
+
+    const resyncMatch: PlayMatch = {
+      id: 'm-resync', variant: 'standard',
+      timeControl: { kind: 'blitz', baseSeconds: 180, incrementSeconds: 2 },
+      rated: false, white: userB, black: userA,
+      startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+      ply: 1, status: 'playing', result: null,
+      clocks: { whiteMs: 178000, blackMs: 180000 }, clockUpdatedAt: Date.now(),
+      drawOfferSide: null, rematchOfferSide: null,
+    };
+    const move1: PlayMove = {
+      ply: 1, san: 'e4', uci: 'e2e4',
+      fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1',
+      clockMsAfter: 178000, latencyMs: 2,
+    };
+    act(() => {
+      mockPlay.__emit({ type: 'match.resync', match: resyncMatch, moves: [move1] });
+    });
+    expect(useWorkspaceStore.getState().activeMatchId).toBe('m-resync');
+    expect(useWorkspaceStore.getState().activeMatchMoves).toHaveLength(1);
+
+    // Re-emitting ply 1 must not duplicate activeMatchMoves.
+    act(() => {
+      mockPlay.__emit({
+        type: 'match.move',
+        matchId: 'm-resync',
+        move: move1,
+        clocks: { whiteMs: 178000, blackMs: 180000 },
+        clockUpdatedAt: Date.now(),
+      });
+    });
+    expect(useWorkspaceStore.getState().activeMatchMoves).toHaveLength(1);
+  });
 });

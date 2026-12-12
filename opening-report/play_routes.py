@@ -1,30 +1,125 @@
-"""play_routes — FastAPI router for /api/play/* (Phase 3: seeks + pairing).
+"""play_routes — FastAPI router for /api/play/* (seeks, pairing, live play, guest tokens, WS tickets).
 
 Mounted by runtime_adapter via `app.include_router(play_router, prefix="/api")`.
 The auth/rate-limit helpers live in runtime_adapter; they are imported lazily
 inside the route handlers so this module can be imported before the adapter
 finishes initializing (no import-time circularity).
 
-Identity: authenticated users come from the Bearer token (OIDC subject); guests
-get an ephemeral id returned via the `X-Play-Guest-Id` response header and
-re-presented by the client on subsequent requests. Rated seeks from guests are
-rejected with 403 `rated_requires_auth`.
+Identity:
+  - Authenticated users come from the Bearer token (async OIDC JWKS / introspection
+    or explicitly opted-in dev dummy JWT).
+  - Guests obtain a server-signed HMAC token via `POST /api/play/guest` and
+    present it via `X-Play-Guest-Token`. Unsigned bare `X-Play-Guest-Id` is
+    rejected unless `SCIDB_ALLOW_INSECURE_DEV_AUTH=1` (never in production).
+  - WebSocket connections authenticate via single-use, 30s tickets minted by
+    `POST /api/play/ws-ticket` (no raw OIDC JWTs in WebSocket URLs).
 """
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import threading
+import time
 import uuid
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from play_service import play_service
+import config
+import native_play
+from play_service import START_FEN, play_service
 
 router = APIRouter(prefix="/play", tags=["play"])
 
 # Rate-limit bucket for all /api/play routes.
 _PLAY_RATE_KEY = "/api/play"
+
+# Server-signed guest tokens (HMAC-SHA256).
+_PROCESS_GUEST_SECRET = secrets.token_bytes(32)
+_GUEST_ID_RE = re.compile(r"^guest-[A-Za-z0-9_-]{4,58}$")
+
+# Single-use short-lived WebSocket tickets (30s TTL).
+_WS_TICKET_TTL_SECONDS = 30.0
+_MAX_WS_TICKETS = 10_000
+_ws_tickets: dict[str, dict[str, Any]] = {}
+_ws_tickets_lock = threading.Lock()
+
+
+def _guest_secret() -> bytes:
+    configured = os.environ.get("SCIDB_GUEST_SECRET", "").strip()
+    return configured.encode("utf-8") if configured else _PROCESS_GUEST_SECRET
+
+
+def sign_guest_id(guest_id: str) -> str:
+    mac = hmac.new(_guest_secret(), guest_id.encode("utf-8"), hashlib.sha256).digest()
+    sig = base64.urlsafe_b64encode(mac).rstrip(b"=").decode("ascii")
+    return f"{guest_id}.{sig}"
+
+
+def verify_guest_token(token: str | None) -> str | None:
+    if not token or not isinstance(token, str) or "." not in token:
+        return None
+    parts = token.split(".")
+    if len(parts) != 2:
+        return None
+    guest_id, provided_sig = parts
+    if not _GUEST_ID_RE.fullmatch(guest_id) or not provided_sig:
+        return None
+    expected_token = sign_guest_id(guest_id)
+    expected_sig = expected_token.split(".", 1)[1]
+    if not hmac.compare_digest(expected_sig, provided_sig):
+        return None
+    return guest_id
+
+
+def _guest_display_name(guest_id: str) -> str:
+    return "Guest-" + guest_id[-4:].upper()
+
+
+def mint_guest() -> dict[str, str]:
+    guest_id = "guest-" + secrets.token_hex(6)
+    guest_token = sign_guest_id(guest_id)
+    return {
+        "guestId": guest_id,
+        "guestToken": guest_token,
+        "name": _guest_display_name(guest_id),
+    }
+
+
+def issue_ws_ticket(user: dict[str, Any], is_guest: bool) -> str:
+    now = time.monotonic()
+    ticket = secrets.token_urlsafe(32)
+    with _ws_tickets_lock:
+        expired = [k for k, v in _ws_tickets.items() if v["expires_at"] <= now]
+        for k in expired:
+            _ws_tickets.pop(k, None)
+        while len(_ws_tickets) >= _MAX_WS_TICKETS:
+            oldest = next(iter(_ws_tickets))
+            _ws_tickets.pop(oldest, None)
+        _ws_tickets[ticket] = {
+            "user": dict(user),
+            "is_guest": is_guest,
+            "expires_at": now + _WS_TICKET_TTL_SECONDS,
+        }
+    return ticket
+
+
+def consume_ws_ticket(ticket: str | None) -> tuple[dict[str, Any], bool] | None:
+    if not ticket or not isinstance(ticket, str):
+        return None
+    now = time.monotonic()
+    with _ws_tickets_lock:
+        entry = _ws_tickets.pop(ticket, None)
+    if entry is None or entry["expires_at"] <= now:
+        return None
+    return dict(entry["user"]), bool(entry["is_guest"])
 
 
 class SeekPayload(BaseModel):
@@ -40,28 +135,61 @@ def _adapter():
     """Lazy import of runtime_adapter helpers (avoids circular import)."""
     import runtime_adapter as ra
 
-    return ra._get_auth_payload_sync, ra._check_rate_limit, ra._client_ip
+    return ra._authenticate_bearer, ra._check_rate_limit, ra._client_ip
 
 
-def _play_user(request: Request, authorization: str | None) -> tuple[dict[str, Any], bool]:
-    """Return (user, is_guest). Authenticated when a valid token is present."""
-    get_payload, _, _ = _adapter()
-    payload = get_payload(authorization)
+async def _play_user(request: Request, authorization: str | None) -> tuple[dict[str, Any], bool, str | None]:
+    """Return (user, is_guest, guest_token).
+
+    Authenticated users resolve via async OIDC / Bearer verification (supporting
+    both RS256 JWKS and OIDC introspection). Guests must present a valid
+    HMAC-signed ``X-Play-Guest-Token``; unsigned ``X-Play-Guest-Id`` is rejected
+    unless ``SCIDB_ALLOW_INSECURE_DEV_AUTH=1`` (never in production).
+    """
+    authenticate, _, _ = _adapter()
+    payload = getattr(request.state, "user", None)
+    if payload is None and authorization:
+        payload = await authenticate(authorization)
     if payload:
         sub = payload.get("sub") or payload.get("id") or "user-" + uuid.uuid4().hex[:8]
         name = payload.get("name") or payload.get("preferred_username") or sub
-        return {"id": sub, "name": name, "rating": 1500, "title": payload.get("title")}, False
+        return {"id": sub, "name": name, "rating": 1500, "title": payload.get("title")}, False, None
 
-    guest_id = request.headers.get("x-play-guest-id")
-    if not guest_id or not guest_id.startswith("guest-") or len(guest_id) > 64:
-        guest_id = "guest-" + uuid.uuid4().hex[:8]
-    name = "Guest-" + guest_id[-4:].upper()
-    return {"id": guest_id, "name": name, "rating": 1500}, True
+    guest_token_hdr = request.headers.get("x-play-guest-token")
+    if guest_token_hdr is not None:
+        guest_id = verify_guest_token(guest_token_hdr.strip())
+        if guest_id is None:
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "invalid_guest_token", "message": "Invalid or expired guest token"},
+            )
+        return {"id": guest_id, "name": _guest_display_name(guest_id), "rating": 1500}, True, guest_token_hdr.strip()
+
+    bare_guest_id = request.headers.get("x-play-guest-id")
+    if bare_guest_id is not None:
+        if config.allow_insecure_dev_auth():
+            if _GUEST_ID_RE.fullmatch(bare_guest_id):
+                token = sign_guest_id(bare_guest_id)
+                return {"id": bare_guest_id, "name": _guest_display_name(bare_guest_id), "rating": 1500}, True, token
+        else:
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "guest_token_required", "message": "Signed X-Play-Guest-Token is required"},
+            )
+
+    minted = mint_guest()
+    return {"id": minted["guestId"], "name": minted["name"], "rating": 1500}, True, minted["guestToken"]
 
 
-def _set_guest_header(response: Response, user: dict[str, Any], is_guest: bool) -> None:
+def _set_guest_header(
+    response: Response,
+    user: dict[str, Any],
+    is_guest: bool,
+    guest_token: str | None = None,
+) -> None:
     if is_guest:
         response.headers["X-Play-Guest-Id"] = user["id"]
+        response.headers["X-Play-Guest-Token"] = guest_token or sign_guest_id(user["id"])
 
 
 async def _rate_limit(request: Request) -> None:
@@ -69,6 +197,45 @@ async def _rate_limit(request: Request) -> None:
     ip = client_ip(request)
     if not await check(ip, _PLAY_RATE_KEY):
         raise HTTPException(status_code=429, detail="rate limit exceeded")
+
+
+@router.post("/guest")
+async def create_guest(request: Request, response: Response) -> dict[str, str]:
+    await _rate_limit(request)
+    minted = mint_guest()
+    response.headers["X-Play-Guest-Id"] = minted["guestId"]
+    response.headers["X-Play-Guest-Token"] = minted["guestToken"]
+    return minted
+
+
+@router.get("/me")
+async def play_me(
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    return {"userId": user["id"], "name": user["name"], "isGuest": is_guest}
+
+
+@router.post("/ws-ticket")
+async def create_ws_ticket(
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    ticket = issue_ws_ticket(user, is_guest)
+    return {
+        "ticket": ticket,
+        "userId": user["id"],
+        "name": user["name"],
+        "isGuest": is_guest,
+        "expiresIn": int(_WS_TICKET_TTL_SECONDS),
+    }
 
 
 @router.post("/seek")
@@ -79,14 +246,28 @@ async def create_seek(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     await _rate_limit(request)
-    user, is_guest = _play_user(request, authorization)
+    user, is_guest, guest_token = await _play_user(request, authorization)
     if body.rated and is_guest:
         raise HTTPException(
             status_code=403,
             detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
         )
-    _set_guest_header(response, user, is_guest)
-    return play_service.create_seek(user, body.model_dump())
+    payload = body.model_dump()
+    if body.variant not in ("standard", "chess960"):
+        raise HTTPException(status_code=400, detail="unsupported variant")
+    if body.rated and payload.get("startFen"):
+        if body.variant == "chess960" or payload["startFen"].strip() != START_FEN:
+            raise HTTPException(status_code=400, detail="custom startFen is not allowed for rated seeks")
+    if body.variant == "chess960" and not payload.get("startFen"):
+        try:
+            payload["startFen"] = await native_play.chess960_start()
+        except native_play.NativeRulesUnavailable as exc:
+            raise HTTPException(status_code=503, detail={"code": "native_unavailable", "message": str(exc)}) from exc
+    _set_guest_header(response, user, is_guest, guest_token)
+    try:
+        return await asyncio.to_thread(play_service.create_seek, user, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/seeks")
@@ -95,8 +276,8 @@ async def list_seeks(
     response: Response,
     authorization: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     return play_service.list_seeks(user["id"])
 
 
@@ -106,8 +287,8 @@ async def list_my_seeks(
     response: Response,
     authorization: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     return play_service.list_my_seeks(user["id"])
 
 
@@ -119,10 +300,10 @@ async def cancel_seek(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     await _rate_limit(request)
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     try:
-        play_service.cancel_seek(user["id"], seek_id)
+        await asyncio.to_thread(play_service.cancel_seek, user["id"], seek_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="seek not found")
     except PermissionError:
@@ -138,19 +319,24 @@ async def accept_seek(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     await _rate_limit(request)
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     try:
-        return play_service.accept_seek(user, seek_id)
+        return await asyncio.to_thread(play_service.accept_seek, user, seek_id, is_guest=is_guest)
     except KeyError:
         raise HTTPException(status_code=404, detail="seek not found")
+    except PermissionError:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/match/{match_id}")
 async def get_match(match_id: str) -> dict[str, Any] | None:
-    m = play_service.get_match(match_id)
+    m = await asyncio.to_thread(play_service.get_match, match_id)
     if m is None:
         raise HTTPException(status_code=404, detail="match not found")
     return m
@@ -162,8 +348,10 @@ async def my_rating(
     response: Response,
     authorization: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    user, _ = _play_user(request, authorization)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     return play_service.get_my_rating(user["id"])
+
 
 class MovePayload(BaseModel):
     uci: str
@@ -183,10 +371,18 @@ async def submit_move(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     await _rate_limit(request)
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     try:
-        return play_service.submit_move(user, match_id, body.uci)
+        # Authorize participant/turn/status/clock BEFORE calling native Tcl rules,
+        # and pin expected_fen so an async validation cannot rewind a newer position.
+        fen, variant = await asyncio.to_thread(play_service.prepare_move, user, match_id)
+        validated = await native_play.validate_move(fen, body.uci, variant)
+        return await asyncio.to_thread(
+            play_service.submit_move, user, match_id, body.uci, validated=validated, expected_fen=fen
+        )
+    except native_play.NativeRulesUnavailable as exc:
+        raise HTTPException(status_code=503, detail={"code": "native_unavailable", "message": str(exc)}) from exc
     except KeyError:
         raise HTTPException(status_code=404, detail="match not found")
     except PermissionError:
@@ -203,10 +399,10 @@ async def resign_match(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     await _rate_limit(request)
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     try:
-        return play_service.resign(user, match_id)
+        return await asyncio.to_thread(play_service.resign, user, match_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="match not found")
     except PermissionError:
@@ -217,7 +413,7 @@ async def resign_match(
 
 @router.get("/match/{match_id}/moves")
 async def match_moves(match_id: str) -> list[dict[str, Any]]:
-    return play_service.get_match_moves(match_id)
+    return await asyncio.to_thread(play_service.get_match_moves, match_id)
 
 
 @router.get("/me/games")
@@ -226,8 +422,8 @@ async def my_games(
     response: Response,
     authorization: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     return play_service.list_my_games(user["id"])
 
 
@@ -252,10 +448,10 @@ async def offer(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     await _rate_limit(request)
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     try:
-        play_service.offer(user, match_id, body.kind)
+        await asyncio.to_thread(play_service.offer, user, match_id, body.kind)
     except KeyError:
         raise HTTPException(status_code=404, detail="match not found")
     except PermissionError:
@@ -274,10 +470,10 @@ async def respond_offer(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     await _rate_limit(request)
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     try:
-        play_service.respond_offer(user, match_id, body.accept)
+        await asyncio.to_thread(play_service.respond_offer, user, match_id, body.accept)
     except KeyError:
         raise HTTPException(status_code=404, detail="match not found")
     except PermissionError:
@@ -295,10 +491,10 @@ async def abort_match(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     await _rate_limit(request)
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     try:
-        return play_service.abort(user, match_id)
+        return await asyncio.to_thread(play_service.abort, user, match_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="match not found")
     except PermissionError:
@@ -316,10 +512,10 @@ async def match_chat(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     await _rate_limit(request)
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
     try:
-        return play_service.chat(user, match_id, body.text)
+        return await asyncio.to_thread(play_service.chat, user, match_id, body.text)
     except KeyError:
         raise HTTPException(status_code=404, detail="match not found")
     except PermissionError:
@@ -332,6 +528,28 @@ class ArchivePayload(BaseModel):
     databaseId: str
 
 
+async def _find_target_database(ra: Any, database_id: str) -> dict[str, Any] | None:
+    try:
+        store_dbs = await ra.store.list_databases()
+        for db in store_dbs or []:
+            if db.get("id") == database_id:
+                return db
+    except Exception:
+        pass
+    for db in getattr(ra, "MOCK_DATABASES", []):
+        if db.get("id") == database_id:
+            return db
+    if ra._tcl_bridge.is_available():
+        try:
+            bridge_dbs = await ra._tcl_bridge.list_databases()
+            for db in bridge_dbs or []:
+                if db.get("id") == database_id:
+                    return db
+        except Exception:
+            pass
+    return None
+
+
 @router.post("/match/{match_id}/archive")
 async def archive_match(
     match_id: str,
@@ -341,31 +559,50 @@ async def archive_match(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     await _rate_limit(request)
-    user, is_guest = _play_user(request, authorization)
-    _set_guest_header(response, user, is_guest)
-    match = play_service.get_match(match_id)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    if is_guest:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "auth_required", "message": "Sign in to archive matches to a database"},
+        )
+
+    # Reuse the adapter's billing/import/job pipeline (lazy import avoids circularity).
+    import runtime_adapter as ra  # noqa: WPS433
+    import security as _security
+
+    denied = await ra._billing_denied(authorization, request=request)
+    if denied:
+        return denied
+
+    match = await asyncio.to_thread(play_service.get_match, match_id)
     if match is None:
         raise HTTPException(status_code=404, detail="match not found")
     if user["id"] not in (match["white"]["id"], match["black"]["id"]):
         raise HTTPException(status_code=403, detail="not a participant")
     if match["status"] != "finished":
         raise HTTPException(status_code=400, detail="match not finished")
-    pgn = play_service.match_to_pgn(match_id)
-    if not pgn:
-        raise HTTPException(status_code=500, detail="could not generate PGN")
-
-    # Reuse the adapter's import/job pipeline (lazy import avoids circularity).
-    import runtime_adapter as ra  # noqa: WPS433
-    import security as _security
-    import asyncio as _asyncio
 
     database_id = body.databaseId
     if not _security.is_safe_key_component(database_id):
         raise HTTPException(status_code=400, detail="invalid database id")
+
+    target_db = await _find_target_database(ra, database_id)
+    if target_db is None:
+        raise HTTPException(status_code=404, detail="database not found")
+    if target_db.get("readOnly"):
+        raise HTTPException(status_code=403, detail="database is read-only")
+    owner_id = target_db.get("ownerId") or target_db.get("userId")
+    if owner_id and owner_id != user["id"]:
+        raise HTTPException(status_code=403, detail="not database owner")
+
+    pgn = await asyncio.to_thread(play_service.match_to_pgn, match_id)
+    if not pgn:
+        raise HTTPException(status_code=500, detail="could not generate PGN")
+
     filename = f"{match_id}.pgn"
     storage_key = f"uploads/{database_id}/{filename}"
     await ra._store_file(storage_key, pgn.encode("utf-8"))
-    job_id = f"import-{__import__('uuid').uuid4().hex[:8]}"
+    job_id = f"import-{uuid.uuid4().hex[:8]}"
     job_data = {
         "jobId": job_id,
         "type": "import",
@@ -377,8 +614,9 @@ async def archive_match(
         "storageKey": storage_key,
         "fileSize": len(pgn.encode("utf-8")),
         "source": "play-archive",
+        "userId": user["id"],
     }
     await ra.store.set_job(job_id, job_data)
     ra._JOBS[job_id] = job_data  # backward-compat sync view
-    _asyncio.create_task(ra._simulate_job_progress(job_id, "import", 10))
+    asyncio.create_task(ra._simulate_job_progress(job_id, "import", 10))
     return {"jobId": job_id}

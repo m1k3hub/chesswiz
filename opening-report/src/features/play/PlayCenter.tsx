@@ -1,92 +1,73 @@
-import { useEffect, useState, lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { useWorkspaceStore } from '@/state/workspace';
 import ShellFallback from '@/components/ShellFallback';
+import ChessBoard from '@/features/board/ChessBoard';
 import { usePlaySocket } from './usePlaySocket';
 
 const SeekLobby = lazy(() => import('./SeekLobby'));
 const PlayBoardPanel = lazy(() => import('./PlayBoardPanel'));
 
 /**
- * PlayCenter — online-play workspace entry point.
+ * PlayCenter — the board-centered online-play workspace.
  *
- * Opens via the `scidb:open-play` custom event (Header "Play" nav). Phase 2
- * ships a mock-backed lobby + live board: create/accept seeks (synced across
- * tabs via the mock backend), play a full game with server-authoritative
- * clocks, resign, and review finished games. The live server arrives in
- * Phase 3+; the slice contract is identical, so only the transport changes.
+ * Analysis and Play are alternative central modes, never two boards stacked
+ * over one another. The lobby uses the same board-plus-aside geometry as a
+ * live match, so creating or accepting a seek does not move the board.
+ * Shell keeps PlayCenter mounted once opened so the live WebSocket subscription
+ * continues receiving match/seek events even while temporarily viewing Analysis.
  */
 export default function PlayCenter() {
-  const [isOpen, setIsOpen] = useState(false);
   const activePlayMode = useWorkspaceStore((s) => s.activePlayMode);
   const setPlayMode = useWorkspaceStore((s) => s.setPlayMode);
   const activeMatch = useWorkspaceStore((s) => s.activeMatch);
   const connected = useWorkspaceStore((s) => s.connected);
 
-  // Wire the (mock) event stream into the play slice while Play is mounted.
+  // Keep the event subscription alive while PlayCenter stays mounted.
   usePlaySocket();
 
   useEffect(() => {
-    const handleOpen = () => {
-      setIsOpen(true);
-      setPlayMode('play');
-    };
-    window.addEventListener('scidb:open-play', handleOpen);
-    return () => window.removeEventListener('scidb:open-play', handleOpen);
+    const open = () => setPlayMode('play');
+    window.addEventListener('scidb:open-play', open);
+    return () => window.removeEventListener('scidb:open-play', open);
   }, [setPlayMode]);
 
-  if (!isOpen) return null;
-
-  const close = () => setIsOpen(false);
+  if (activePlayMode !== 'play') return null;
 
   return (
-    <div
-      id="play-center"
-      className="modal"
-      style={{ display: 'flex' }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
-    >
-      <div className="modal-content play-center-content">
-        <div className="modal-header">
-          <div>
-            <span className="eyebrow">PLAY</span>
-            <h3>Online play</h3>
-          </div>
-          <button className="modal-close" onClick={close}>✕</button>
+    <section id="play-center" className="play-workspace" aria-label="Online play">
+      <div className="play-workspace-header">
+        <div>
+          <span className="eyebrow">PLAY</span>
+          <h2>Online play</h2>
         </div>
-
-        <div className="play-toolbar">
-          <button
-            className="ghost-btn"
-            onClick={() => setPlayMode('analysis')}
-            disabled={activePlayMode === 'analysis'}
-            title="Board returns to free analysis behaviour"
-          >
-            Analysis mode
-          </button>
-          <button
-            className="ghost-btn"
-            onClick={() => setPlayMode('play')}
-            disabled={activePlayMode === 'play'}
-            title="Board enforces play rules: legal-only, no takeback"
-          >
-            Play mode
-          </button>
+        <div className="play-workspace-actions">
           <span className="play-mode-indicator">
             <i className={connected ? 'dot dot-on' : 'dot dot-off'} /> Board mode: <code>{activePlayMode}</code>
           </span>
+          <button className="ghost-btn play-close" onClick={() => setPlayMode('analysis')}>
+            × <span>Analysis mode</span>
+          </button>
         </div>
-
-        <Suspense fallback={<ShellFallback />}>
-          {activeMatch ? <PlayBoardPanel /> : <SeekLobby />}
-        </Suspense>
-
-        <p className="play-footnote">
-          Phase 2: mock backend (in-browser, synced across tabs). Live server,
-          ratings, and offers arrive in later phases.
-        </p>
       </div>
-    </div>
+
+      <div className="play-workspace-body">
+        {activeMatch ? (
+          <Suspense fallback={<ShellFallback />}>
+            <PlayBoardPanel />
+          </Suspense>
+        ) : (
+          <div className="play-board-panel">
+            <div className="play-board-side">
+              <ChessBoard mode="play" myColor="w" readOnly syncGlobalState={false} />
+            </div>
+            <aside className="play-board-aside" aria-label="Play lobby">
+              <Suspense fallback={<ShellFallback />}>
+                <SeekLobby />
+              </Suspense>
+            </aside>
+          </div>
+        )}
+      </div>
+    </section>
   );
 }

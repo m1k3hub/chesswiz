@@ -1,53 +1,101 @@
-version: "3.9"
-
 services:
   adapter:
-    build: .
-    ports:
-      - "5001:5001"
+    build:
+      context: ..
+      dockerfile: opening-report/Dockerfile
     environment:
-      - PYTHONUNBUFFERED=1
-      # Redis event bus (optional — enables pub/sub across multiple adapter replicas)
-      - REDIS_URL=redis://redis:6379
-      # PostgreSQL persistence (databases, games, users, audit logs)
-      - DATABASE_URL=postgresql://scidb:scidb@postgres:5432/scidb
-      # Local disk storage (S3 env vars not set → falls back to this volume)
-      - DATA_DIR=/app/data
+      PYTHONUNBUFFERED: "1"
+      SCIDB_ENV: "${SCIDB_ENV:-production}"
+      SCIDB_PUBLIC_BETA: "${SCIDB_PUBLIC_BETA:-0}"
+      SCIDB_AUTO_MIGRATE: "${SCIDB_AUTO_MIGRATE:-1}"
+      SCIDB_ALLOWED_ORIGINS: "${SCIDB_ALLOWED_ORIGINS:?Set SCIDB_ALLOWED_ORIGINS to the public SPA origin}"
+      # 2 behind Cloudflare Tunnel/CDN + bundled nginx; set to 1 behind nginx alone.
+      SCIDB_TRUST_PROXY_HOPS: "${SCIDB_TRUST_PROXY_HOPS:-2}"
+      SCIDB_GUEST_SECRET: "${SCIDB_GUEST_SECRET:-}"
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-scidb}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-scidb}"
+      PLAY_DATABASE_URL: "postgresql+psycopg2://${POSTGRES_USER:-scidb}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-scidb}"
+      BILLING_DATABASE_URL: "postgresql+psycopg2://${POSTGRES_USER:-scidb}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-scidb}"
+      REDIS_URL: "redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0"
+      DATA_DIR: "/app/data"
+      OIDC_ISSUER: "${OIDC_ISSUER:-}"
+      OIDC_AUDIENCE: "${OIDC_AUDIENCE:-}"
+      OIDC_JWKS_URI: "${OIDC_JWKS_URI:-}"
+      OIDC_INTROSPECTION_URI: "${OIDC_INTROSPECTION_URI:-}"
+      STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
+      STRIPE_PRICE_ID: "${STRIPE_PRICE_ID:-}"
+      STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+      STRIPE_SUCCESS_URL: "${STRIPE_SUCCESS_URL:-}"
+      STRIPE_CANCEL_URL: "${STRIPE_CANCEL_URL:-}"
+      STRIPE_PORTAL_RETURN_URL: "${STRIPE_PORTAL_RETURN_URL:-}"
+      BILLING_ENFORCE: "${BILLING_ENFORCE:-0}"
     volumes:
       - adapter-data:/app/data
     depends_on:
-      - redis
-      - postgres
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/api/health')"]
-      interval: 30s
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/api/health/ready', timeout=4)"]
+      interval: 10s
       timeout: 5s
-      retries: 3
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: opening-report/Dockerfile.web
+      args:
+        VITE_ENABLE_AUTH: "${VITE_ENABLE_AUTH:-0}"
+        VITE_ENABLE_BILLING: "${VITE_ENABLE_BILLING:-0}"
+        VITE_OIDC_AUTHORITY: "${VITE_OIDC_AUTHORITY:-}"
+        VITE_OIDC_CLIENT_ID: "${VITE_OIDC_CLIENT_ID:-}"
+        VITE_OIDC_REDIRECT_URI: "${VITE_OIDC_REDIRECT_URI:-}"
+        VITE_SCIDB_API_BASE: "${VITE_SCIDB_API_BASE:-/api}"
+        VITE_SCIDB_PLAY_WS: "${VITE_SCIDB_PLAY_WS:-1}"
+    ports:
+      # Bind localhost only so TLS is terminated by Cloudflare Tunnel or an upstream reverse proxy.
+      - "127.0.0.1:${WEB_PORT:-8080}:8080"
+    depends_on:
+      adapter:
+        condition: service_healthy
+    restart: unless-stopped
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    command: ["tunnel", "--no-autoupdate", "run", "--token", "${CLOUDFLARE_TUNNEL_TOKEN:-}"]
+    depends_on:
+      - web
     restart: unless-stopped
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD}"]
     volumes:
       - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
 
   postgres:
     image: postgres:16-alpine
-    ports:
-      - "5432:5432"
     environment:
-      - POSTGRES_USER=scidb
-      - POSTGRES_PASSWORD=scidb
-      - POSTGRES_DB=scidb
+      POSTGRES_USER: "${POSTGRES_USER:-scidb}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${POSTGRES_DB:-scidb}"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U scidb"]
-      interval: 10s
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-scidb} -d ${POSTGRES_DB:-scidb}"]
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
     restart: unless-stopped
 
 volumes:

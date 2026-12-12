@@ -1,95 +1,214 @@
 /**
  * playSocket — transport-agnostic event stream for online play.
  *
- * Phase 4: the real `/api/ws/play` WebSocket is used when
- * `VITE_SCIDB_PLAY_WS === '1'` (or `window.SCIDB_PLAY_WS`); otherwise the mock
- * backend (mockPlay) provides the event stream, keeping `npm run dev` without
- * the adapter fully functional. Moves are submitted via the HTTP API client in
- * both cases (the server emits match.move/match.finish back over this stream),
- * so the socket is receive-only.
+ * Real transport (`/api/ws/play`) is used when `VITE_SCIDB_PLAY_WS === '1'`
+ * (or `window.SCIDB_PLAY_WS`); otherwise the in-process mock backend provides
+ * the event stream. Real connections request a single-use short-lived WS
+ * ticket via `POST /api/play/ws-ticket` (using `Authorization: Bearer ...`
+ * when signed in, or `X-Play-Guest-Token` for signed guests) and connect with
+ * `?ticket=<ticket>` so raw OIDC JWTs never appear in WebSocket URLs.
  */
 
-import type { PlayEvent, PlaySeek } from '@/types';
+import type { PlayEvent, PlayWsTicket } from '@/types';
+import { createApiClient } from '@/api/client';
 import { mockPlay } from './mockPlayBackend';
-import { getPlayGuestId } from './playIdentity';
+import { setAuthoritativePlayUserId } from './playIdentity';
 
 export interface PlaySocket {
   /** Subscribe to play events. Returns an unsubscribe function. */
   subscribe(handler: (event: PlayEvent) => void): () => void;
-  /** Connection state. */
+  /** Subscribe to connection-state transitions; invoked immediately with current state. */
+  onStatusChange(handler: (connected: boolean) => void): () => void;
+  /** Current connection state. */
   readonly connected: boolean;
-  /**
-   * Real (WebSocket) transport vs in-process mock. Callers that need extra
-   * polling (e.g. seek discovery the WS does not push) should only do it for
-   * the real transport.
-   */
+  /** Real (WebSocket) transport vs in-process mock. */
   readonly isRealTransport: boolean;
-  /**
-   * Anti-cheat v1 signal (Phase 7): report focus-out during the opponent's
-   * turn. Fire-and-forget; no-op on the mock transport.
-   */
+  /** Anti-cheat v1 signal (Phase 7): report focus-out during opponent's turn. */
   sendBlur(matchId: string): void;
+  /** Close the connection and cancel any pending reconnect timers. */
+  close(): void;
 }
 
-function wsBase(): string {
+const FORWARDED_EVENT_TYPES = new Set<PlayEvent['type']>([
+  'seek.list',
+  'seek.created',
+  'seek.cancelled',
+  'match.paired',
+  'match.resync',
+  'match.move',
+  'match.finish',
+  'match.offer',
+  'match.offer.response',
+  'match.chat',
+  'match.error',
+]);
+
+const BASE_RECONNECT_MS = 1000;
+const MAX_RECONNECT_MS = 30_000;
+const MAX_RECONNECT_ATTEMPTS = 10;
+
+export function wsBase(): string {
   const apiBase =
     import.meta.env?.VITE_SCIDB_API_BASE ||
     (typeof window !== 'undefined' ? window.SCIDB_API_BASE || '' : '');
-  if (apiBase.startsWith('http')) return apiBase.replace(/^http/, 'ws');
+  if (apiBase.startsWith('http://') || apiBase.startsWith('https://')) {
+    const parsed = new URL(apiBase);
+    const protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+    const path = parsed.pathname.replace(/\/+$/, '').replace(/\/api$/, '');
+    return `${protocol}//${parsed.host}${path}`;
+  }
+  if (typeof window === 'undefined') {
+    return 'ws://localhost';
+  }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}`;
+  const relPath = apiBase
+    ? apiBase.replace(/\/+$/, '').replace(/\/api$/, '')
+    : '';
+  const normalizedRel = relPath ? (relPath.startsWith('/') ? relPath : `/${relPath}`) : '';
+  return `${protocol}//${window.location.host}${normalizedRel}`;
+}
+
+export interface WsPlaySocketOptions {
+  requestTicket?: () => Promise<PlayWsTicket>;
+  maxReconnectAttempts?: number;
+  baseReconnectMs?: number;
 }
 
 class WsPlaySocket implements PlaySocket {
   readonly isRealTransport = true;
   private socket: WebSocket | null = null;
   private handlers: Array<(e: PlayEvent) => void> = [];
+  private statusHandlers: Array<(connected: boolean) => void> = [];
   private _connected = false;
+  private closed = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectSeq = 0;
+  private readonly requestTicket: () => Promise<PlayWsTicket>;
+  private readonly maxReconnectAttempts: number;
+  private readonly baseReconnectMs: number;
 
-  constructor() {
-    this.connect();
+  constructor(options: WsPlaySocketOptions = {}) {
+    this.requestTicket = options.requestTicket ?? (() => createApiClient().createPlayWsTicket());
+    this.maxReconnectAttempts = options.maxReconnectAttempts ?? MAX_RECONNECT_ATTEMPTS;
+    this.baseReconnectMs = options.baseReconnectMs ?? BASE_RECONNECT_MS;
+    void this.connect();
   }
 
-  private connect() {
-    const url = `${wsBase()}/api/ws/play?guest=${encodeURIComponent(getPlayGuestId())}`;
+  private setConnected(next: boolean): void {
+    if (this._connected === next) return;
+    this._connected = next;
+    for (const h of [...this.statusHandlers]) {
+      try {
+        h(next);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closed) return;
+    if (this.reconnectAttempts >= this.maxReconnectAttempts) return;
+    this.clearReconnectTimer();
+    const delay = Math.min(this.baseReconnectMs * 2 ** this.reconnectAttempts, MAX_RECONNECT_MS);
+    this.reconnectAttempts += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connect();
+    }, delay);
+  }
+
+  private async connect(): Promise<void> {
+    if (this.closed) return;
+    const seq = ++this.connectSeq;
+    this.clearReconnectTimer();
+
+    let ticketRes: PlayWsTicket;
     try {
-      this.socket = new WebSocket(url);
-      this.socket.onopen = () => {
-        this._connected = true;
+      ticketRes = await this.requestTicket();
+    } catch {
+      if (this.closed || seq !== this.connectSeq) return;
+      this.setConnected(false);
+      this.scheduleReconnect();
+      return;
+    }
+
+    if (this.closed || seq !== this.connectSeq) return;
+    if (!ticketRes || typeof ticketRes.ticket !== 'string' || !ticketRes.ticket) {
+      this.setConnected(false);
+      this.scheduleReconnect();
+      return;
+    }
+
+    if (ticketRes.userId) {
+      setAuthoritativePlayUserId(ticketRes.userId);
+    }
+
+    const url = `${wsBase()}/api/ws/play?ticket=${encodeURIComponent(ticketRes.ticket)}`;
+    try {
+      const ws = new WebSocket(url);
+      this.socket = ws;
+
+      ws.onopen = () => {
+        if (this.closed || this.socket !== ws) {
+          ws.close();
+          return;
+        }
+        this.reconnectAttempts = 0;
+        this.setConnected(true);
       };
-      this.socket.onclose = () => {
-        this._connected = false;
-        // Reconnect with backoff (mirrors ScidbWebSocketClient behaviour).
-        setTimeout(() => this.connect(), 2000);
+
+      ws.onerror = () => {
+        if (this.socket === ws) {
+          this.setConnected(false);
+        }
       };
-      this.socket.onmessage = (ev) => {
+
+      ws.onclose = () => {
+        if (this.socket === ws) {
+          this.socket = null;
+        }
+        this.setConnected(false);
+        if (!this.closed && seq === this.connectSeq) {
+          this.scheduleReconnect();
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        if (this.closed || this.socket !== ws) return;
         let data: unknown;
         try {
-          data = JSON.parse(ev.data);
+          data = JSON.parse(String(ev.data));
         } catch {
           return;
         }
-        // The server sends seek.list and match.resync in addition to PlayEvent;
-        // only forward the PlayEvent-shaped messages to subscribers.
-        if (data && typeof data === 'object' && 'type' in (data as Record<string, unknown>)) {
-          const t = (data as { type: string }).type;
-          if (t === 'seek.created' || t === 'seek.cancelled' || t === 'match.paired' || t === 'match.move' || t === 'match.finish') {
-            this.handlers.forEach((h) => h(data as PlayEvent));
-          }
-          if (t === 'seek.list') {
-            // Refresh the seeks list from the payload.
-            const seeks = (data as { seeks: PlaySeek[] }).seeks || [];
-            seeks.forEach((s) => this.handlers.forEach((h) => h({ type: 'seek.created', seek: s })));
+        if (!data || typeof data !== 'object' || !('type' in data)) return;
+        const t = (data as { type: unknown }).type;
+        if (typeof t === 'string' && FORWARDED_EVENT_TYPES.has(t as PlayEvent['type'])) {
+          for (const h of [...this.handlers]) {
+            try {
+              h(data as PlayEvent);
+            } catch {
+              // Isolate subscriber errors.
+            }
           }
         }
       };
     } catch {
-      this._connected = false;
-      setTimeout(() => this.connect(), 2000);
+      this.setConnected(false);
+      this.scheduleReconnect();
     }
   }
 
-  get connected() {
+  get connected(): boolean {
     return this._connected;
   }
 
@@ -100,36 +219,136 @@ class WsPlaySocket implements PlaySocket {
     };
   }
 
+  onStatusChange(handler: (connected: boolean) => void): () => void {
+    this.statusHandlers.push(handler);
+    try {
+      handler(this._connected);
+    } catch {
+      // Ignore initial callback errors.
+    }
+    return () => {
+      this.statusHandlers = this.statusHandlers.filter((h) => h !== handler);
+    };
+  }
+
   sendBlur(matchId: string): void {
     if (this.socket && this.socket.readyState === WebSocket.OPEN) {
       this.socket.send(JSON.stringify({ type: 'blur', matchId }));
     }
   }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.connectSeq += 1;
+    this.clearReconnectTimer();
+    const ws = this.socket;
+    this.socket = null;
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try {
+        ws.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    this.setConnected(false);
+    this.handlers = [];
+    this.statusHandlers = [];
+  }
 }
 
 class MockPlaySocket implements PlaySocket {
   readonly isRealTransport = false;
-  connected = false;
+  private _connected = false;
+  private statusHandlers: Array<(connected: boolean) => void> = [];
+
+  get connected(): boolean {
+    return this._connected;
+  }
+
+  private setConnected(next: boolean): void {
+    if (this._connected === next) return;
+    this._connected = next;
+    for (const h of [...this.statusHandlers]) {
+      try {
+        h(next);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+  }
+
   subscribe(handler: (e: PlayEvent) => void): () => void {
-    this.connected = true;
+    this.setConnected(true);
     return mockPlay.subscribe(handler);
   }
+
+  onStatusChange(handler: (connected: boolean) => void): () => void {
+    this.statusHandlers.push(handler);
+    try {
+      handler(this._connected);
+    } catch {
+      // Ignore initial callback errors.
+    }
+    return () => {
+      this.statusHandlers = this.statusHandlers.filter((h) => h !== handler);
+    };
+  }
+
   sendBlur(): void {
     // No anti-cheat signal in the local mock backend.
   }
+
+  close(): void {
+    this.setConnected(false);
+    this.statusHandlers = [];
+  }
 }
 
-export function createPlaySocket(): PlaySocket {
+export function createPlaySocket(options?: WsPlaySocketOptions): PlaySocket {
   const enabled =
     import.meta.env?.VITE_SCIDB_PLAY_WS === '1' ||
     (typeof window !== 'undefined' && (window as { SCIDB_PLAY_WS?: unknown }).SCIDB_PLAY_WS);
-  return enabled ? new WsPlaySocket() : new MockPlaySocket();
+  return enabled ? new WsPlaySocket(options) : new MockPlaySocket();
 }
 
 let _sharedSocket: PlaySocket | null = null;
+let _sharedRefs = 0;
 
 /** Shared PlaySocket instance so both usePlaySocket and blur reporting reuse one connection. */
 export function getSharedPlaySocket(): PlaySocket {
   if (!_sharedSocket) _sharedSocket = createPlaySocket();
   return _sharedSocket;
+}
+
+/** Acquire a ref-counted handle to the shared PlaySocket; releasing the last ref closes it. */
+export function acquireSharedPlaySocket(): { socket: PlaySocket; release: () => void } {
+  const socket = getSharedPlaySocket();
+  _sharedRefs += 1;
+  let released = false;
+  return {
+    socket,
+    release: () => {
+      if (released) return;
+      released = true;
+      _sharedRefs = Math.max(0, _sharedRefs - 1);
+      if (_sharedRefs === 0 && _sharedSocket === socket) {
+        _sharedSocket.close();
+        _sharedSocket = null;
+      }
+    },
+  };
+}
+
+/** Force-close and clear the shared PlaySocket (for auth changes and tests). */
+export function closeSharedPlaySocket(): void {
+  _sharedRefs = 0;
+  if (_sharedSocket) {
+    _sharedSocket.close();
+    _sharedSocket = null;
+  }
 }

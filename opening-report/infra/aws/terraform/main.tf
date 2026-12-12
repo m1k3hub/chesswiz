@@ -87,6 +87,35 @@ resource "aws_route_table_association" "public" {
   route_table_id = aws_route_table.public.id
 }
 
+# NAT gateway for outbound egress from private subnets (ECR, CloudWatch Logs,
+# Stripe API, OIDC JWKS).
+resource "aws_eip" "nat" {
+  domain = "vpc"
+  tags   = merge(local.common_tags, { Name = "${local.prefix}-nat-eip" })
+}
+
+resource "aws_nat_gateway" "main" {
+  allocation_id = aws_eip.nat.id
+  subnet_id     = aws_subnet.public[0].id
+  depends_on    = [aws_internet_gateway.main]
+  tags          = merge(local.common_tags, { Name = "${local.prefix}-nat" })
+}
+
+resource "aws_route_table" "private" {
+  vpc_id = aws_vpc.main.id
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.main.id
+  }
+  tags = merge(local.common_tags, { Name = "${local.prefix}-private-rt" })
+}
+
+resource "aws_route_table_association" "private" {
+  count          = 2
+  subnet_id      = aws_subnet.private[count.index].id
+  route_table_id = aws_route_table.private.id
+}
+
 # ---------------------------------------------------------------------------
 # S3 bucket for SPA static assets
 # ---------------------------------------------------------------------------
@@ -105,10 +134,18 @@ resource "aws_s3_bucket_ownership_controls" "spa" {
 
 resource "aws_s3_bucket_public_access_block" "spa" {
   bucket                  = aws_s3_bucket.spa.id
-  block_public_acls       = false
-  block_public_policy     = false
-  ignore_public_acls      = false
-  restrict_public_buckets = false
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_cloudfront_origin_access_control" "spa" {
+  name                              = "${local.prefix}-spa-oac"
+  description                       = "Origin Access Control for ${local.prefix} SPA bucket"
+  origin_access_control_origin_type = "s3"
+  signing_behavior                  = "always"
+  signing_protocol                  = "sigv4"
 }
 
 resource "aws_s3_bucket_policy" "spa" {
@@ -140,8 +177,9 @@ resource "aws_cloudfront_distribution" "spa" {
   price_class         = "PriceClass_100"
 
   origin {
-    domain_name = aws_s3_bucket.spa.bucket_regional_domain_name
-    origin_id   = "s3-spa"
+    domain_name              = aws_s3_bucket.spa.bucket_regional_domain_name
+    origin_id                = "s3-spa"
+    origin_access_control_id = aws_cloudfront_origin_access_control.spa.id
   }
 
   default_cache_behavior {
@@ -345,17 +383,19 @@ resource "aws_lb" "main" {
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
   subnets            = aws_subnet.public[*].id
+  # Keep WebSocket connections (/api/ws/play, /api/ws/events) alive across idle turns.
+  idle_timeout       = 3600
   tags               = local.common_tags
 }
 
 resource "aws_lb_target_group" "adapter" {
-  name     = "${local.prefix}-adapter-tg"
-  port     = 5001
-  protocol = "HTTP"
-  vpc_id   = aws_vpc.main.id
+  name        = "${local.prefix}-adapter-tg"
+  port        = 5001
+  protocol    = "HTTP"
+  vpc_id      = aws_vpc.main.id
   target_type = "ip"
   health_check {
-    path                = "/api/health"
+    path                = "/api/health/ready"
     matcher             = "200"
     interval            = 30
     timeout             = 5
@@ -365,7 +405,37 @@ resource "aws_lb_target_group" "adapter" {
   tags = local.common_tags
 }
 
+resource "aws_lb_listener" "http_redirect" {
+  count             = var.alb_certificate_arn != "" ? 1 : 0
+  load_balancer_arn = aws_lb.main.arn
+  port              = 80
+  protocol          = "HTTP"
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
+  }
+}
+
+resource "aws_lb_listener" "https" {
+  count             = var.alb_certificate_arn != "" ? 1 : 0
+  load_balancer_arn = aws_lb.main.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = var.alb_certificate_arn
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.adapter.arn
+  }
+}
+
+# Non-TLS fallback listener ONLY when no ACM certificate ARN is supplied (e.g. non-prod).
 resource "aws_lb_listener" "http" {
+  count             = var.alb_certificate_arn == "" ? 1 : 0
   load_balancer_arn = aws_lb.main.arn
   port              = 80
   protocol          = "HTTP"
@@ -399,6 +469,20 @@ resource "aws_iam_role" "ecs_task_execution" {
 resource "aws_iam_role_policy_attachment" "ecs_task_execution" {
   role       = aws_iam_role.ecs_task_execution.name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+resource "aws_iam_role_policy" "ecs_task_execution_secrets" {
+  count = length(var.runtime_secret_arns) > 0 ? 1 : 0
+  name  = "${local.prefix}-task-exec-secrets"
+  role  = aws_iam_role.ecs_task_execution.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue", "ssm:GetParameters"]
+      Resource = values(var.runtime_secret_arns)
+    }]
+  })
 }
 
 resource "aws_iam_role" "ecs_task" {
@@ -448,12 +532,14 @@ resource "aws_ecs_task_definition" "adapter" {
         containerPort = 5001
         protocol      = "tcp"
       }]
-      environment = [
+      environment = concat([
         { name = "REDIS_URL", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379" },
         { name = "S3_BUCKET", value = aws_s3_bucket.artifacts.bucket },
         { name = "S3_REGION", value = var.aws_region },
         { name = "DATA_DIR", value = "/app/data" },
-      ]
+        { name = "SCIDB_TRUST_PROXY_HOPS", value = "1" },
+      ], [for name, value in var.runtime_environment : { name = name, value = value }])
+      secrets = [for name, arn in var.runtime_secret_arns : { name = name, valueFrom = arn }]
       mountPoints = [{
         sourceVolume  = "efs-databases"
         containerPath = "/app/data"
@@ -500,7 +586,7 @@ resource "aws_ecs_service" "adapter" {
     container_port   = 5001
   }
 
-  depends_on = [aws_lb_listener.http]
+  depends_on = [aws_lb_listener.http, aws_lb_listener.https]
   tags       = local.common_tags
 }
 
@@ -555,16 +641,18 @@ resource "aws_db_subnet_group" "main" {
 }
 
 resource "aws_db_instance" "postgres" {
-  identifier             = "${local.prefix}-postgres"
-  engine                 = "postgres"
-  engine_version         = "16"
-  instance_class         = var.db_instance_class
-  allocated_storage      = var.db_allocated_storage
-  db_subnet_group_name   = aws_db_subnet_group.main.name
-  vpc_security_group_ids = [aws_security_group.rds.id]
-  username               = "scidb"
-  password               = "change-me-in-production"
-  skip_final_snapshot    = true
-  storage_encrypted      = true
-  tags                   = local.common_tags
+  identifier                  = "${local.prefix}-postgres"
+  engine                      = "postgres"
+  engine_version              = "16"
+  instance_class              = var.db_instance_class
+  allocated_storage           = var.db_allocated_storage
+  db_subnet_group_name        = aws_db_subnet_group.main.name
+  vpc_security_group_ids      = [aws_security_group.rds.id]
+  username                    = "scidb"
+  manage_master_user_password = true
+  deletion_protection         = var.environment == "prod"
+  skip_final_snapshot         = var.environment != "prod"
+  final_snapshot_identifier   = var.environment == "prod" ? "${local.prefix}-final-snapshot" : null
+  storage_encrypted           = true
+  tags                        = local.common_tags
 }

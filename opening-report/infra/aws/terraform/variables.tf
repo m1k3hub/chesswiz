@@ -45,9 +45,15 @@ variable "ecs_memory" {
 }
 
 variable "ecs_desired_count" {
-  description = "Number of ECS tasks to run"
+  description = "Number of ECS tasks to run (must be 1 while online play state is single-process)"
   type        = number
-  default     = 2
+  default     = 1
+}
+
+variable "alb_certificate_arn" {
+  description = "ACM TLS certificate ARN for the ALB HTTPS (:443) listener (required for production TLS)"
+  type        = string
+  default     = ""
 }
 
 variable "db_instance_class" {
@@ -72,4 +78,22 @@ variable "adapter_image" {
   description = "Container image for the runtime adapter"
   type        = string
   default     = "scidb-beta/runtime-adapter:latest"
+}
+
+# Non-secret runtime configuration (OIDC_ISSUER, OIDC_AUDIENCE, OIDC_JWKS_URI,
+# SCIDB_ENV, SCIDB_ALLOWED_ORIGINS, SCIDB_TRUST_PROXY_HOPS, SCIDB_AUTO_MIGRATE,
+# BILLING_ENFORCE, STRIPE_PRICE_ID, STRIPE_*_URL).
+variable "runtime_environment" {
+  description = "Non-secret adapter environment variables"
+  type        = map(string)
+  default     = {}
+}
+
+# Secret runtime values injected via ECS Secrets Manager / SSM Parameter Store ARNs
+# (DATABASE_URL, PLAY_DATABASE_URL, BILLING_DATABASE_URL, SCIDB_GUEST_SECRET,
+# STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET). Never pass secrets via plaintext environment.
+variable "runtime_secret_arns" {
+  description = "Map of environment variable name -> AWS Secrets Manager or SSM Parameter Store ARN"
+  type        = map(string)
+  default     = {}
 }

@@ -24,6 +24,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Index,
     String,
     Text,
     func,
@@ -126,3 +127,73 @@ class Workspace(Base):
     share_token = Column(String(64), nullable=True, unique=True)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class PlaySeek(Base):
+    __tablename__ = "play_seeks"
+
+    id = Column(String(64), primary_key=True)
+    owner_id = Column(String(128), nullable=False, index=True)
+    payload = Column(Text, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+
+
+class PlayMatch(Base):
+    __tablename__ = "play_matches"
+
+    id = Column(String(64), primary_key=True)
+    status = Column(String(16), nullable=False, index=True)
+    white_id = Column(String(128), nullable=False)
+    black_id = Column(String(128), nullable=False)
+    payload = Column(Text, nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        Index("ix_play_matches_participants", "white_id", "black_id"),
+        Index("ix_play_matches_black_id", "black_id"),
+    )
+
+
+class PlayRating(Base):
+    __tablename__ = "play_ratings"
+
+    user_id = Column(String(128), primary_key=True)
+    key = Column(String(64), primary_key=True)
+    r = Column(Float, nullable=False)
+    rd = Column(Float, nullable=False)
+    vol = Column(Float, nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class PlayReview(Base):
+    __tablename__ = "play_reviews"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    match_id = Column(String(64), nullable=False, index=True)
+    user_id = Column(String(128), nullable=False)
+    reason = Column(String(64), nullable=False)
+    at = Column(Float, nullable=False)
+
+
+class Subscription(Base):
+    __tablename__ = "subscriptions"
+
+    user_id = Column(String(128), primary_key=True)
+    provider = Column(String(32), nullable=False, default="stripe")
+    provider_customer_id = Column(String(128), nullable=True, index=True)
+    provider_subscription_id = Column(String(128), nullable=True, unique=True)
+    status = Column(String(24), nullable=False, default="incomplete")
+    plan = Column(String(64), nullable=False, default="monthly")
+    current_period_end = Column(Float, nullable=False, default=0.0)
+    cancel_at_period_end = Column(Boolean, nullable=False, default=False)
+    last_event_created = Column(Float, nullable=False, default=0.0)
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class BillingEvent(Base):
+    __tablename__ = "billing_events"
+
+    id = Column(String(128), primary_key=True)
+    kind = Column(String(64), nullable=False)
+    created_at = Column(Float, nullable=False)

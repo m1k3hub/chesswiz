@@ -39,7 +39,7 @@ After `terraform apply`, upload the built SPA to the S3 bucket:
 
 ```bash
 cd ../../..  # back to opening-report/
-npm run build
+VITE_SCIDB_PLAY_WS=1 VITE_SCIDB_API_BASE=/api npm run build
 aws s3 sync dist/ s3://$(terraform -chdir=infra/aws/terraform output -raw spa_s3_bucket)/ --delete
 ```
 
@@ -51,8 +51,10 @@ terraform -chdir=infra/aws/terraform output cloudfront_distribution_domain
 
 ## Building and pushing the adapter image
 
+Run from the repository root (the Dockerfile compiles native `tkchesswiz` and Stockfish):
+
 ```bash
-docker build -t scidb-beta-adapter .
+docker build -f opening-report/Dockerfile -t scidb-beta-adapter .
 docker tag scidb-beta-adapter:latest <your-registry>/scidb-beta-adapter:latest
 docker push <your-registry>/scidb-beta-adapter:latest
 ```
@@ -73,6 +75,14 @@ The ECS task definition injects:
 | `S3_BUCKET` | `<artifacts-bucket-name>` |
 | `S3_REGION` | `us-east-1` (or configured region) |
 | `DATA_DIR` | `/app/data` (EFS mount) |
+| `SCIDB_TRUST_PROXY_HOPS` | `1` (behind the ALB; override via `runtime_environment` if CloudFront/Cloudflare sits in front) |
+| `runtime_environment` | Non-secret settings (`SCIDB_ENV=production`, `SCIDB_ALLOWED_ORIGINS`, `SCIDB_AUTO_MIGRATE=1`, `OIDC_*`, `BILLING_ENFORCE`, `STRIPE_PRICE_ID`, `STRIPE_*_URL`). The adapter image supplies `TCL_INTERP`, `TCL_BRIDGE_PATH`, `SCIDB_ECO_PATH`, and `STOCKFISH_PATH`. |
+| `runtime_secret_arns` | AWS Secrets Manager / SSM Parameter Store ARNs injected via ECS `secrets` for `DATABASE_URL`, `PLAY_DATABASE_URL`, `BILLING_DATABASE_URL`, `SCIDB_GUEST_SECRET`, `STRIPE_SECRET_KEY`, and `STRIPE_WEBHOOK_SECRET`. RDS manages its master password in Secrets Manager (`manage_master_user_password = true`). |
+
+The adapter image runs `alembic upgrade head` (with a PostgreSQL advisory lock) before Uvicorn starts and reports
+`/api/health/ready` only after the main, play, and billing stores, native Tcl bridge, and Stockfish are ready.
+Keep `ecs_desired_count = 1` while online play state is single-process, and pass `alb_certificate_arn` for production HTTPS (:443).
+No mock engine or mock database is an acceptable production fallback.
 
 ## Customization
 

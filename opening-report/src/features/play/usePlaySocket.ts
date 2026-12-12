@@ -1,77 +1,93 @@
 import { useEffect } from 'react';
 import { useWorkspaceStore } from '@/state/workspace';
-import { mockPlay } from './mockPlayBackend';
+import { useAuth } from '@/features/auth/AuthProvider';
 import { createApiClient } from '@/api/client';
-import { getSharedPlaySocket } from './playSocket';
+import { mockPlay } from './mockPlayBackend';
+import { acquireSharedPlaySocket, closeSharedPlaySocket } from './playSocket';
 import { isLocalPlayer } from './playIdentity';
+import type { PlayMove } from '@/types';
 
 const api = createApiClient();
 
+function mergeMovesByPly(existing: PlayMove[], incoming: PlayMove[]): PlayMove[] {
+  const byPly = new Map<number, PlayMove>();
+  for (const mv of incoming) byPly.set(mv.ply, mv);
+  for (const mv of existing) byPly.set(mv.ply, mv);
+  return [...byPly.values()].sort((a, b) => a.ply - b.ply);
+}
+
 /**
- * usePlaySocket — Phase 2 mock event stream.
- *
- * Subscribes to the mock play backend and mirrors seeks, the active match,
- * and synced moves into the workspace play slice. In Phase 4 this will
- * subscribe to the real `/api/ws/play` WebSocket and apply the same PlayEvent
- * union; the slice contract stays identical, so only the transport changes.
- *
- * The board (PlayBoardPanel) reacts to `activeMatchMoves` to apply opponent
- * moves via `ChessBoardHandle.applyExternalMove`.
+ * usePlaySocket — subscribes to the active PlaySocket (real ticket-auth WS or
+ * in-process mock) and mirrors seeks, active match state, moves, offers,
+ * resyncs, and real connection status into the workspace store.
  */
 export function usePlaySocket(): void {
+  const { isAuthenticated, user } = useAuth();
+  const authKey = isAuthenticated ? (user?.profile?.sub || 'auth') : 'guest';
+
   useEffect(() => {
     let cancelled = false;
+    const { socket, release } = acquireSharedPlaySocket();
 
-    const refreshSeeks = () => {
-      if (cancelled) return;
-      if (socket.isRealTransport) {
-        // Real backend: fetch the seek list over REST.
-        api.listSeeks().then((seeks) => {
-          if (!cancelled) useWorkspaceStore.getState().setSeeks(seeks);
-        }).catch(() => {
-          // Backend unreachable: fall back to the mock seek list.
-          if (!cancelled) useWorkspaceStore.getState().setSeeks(mockPlay.listSeeks());
-        });
-      } else {
-        // Mock transport: the seek list is the in-process mock's.
-        useWorkspaceStore.getState().setSeeks(mockPlay.listSeeks());
-      }
-    };
-    const refreshMyGames = () => {
-      api.listMyGames().then((games) => {
-        if (!cancelled) useWorkspaceStore.getState().setActivePanel(useWorkspaceStore.getState().activePanel);
-        // myGames are kept in the mock; the lobby reads them via api.listMyGames()
-        void games;
-      }).catch(() => {});
-    };
-
-    const socket = getSharedPlaySocket();
-    const unsub = socket.subscribe((event) => {
+    const unsubEvents = socket.subscribe((event) => {
       if (cancelled) return;
       const store = useWorkspaceStore.getState();
       switch (event.type) {
-        case 'seek.created':
-          if (event.seek.id) refreshSeeks();
+        case 'seek.list': {
+          const seeks = Array.isArray(event.seeks)
+            ? event.seeks.filter((s) => !isLocalPlayer(s.owner?.id))
+            : [];
+          store.setSeeks(seeks);
           break;
+        }
+        case 'seek.created': {
+          if (event.seek?.id && !isLocalPlayer(event.seek.owner?.id)) {
+            store.upsertSeek(event.seek);
+          }
+          break;
+        }
         case 'seek.cancelled':
           store.removeSeek(event.seekId);
-          refreshSeeks();
           break;
         case 'match.paired': {
           const m = event.match;
-          if (isLocalPlayer(m.white.id) || isLocalPlayer(m.black.id)) {
-            store.setActiveMatch(m);
-            api.getMatchMoves(m.id).then((moves) => {
-              if (!cancelled) useWorkspaceStore.getState().setActiveMatchMoves(moves ?? []);
+          if (m && (isLocalPlayer(m.white.id) || isLocalPlayer(m.black.id))) {
+            if (store.activeMatchId !== m.id) {
+              store.setActiveMatch(m);
+            } else {
+              store.patchMatch(m);
+            }
+            const targetMatchId = m.id;
+            api.getMatchMoves(targetMatchId).then((moves) => {
+              if (cancelled || !Array.isArray(moves) || moves.length === 0) return;
+              const current = useWorkspaceStore.getState();
+              if (current.activeMatchId !== targetMatchId) return;
+              current.setActiveMatchMoves(mergeMovesByPly(current.activeMatchMoves, moves));
             }).catch(() => {});
           }
           break;
         }
+        case 'match.resync': {
+          const m = event.match;
+          if (m && (isLocalPlayer(m.white.id) || isLocalPlayer(m.black.id))) {
+            const moves = Array.isArray(event.moves)
+              ? [...event.moves].sort((a, b) => a.ply - b.ply)
+              : [];
+            store.setActiveMatch(m);
+            store.setActiveMatchMoves(moves);
+          }
+          break;
+        }
         case 'match.move': {
-          if (event.matchId === useWorkspaceStore.getState().activeMatchId) {
-            store.appendActiveMatchMove(event.move);
-            store.patchMatch({
-              ply: store.activeMatchMoves.length + 1,
+          const current = useWorkspaceStore.getState();
+          if (event.matchId === current.activeMatchId) {
+            const alreadyPresent = current.activeMatchMoves.some((m) => m.ply === event.move.ply);
+            if (!alreadyPresent) {
+              current.appendActiveMatchMove(event.move);
+            }
+            const totalMoves = useWorkspaceStore.getState().activeMatchMoves.length;
+            current.patchMatch({
+              ply: Math.max(event.move.ply, totalMoves),
               clocks: event.clocks,
               clockUpdatedAt: event.clockUpdatedAt,
             });
@@ -80,9 +96,13 @@ export function usePlaySocket(): void {
         }
         case 'match.finish': {
           if (event.matchId === useWorkspaceStore.getState().activeMatchId) {
-            store.patchMatch({ status: 'finished', result: event.result, clocks: event.clocks });
+            store.patchMatch({
+              status: 'finished',
+              result: event.result,
+              clocks: event.clocks,
+              drawOfferSide: null,
+            });
           }
-          refreshMyGames();
           break;
         }
         case 'match.offer': {
@@ -97,41 +117,45 @@ export function usePlaySocket(): void {
           break;
         }
         case 'match.offer.response': {
-          if (event.matchId === useWorkspaceStore.getState().activeMatchId) {
-            // Decline clears the offer; accept draw/rematch are resolved by the
-            // subsequent match.finish / match.paired events.
-            if (!event.accepted) {
-              useWorkspaceStore.getState().patchMatch(
-                event.offer === 'draw' ? { drawOfferSide: null } : { rematchOfferSide: null },
-              );
-            }
+          if (event.matchId === useWorkspaceStore.getState().activeMatchId && !event.accepted) {
+            useWorkspaceStore.getState().patchMatch(
+              event.offer === 'draw' ? { drawOfferSide: null } : { rematchOfferSide: null },
+            );
           }
           break;
         }
+        case 'match.error': {
+          window.ScidbWorkspace?.toast?.(event.message || event.code || 'Match error', 'warning');
+          break;
+        }
         case 'match.chat':
-          // Chat is off by default in v1; no UI surface. (Phase 7+ adds a chat pane.)
+          // Chat UI is deferred; ignored when received.
           break;
         default:
           break;
       }
     });
 
-    useWorkspaceStore.getState().setPlayConnected(true);
-    refreshSeeks();
-    // Surface seeks created/removed by others. On the real WebSocket the WS
-    // pushes seek.list / seek.created, so no poll needed; the in-process mock
-    // syncs via BroadcastChannel. Keep a light poll only for the real transport
-    // so other players' REST-created seeks become visible promptly.
-    let poll: number | undefined;
-    if (socket.isRealTransport) {
-      poll = window.setInterval(refreshSeeks, 2000);
+    const unsubStatus = socket.onStatusChange((isConnected) => {
+      if (!cancelled) useWorkspaceStore.getState().setPlayConnected(isConnected);
+    });
+
+    // On the mock transport, hydrate initial open seeks synchronously.
+    // On the real WS, the server pushes `seek.list` immediately on connect.
+    if (!socket.isRealTransport) {
+      useWorkspaceStore.getState().setSeeks(mockPlay.listSeeks());
     }
 
     return () => {
       cancelled = true;
-      if (poll !== undefined) window.clearInterval(poll);
-      unsub();
+      unsubStatus();
+      unsubEvents();
+      release();
+      // If auth identity changed, ensure a fresh socket is minted for the new identity.
+      if (socket.isRealTransport) {
+        closeSharedPlaySocket();
+      }
       useWorkspaceStore.getState().setPlayConnected(false);
     };
-  }, []);
+  }, [authKey]);
 }

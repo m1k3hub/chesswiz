@@ -40,3 +40,9 @@ __pycache__/
 *.py[cod]
 *$py.class
 .Python
+
+# Local secrets / deployment env files
+.env
+.env.*
+!.env.example
+!.env.production.example

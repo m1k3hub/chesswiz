@@ -1,25 +1,35 @@
-"""play_ws — WebSocket handler for /api/ws/play (Phase 4: live moves + clocks).
+"""play_ws — WebSocket handler for /api/ws/play (live moves, clocks, offers, resync).
 
-One multiplexed channel per session. Auth: the access token is passed as a
-`?token=` query param (browsers can't set WS headers) and validated via the
-adapter's _get_auth_payload_sync; absent token → ephemeral guest identity
-(re-presentable via `?guest=` so reconnect reclaims the match).
+One multiplexed channel per session. Auth:
+  - Primary: single-use, 30s ticket from `POST /api/play/ws-ticket`, passed as
+    `?ticket=<ticket>` OR first-message `{"type": "auth", "ticket": "..."}`.
+    Works identically for OIDC-signed-in users and signed guests, keeping raw
+    OIDC JWTs out of WebSocket URLs and access logs.
+  - Signed guest token via `?guest=<guestId>.<hmac>` is also accepted.
+  - Legacy unsigned `?guest=guest-...` is accepted ONLY when
+    `SCIDB_ALLOW_INSECURE_DEV_AUTH=1` (never in production).
+  - Raw `?token=` JWT query params are rejected in production.
 
-Server is the source of truth: incoming moves are validated by play_service
-(via play_rules), clocks are server-authoritative, and a background asyncio
-task flags timeouts. Events (seek.created, match.paired, match.move,
-match.finish) are fanned out to the relevant sockets. On (re)connect the server
-sends a resync: open seeks + any active match for the user with its move list.
+Server is the source of truth: incoming moves are authorized before native
+validation, clocks are server-authoritative (background loop managed by the
+FastAPI lifespan), and events are forwarded thread-safely to sockets.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 import uuid
+from collections import deque
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+import config
+import native_play
+import play_routes
+import security
 from play_service import play_service
 
 router = APIRouter()
@@ -27,6 +37,16 @@ router = APIRouter()
 # matchId -> set of connected sockets; userId -> set of sockets (for seeks).
 _match_sockets: dict[str, set[WebSocket]] = {}
 _user_sockets: dict[str, set[WebSocket]] = {}
+_ip_connections: dict[str, int] = {}
+_total_connections = 0
+
+_MAX_WS_PER_IP = 50
+_MAX_WS_TOTAL = 2000
+_MAX_FRAME_BYTES = 16 * 1024
+_RATE_WINDOW_SECONDS = 10.0
+_RATE_MAX_MESSAGES = 60
+_RATE_DISCONNECT_THRESHOLD = 120
+_AUTH_HANDSHAKE_TIMEOUT = 5.0
 
 _clock_task: asyncio.Task | None = None
 
@@ -34,18 +54,65 @@ _clock_task: asyncio.Task | None = None
 def _adapter():
     import runtime_adapter as ra
 
-    return ra._get_auth_payload_sync
+    return ra._authenticate_bearer
 
 
-def _resolve_user(token: str | None, guest: str | None) -> dict[str, Any]:
-    get_payload = _adapter()
-    payload = get_payload(f"Bearer {token}" if token else None) if token else None
-    if payload:
-        sub = payload.get("sub") or "user-" + uuid.uuid4().hex[:8]
-        name = payload.get("name") or sub
-        return {"id": sub, "name": name, "rating": 1500}
-    gid = guest if (guest and guest.startswith("guest-") and len(guest) <= 64) else "guest-" + uuid.uuid4().hex[:8]
-    return {"id": gid, "name": "Guest-" + gid[-4:].upper(), "rating": 1500}
+def _ws_client_ip(websocket: WebSocket) -> str:
+    peer = websocket.client.host if websocket.client else "unknown"
+    return security.client_ip(
+        peer,
+        websocket.headers.get("x-forwarded-for"),
+        config.trust_proxy_hops(),
+    )
+
+
+def _is_allowed_origin(websocket: WebSocket) -> bool:
+    origin = websocket.headers.get("origin")
+    if not origin:
+        return True
+    try:
+        allowed = config.parse_allowed_origins()
+    except ValueError:
+        return False
+    if "*" in allowed and not config.is_production():
+        return True
+    return origin.rstrip("/") in {o.rstrip("/") for o in allowed}
+
+
+async def _resolve_query_user(
+    ticket: str | None,
+    token: str | None,
+    guest: str | None,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Resolve user from query params. Returns (user, rejected)."""
+    if ticket is not None:
+        consumed = play_routes.consume_ws_ticket(ticket)
+        if consumed is None:
+            return None, True
+        return consumed[0], False
+
+    if token is not None:
+        if config.is_production():
+            return None, True
+        authenticate = _adapter()
+        payload = await authenticate(f"Bearer {token}")
+        if not payload:
+            return None, True
+        sub = payload.get("sub") or payload.get("id") or "user-" + uuid.uuid4().hex[:8]
+        name = payload.get("name") or payload.get("preferred_username") or sub
+        return {"id": sub, "name": name, "rating": 1500}, False
+
+    if guest is not None:
+        if "." in guest:
+            gid = play_routes.verify_guest_token(guest)
+            if gid is None:
+                return None, True
+            return {"id": gid, "name": play_routes._guest_display_name(gid), "rating": 1500}, False
+        if config.allow_insecure_dev_auth() and play_routes._GUEST_ID_RE.fullmatch(guest):
+            return {"id": guest, "name": play_routes._guest_display_name(guest), "rating": 1500}, False
+        return None, True
+
+    return None, False
 
 
 async def _send(ws: WebSocket, data: dict[str, Any]) -> None:
@@ -55,40 +122,21 @@ async def _send(ws: WebSocket, data: dict[str, Any]) -> None:
         pass
 
 
-def _fanout(sockets: set[WebSocket], event: dict[str, Any]) -> None:
-    for ws in list(sockets):
-        asyncio.create_task(_send(ws, event))
+def _schedule_send(loop: asyncio.AbstractEventLoop, ws: WebSocket, event: dict[str, Any]) -> None:
+    if not loop.is_closed():
+        loop.create_task(_send(ws, event))
 
 
-async def _on_event(event: dict[str, Any]) -> None:
-    etype = event.get("type")
-    if etype == "seek.created" or etype == "seek.cancelled":
-        # broadcast to all connected sockets (lobby)
-        for sockets in list(_user_sockets.values()):
-            _fanout(sockets, event)
-    elif etype == "match.paired":
-        match = event["match"]
-        for uid in (match["white"]["id"], match["black"]["id"]):
-            _fanout(_user_sockets.get(uid, set()), event)
-    elif etype == "match.move":
-        mid = event["matchId"]
-        _fanout(_match_sockets.get(mid, set()), event)
-    elif etype == "match.finish":
-        mid = event["matchId"]
-        _fanout(_match_sockets.get(mid, set()), event)
-    elif etype in ("match.offer", "match.offer.response", "match.chat"):
-        mid = event["matchId"]
-        _fanout(_match_sockets.get(mid, set()), event)
-
-
-def _ensure_clock_loop() -> None:
+def start_clock_loop() -> None:
+    """Start the background clock-timeout monitor (idempotent)."""
     global _clock_task
     if _clock_task is None or _clock_task.done():
-
         async def loop():
             while True:
                 try:
-                    play_service.check_timeouts()
+                    await asyncio.to_thread(play_service.check_timeouts)
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
                     pass
                 await asyncio.sleep(0.2)
@@ -96,106 +144,295 @@ def _ensure_clock_loop() -> None:
         _clock_task = asyncio.create_task(loop())
 
 
+async def stop_clock_loop() -> None:
+    """Stop and await the background clock-timeout monitor on shutdown."""
+    global _clock_task
+    task = _clock_task
+    _clock_task = None
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except BaseException:
+            pass
+
+
+# Backward-compat alias.
+_ensure_clock_loop = start_clock_loop
+
+
+_MATCH_EVENT_TYPES = frozenset({
+    "match.move",
+    "match.finish",
+    "match.offer",
+    "match.offer.response",
+    "match.chat",
+})
+
+
+def _bind_match_socket(active: dict[str, Any], new_match_id: str | None, websocket: WebSocket) -> None:
+    old_match_id = active.get("id")
+    if old_match_id and old_match_id != new_match_id:
+        old_set = _match_sockets.get(old_match_id)
+        if old_set is not None:
+            old_set.discard(websocket)
+            if not old_set:
+                _match_sockets.pop(old_match_id, None)
+    active["id"] = new_match_id
+    if new_match_id:
+        _match_sockets.setdefault(new_match_id, set()).add(websocket)
+
+
+def _dispatch_play_event(
+    loop: asyncio.AbstractEventLoop,
+    active: dict[str, Any],
+    uid: str,
+    websocket: WebSocket,
+    event: dict[str, Any],
+) -> None:
+    """Handle a play_service event on the event-loop thread in strict FIFO order.
+
+    Running both ``match.paired`` binding and match-event ``active["id"]``
+    filtering on the event-loop thread guarantees that a ``match.move`` (or
+    other match event) emitted immediately after ``match.paired`` or a rematch
+    never observes a stale ``active["id"]``.
+    """
+    if active.get("closed"):
+        return
+    etype = event.get("type")
+    if etype in ("seek.created", "seek.cancelled"):
+        _schedule_send(loop, websocket, event)
+    elif etype == "match.paired":
+        m = event.get("match")
+        if isinstance(m, dict) and uid in (m["white"]["id"], m["black"]["id"]):
+            _bind_match_socket(active, m["id"], websocket)
+            _schedule_send(loop, websocket, event)
+    elif etype in _MATCH_EVENT_TYPES and event.get("matchId") == active["id"]:
+        _schedule_send(loop, websocket, event)
+
+
 @router.websocket("/api/ws/play")
-async def ws_play(websocket: WebSocket, token: str | None = None, guest: str | None = None):
+async def ws_play(
+    websocket: WebSocket,
+    ticket: str | None = None,
+    token: str | None = None,
+    guest: str | None = None,
+):
+    global _total_connections
+
+    if not _is_allowed_origin(websocket):
+        await websocket.close(code=4403)
+        return
+
+    client_ip = _ws_client_ip(websocket)
+    if _total_connections >= _MAX_WS_TOTAL or _ip_connections.get(client_ip, 0) >= _MAX_WS_PER_IP:
+        await websocket.close(code=4429)
+        return
+
+    user, rejected = await _resolve_query_user(ticket, token, guest)
+    if rejected:
+        await websocket.close(code=4401)
+        return
+
     await websocket.accept()
-    user = _resolve_user(token, guest)
-    uid = user["id"]
-    _ensure_clock_loop()
+    _total_connections += 1
+    _ip_connections[client_ip] = _ip_connections.get(client_ip, 0) + 1
 
-    # Register the socket for seek broadcasts.
-    _user_sockets.setdefault(uid, set()).add(websocket)
-    active: dict[str, Any] = {"id": None}
-    # If the user already has an active match, register for it (reconnect/resync).
-    for mid, rec in play_service._records.items():  # noqa: SLF001
-        m = rec["match"]
-        if m["status"] == "playing" and uid in (m["white"]["id"], m["black"]["id"]):
-            active["id"] = mid
-            _match_sockets.setdefault(mid, set()).add(websocket)
-            break
-
-    # Subscribe to play_service events and forward relevant ones to this socket.
-    def forward(event: dict[str, Any]) -> None:
-        etype = event.get("type")
-        if etype in ("seek.created", "seek.cancelled"):
-            asyncio.create_task(_send(websocket, event))
-        elif etype == "match.paired":
-            m = event["match"]
-            if uid in (m["white"]["id"], m["black"]["id"]):
-                active["id"] = m["id"]
-                _match_sockets.setdefault(m["id"], set()).add(websocket)
-                asyncio.create_task(_send(websocket, event))
-        elif etype in ("match.move", "match.finish", "match.offer", "match.offer.response", "match.chat") and event.get("matchId") == active["id"]:
-            asyncio.create_task(_send(websocket, event))
-
-    unsub = play_service.subscribe(forward)
-
-    # Resync: send current seeks and the active match (if any).
-    await _send(websocket, {"type": "seek.list", "seeks": play_service.list_seeks(uid)})
-    if active["id"]:
-        match = play_service.get_match(active["id"])
-        moves = play_service.get_match_moves(active["id"])
-        if match:
-            await _send(websocket, {"type": "match.resync", "match": match, "moves": moves})
+    unsub = None
+    uid: str | None = None
+    active: dict[str, Any] = {"id": None, "closed": False}
 
     try:
+        # Support first-message ticket auth when no query parameter was passed.
+        if user is None:
+            try:
+                raw_auth = await asyncio.wait_for(websocket.receive_text(), timeout=_AUTH_HANDSHAKE_TIMEOUT)
+            except (asyncio.TimeoutError, WebSocketDisconnect):
+                await websocket.close(code=4401)
+                return
+            if len(raw_auth.encode("utf-8")) > _MAX_FRAME_BYTES:
+                await websocket.close(code=1009)
+                return
+            try:
+                auth_msg = json.loads(raw_auth)
+            except json.JSONDecodeError:
+                await websocket.close(code=4401)
+                return
+            if not isinstance(auth_msg, dict) or auth_msg.get("type") != "auth":
+                await websocket.close(code=4401)
+                return
+            consumed = play_routes.consume_ws_ticket(auth_msg.get("ticket"))
+            if consumed is None:
+                await websocket.close(code=4401)
+                return
+            user, is_guest = consumed
+            await _send(websocket, {
+                "type": "auth.ok",
+                "userId": user["id"],
+                "name": user["name"],
+                "isGuest": is_guest,
+            })
+
+        uid = user["id"]
+        start_clock_loop()
+        loop = asyncio.get_running_loop()
+
+        # Register the socket for seek broadcasts.
+        _user_sockets.setdefault(uid, set()).add(websocket)
+
+        # If the user already has an active match, register for it (thread-safe).
+        active_id = await asyncio.to_thread(play_service.find_active_match_for_user, uid)
+        if active_id:
+            _bind_match_socket(active, active_id, websocket)
+
+        # Subscribe to play_service events and forward relevant ones thread-safely.
+        # Both match binding (match.paired) and active["id"] filtering run on the
+        # event-loop thread via call_soon_threadsafe so they execute strictly FIFO.
+        def forward(event: dict[str, Any]) -> None:
+            etype = event.get("type")
+            if etype in ("seek.created", "seek.cancelled") or etype in _MATCH_EVENT_TYPES:
+                pass
+            elif etype == "match.paired":
+                m = event.get("match")
+                if not isinstance(m, dict) or uid not in (m["white"]["id"], m["black"]["id"]):
+                    return
+            else:
+                return
+            try:
+                loop.call_soon_threadsafe(_dispatch_play_event, loop, active, uid, websocket, event)
+            except RuntimeError:
+                pass
+
+        unsub = play_service.subscribe(forward)
+
+        # Resync: send current seeks and the active match (if any).
+        seeks = await asyncio.to_thread(play_service.list_seeks, uid)
+        await _send(websocket, {"type": "seek.list", "seeks": seeks})
+        if active["id"]:
+            match = await asyncio.to_thread(play_service.get_match, active["id"])
+            moves = await asyncio.to_thread(play_service.get_match_moves, active["id"])
+            if match:
+                await _send(websocket, {"type": "match.resync", "match": match, "moves": moves})
+
+        msg_times: deque[float] = deque()
         while True:
-            msg = await websocket.receive_json()
+            raw = await websocket.receive_text()
+            if len(raw.encode("utf-8")) > _MAX_FRAME_BYTES:
+                await _send(websocket, {"type": "match.error", "code": "frame_too_large", "message": "Message exceeds size limit"})
+                continue
+
+            now = time.monotonic()
+            while msg_times and now - msg_times[0] > _RATE_WINDOW_SECONDS:
+                msg_times.popleft()
+            msg_times.append(now)
+            if len(msg_times) > _RATE_DISCONNECT_THRESHOLD:
+                await websocket.close(code=1008)
+                return
+            if len(msg_times) > _RATE_MAX_MESSAGES:
+                await _send(websocket, {"type": "match.error", "code": "rate_limited", "message": "Too many messages"})
+                continue
+
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "Malformed JSON"})
+                continue
+            if not isinstance(msg, dict):
+                await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "Expected JSON object"})
+                continue
+
             mtype = msg.get("type")
             if mtype == "ping":
                 await _send(websocket, {"type": "pong"})
             elif mtype == "move":
+                match_id = msg.get("matchId")
+                uci = msg.get("uci")
+                if not isinstance(match_id, str) or not isinstance(uci, str):
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "matchId and uci are required"})
+                    continue
                 try:
-                    res = play_service.submit_move(user, msg["matchId"], msg["uci"])
+                    fen, variant = await asyncio.to_thread(play_service.prepare_move, user, match_id)
+                    validated = await native_play.validate_move(fen, uci, variant)
+                    await asyncio.to_thread(
+                        play_service.submit_move, user, match_id, uci, validated=validated, expected_fen=fen
+                    )
+                except native_play.NativeRulesUnavailable as exc:
+                    await _send(websocket, {"type": "match.error", "code": "native_unavailable", "message": str(exc)})
+                    continue
                 except Exception as exc:
                     await _send(websocket, {"type": "match.error", "code": _err_code(exc), "message": str(exc)})
                     continue
-                # The event subscriber forwards match.move to both sockets.
             elif mtype == "resign":
+                match_id = msg.get("matchId")
+                if not isinstance(match_id, str):
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "matchId is required"})
+                    continue
                 try:
-                    play_service.resign(user, msg["matchId"])
+                    await asyncio.to_thread(play_service.resign, user, match_id)
                 except Exception as exc:
                     await _send(websocket, {"type": "match.error", "code": _err_code(exc), "message": str(exc)})
             elif mtype == "offer":
+                match_id = msg.get("matchId")
+                kind = msg.get("kind")
+                if not isinstance(match_id, str) or not isinstance(kind, str):
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "matchId and kind are required"})
+                    continue
                 try:
-                    play_service.offer(user, msg["matchId"], msg["kind"])
+                    await asyncio.to_thread(play_service.offer, user, match_id, kind)
                 except Exception as exc:
                     await _send(websocket, {"type": "match.error", "code": _err_code(exc), "message": str(exc)})
             elif mtype == "offer.respond":
+                match_id = msg.get("matchId")
+                if not isinstance(match_id, str):
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "matchId is required"})
+                    continue
                 try:
-                    play_service.respond_offer(user, msg["matchId"], bool(msg.get("accept")))
+                    await asyncio.to_thread(play_service.respond_offer, user, match_id, bool(msg.get("accept")))
                 except Exception as exc:
                     await _send(websocket, {"type": "match.error", "code": _err_code(exc), "message": str(exc)})
             elif mtype == "abort":
+                match_id = msg.get("matchId")
+                if not isinstance(match_id, str):
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "matchId is required"})
+                    continue
                 try:
-                    play_service.abort(user, msg["matchId"])
+                    await asyncio.to_thread(play_service.abort, user, match_id)
                 except Exception as exc:
                     await _send(websocket, {"type": "match.error", "code": _err_code(exc), "message": str(exc)})
             elif mtype == "chat":
+                match_id = msg.get("matchId")
+                text = msg.get("text", "")
+                if not isinstance(match_id, str) or not isinstance(text, str):
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "matchId and text are required"})
+                    continue
                 try:
-                    play_service.chat(user, msg["matchId"], msg.get("text", ""))
+                    await asyncio.to_thread(play_service.chat, user, match_id, text)
                 except Exception as exc:
                     await _send(websocket, {"type": "match.error", "code": _err_code(exc), "message": str(exc)})
             elif mtype == "blur":
-                # Anti-cheat v1 signal (Phase 7): client reports focus-out
-                # during the opponent's turn. Best-effort, no error reply.
                 mid = msg.get("matchId") or active["id"]
-                if mid:
+                if isinstance(mid, str) and mid:
                     try:
-                        play_service.record_blur(user, mid)
+                        await asyncio.to_thread(play_service.record_blur, user, mid)
                     except Exception:
                         pass
     except WebSocketDisconnect:
         pass
     finally:
-        unsub()
-        _user_sockets.get(uid, set()).discard(websocket)
-        if not _user_sockets.get(uid):
-            _user_sockets.pop(uid, None)
-        if active["id"]:
-            _match_sockets.get(active["id"], set()).discard(websocket)
-            if not _match_sockets.get(active["id"]):
-                _match_sockets.pop(active["id"], None)
+        active["closed"] = True
+        if unsub is not None:
+            unsub()
+        if uid is not None:
+            _user_sockets.get(uid, set()).discard(websocket)
+            if not _user_sockets.get(uid):
+                _user_sockets.pop(uid, None)
+        _bind_match_socket(active, None, websocket)
+        _total_connections = max(0, _total_connections - 1)
+        remaining_ip = _ip_connections.get(client_ip, 1) - 1
+        if remaining_ip <= 0:
+            _ip_connections.pop(client_ip, None)
+        else:
+            _ip_connections[client_ip] = remaining_ip
 
 
 def _err_code(exc: Exception) -> str:

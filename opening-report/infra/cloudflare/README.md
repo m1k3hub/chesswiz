@@ -47,7 +47,7 @@ Browser
 
 ```bash
 cd ../../  # back to opening-report/
-npm run build
+VITE_SCIDB_PLAY_WS=1 VITE_SCIDB_API_BASE=https://your-api-host.example/api npm run build
 npx wrangler pages deploy dist --project-name scidb-beta
 ```
 

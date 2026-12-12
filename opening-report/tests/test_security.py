@@ -156,12 +156,30 @@ def test_validate_config_fails_in_production_without_pyjwt(monkeypatch):
     assert "PyJWT" in str(excinfo.value)
 
 
-def test_validate_config_ok_in_production_with_oidc(monkeypatch):
+def test_validate_config_ok_in_production_with_oidc(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "SCIDB_ENV", "production")
     monkeypatch.setattr(config, "OIDC_JWKS_URI", "https://idp.example/jwks.json")
     monkeypatch.delenv("SCIDB_ALLOW_INSECURE_DEV_AUTH", raising=False)
     monkeypatch.setattr(security, "pyjwt_available", lambda: True)
+    interp = tmp_path / "tkchesswiz"
+    bridge = tmp_path / "tcl_bridge_real.tcl"
+    stockfish = tmp_path / "stockfish"
+    for p, executable in ((interp, True), (bridge, False), (stockfish, True)):
+        p.write_text("#!/bin/sh\n")
+        if executable:
+            p.chmod(0o755)
+    for name in ("PLAY_DATABASE_URL", "BILLING_DATABASE_URL"):
+        monkeypatch.setenv(name, "postgresql://u:p@h/db")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@h/db")
+    monkeypatch.setenv("TCL_INTERP", str(interp))
+    monkeypatch.setenv("TCL_BRIDGE_PATH", str(bridge))
+    monkeypatch.setenv("STOCKFISH_PATH", str(stockfish))
     security.validate_security_config()  # must not raise
+    # Explicitly setting SCIDB_ALLOW_INSECURE_DEV_AUTH=0/false is not treated as truthy.
+    monkeypatch.setenv("SCIDB_ALLOW_INSECURE_DEV_AUTH", "0")
+    security.validate_security_config()
+    monkeypatch.setenv("SCIDB_ALLOW_INSECURE_DEV_AUTH", "false")
+    security.validate_security_config()
 
 
 def test_startup_lifespan_fails_closed_in_production(monkeypatch):

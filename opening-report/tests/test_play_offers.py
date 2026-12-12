@@ -9,7 +9,7 @@ os.environ.setdefault("SCIDB_ALLOW_INSECURE_DEV_AUTH", "1")
 import pytest
 from fastapi.testclient import TestClient
 
-from runtime_adapter import app
+from runtime_adapter import app, _rate_buckets
 from play_service import play_service
 
 client = TestClient(app)
@@ -18,8 +18,10 @@ client = TestClient(app)
 @pytest.fixture(autouse=True)
 def _reset_play_state():
     play_service.reset()
+    _rate_buckets.clear()
     yield
     play_service.reset()
+    _rate_buckets.clear()
 
 
 def _pair(color="w"):
@@ -28,13 +30,17 @@ def _pair(color="w"):
         "rated": False, "color": color,
     })
     seek_id = a.json()["id"]
-    a_id = a.headers["x-play-guest-id"]
+    a_tok = a.headers["x-play-guest-token"]
     b = client.post(f"/api/play/seek/{seek_id}/accept")
-    return b.json()["id"], a_id, b.headers["x-play-guest-id"]
+    return b.json()["id"], a_tok, b.headers["x-play-guest-token"]
 
 
-def _hdr(gid):
-    return {"X-Play-Guest-Id": gid}
+def _hdr(gtok):
+    return {"X-Play-Guest-Token": gtok}
+
+
+def _gid(gtok):
+    return gtok.split(".", 1)[0]
 
 
 def test_draw_offer_accept_finishes_as_agreement():
@@ -75,10 +81,10 @@ def test_abort_only_when_few_moves_and_no_rated_effect():
 
 
 def test_abort_rejected_after_moves():
-    match_id, a_id, _ = _pair()
-    play_service.submit_move({"id": a_id, "name": "A", "rating": 1500}, match_id, "e2e4")
+    match_id, a_tok, _ = _pair()
+    play_service.submit_move({"id": _gid(a_tok), "name": "A", "rating": 1500}, match_id, "e2e4")
     play_service.submit_move({"id": _b(match_id), "name": "B", "rating": 1500}, match_id, "e7e5")
-    r = client.post(f"/api/play/match/{match_id}/abort", headers=_hdr(a_id))
+    r = client.post(f"/api/play/match/{match_id}/abort", headers=_hdr(a_tok))
     assert r.status_code == 400
 
 
@@ -88,15 +94,15 @@ def _b(match_id):
 
 
 def test_rematch_creates_new_match_swapped_colors():
-    match_id, a_id, b_id = _pair()
+    match_id, a_tok, b_tok = _pair()
+    a_id, b_id = _gid(a_tok), _gid(b_tok)
     # Finish the game (resign by A).
-    client.post(f"/api/play/match/{match_id}/resign", headers=_hdr(a_id))
-    old = play_service.get_match(match_id)
+    client.post(f"/api/play/match/{match_id}/resign", headers=_hdr(a_tok))
     # A offers rematch.
-    r = client.post(f"/api/play/match/{match_id}/offer", json={"kind": "rematch"}, headers=_hdr(a_id))
+    r = client.post(f"/api/play/match/{match_id}/offer", json={"kind": "rematch"}, headers=_hdr(a_tok))
     assert r.status_code == 200
     # B accepts → new match.
-    r = client.post(f"/api/play/match/{match_id}/offer/respond", json={"accept": True}, headers=_hdr(b_id))
+    r = client.post(f"/api/play/match/{match_id}/offer/respond", json={"accept": True}, headers=_hdr(b_tok))
     assert r.status_code == 200
     # Find the new rematch (a different, playing match) with swapped colors.
     rematch = [
@@ -132,11 +138,11 @@ def test_chat_empty_rejected():
 
 
 def test_offer_requires_participant():
-    match_id, a_id, _ = _pair()
+    match_id, a_tok, _ = _pair()
     other = client.post("/api/play/seek", json={
         "timeControl": {"kind": "blitz", "baseSeconds": 60, "incrementSeconds": 0},
         "rated": False, "color": "w",
-    }).headers["x-play-guest-id"]
+    }).headers["x-play-guest-token"]
     r = client.post(f"/api/play/match/{match_id}/offer", json={"kind": "draw"}, headers=_hdr(other))
     assert r.status_code == 403
 

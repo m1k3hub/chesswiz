@@ -220,6 +220,41 @@ VITE_SCIDB_API_BASE=http://localhost:5001/api npm run build
   AWS ECS/Fargate or any container host. The SPA is static and can be served
   from CloudFront/S3 or Cloudflare Pages.
 
+- **Play state**:
+  - Set `PLAY_DATABASE_URL` to persist seeks, matches, moves, clocks, ratings, offers, and finished games through restarts (SQLite or PostgreSQL; synchronous write-through store).
+  - Example: `PLAY_DATABASE_URL=sqlite:///./data/play.db` or `PLAY_DATABASE_URL=postgresql+psycopg2://user:pass@localhost/scidb`.
+  - Alembic migration `0003_play_state` adds the required tables. Production Compose sets it alongside `DATABASE_URL`.
+  - Chess960 starts and move validation require the real native Tcl bridge; they never fall back to standard-chess mocks.
+
+## Subscription billing
+
+Calabar includes provider-neutral subscription state and an optional Stripe test-mode adapter. Hosted Checkout and the customer portal keep card data outside Chesswiz.
+
+- `BILLING_DATABASE_URL` enables persistent subscription and webhook-event state (SQLite or PostgreSQL). Production Compose sets this explicitly alongside the other database URLs.
+- Configure `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`, and `STRIPE_PORTAL_RETURN_URL` to enable hosted billing.
+- `BILLING_ENFORCE=1` requires an active/trialing, unexpired subscription for analysis start and database create/import/convert. It is disabled by default; casual guest play is unchanged.
+- `GET /api/billing/status`, `POST /api/billing/checkout`, and `POST /api/billing/portal` require the authenticated OIDC user. `POST /api/billing/webhook` is public only at that path and requires a valid timestamped Stripe HMAC signature.
+- Webhook event IDs are persisted for idempotent retries. Tests use stubbed Stripe HTTP and local signatures only; no live charges are made.
+- Migration `0004_billing` adds the subscription tables.
+
+## Production deployment
+
+- `Dockerfile` compiles the native Chesswiz/Stockfish runtime and packages the API, native Tcl bridge, ECO data, migrations, and health checks.
+- `Dockerfile.web` builds the React SPA and serves it through nginx with API/WebSocket proxying. The production build sets `VITE_SCIDB_PLAY_WS=1` explicitly so online play uses the real `/api/ws/play` transport rather than the browser mock.
+- `docker-compose.prod.yml` starts PostgreSQL, Redis, the migrated adapter, and the SPA. Copy `.env.production.example` and replace all placeholders; do not commit secrets. The adapter is intentionally not published on a host port; browser and API traffic use the web proxy.
+- Startup runs `alembic upgrade head` before Uvicorn accepts traffic. Set `SCIDB_AUTO_MIGRATE=0` only for an externally managed migration process.
+- Production validation requires OIDC, `DATABASE_URL`, `PLAY_DATABASE_URL`, `BILLING_DATABASE_URL`, the native interpreter/bridge, and Stockfish. Paid enforcement additionally requires the complete Stripe configuration.
+- AWS deployments pass all native/OIDC/billing settings through the sensitive Terraform `runtime_environment` map; see `infra/aws/README.md`.
+- Local production-stack verification (with development-only auth and a throwaway password) is:
+  ```sh
+  POSTGRES_PASSWORD=local-test-password \\
+  SCIDB_ENV=development \\
+  SCIDB_ALLOWED_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 \\
+  VITE_ENABLE_AUTH=0 VITE_ENABLE_BILLING=0 \\
+  docker compose -f docker-compose.prod.yml up --build
+  ```
+  Then check `curl http://localhost:8080/api/health/ready`; the response must include `playStore: ok`, `billingStore: ok`, `tclBridge: active`, and `engine: available`. Use `CALABAR_API_URL=http://localhost:8080` and `PLAYWRIGHT_BASE_URL=http://localhost:8080` for the browser smoke tests against the same-origin nginx proxy.
+
 ## OIDC authentication
 
 Frontend environment variables:

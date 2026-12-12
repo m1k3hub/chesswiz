@@ -10,14 +10,14 @@ Additive only — safe to apply to a live database:
 Downgrade notes: ``op.drop_column`` on SQLite requires SQLite >= 3.35
 (satisfied by any CPython >= 3.10 build). PostgreSQL has no such restriction.
 
-Revision ID: 0002_workspaces_analysis_jobs_columns
+Revision ID: 0002_workspaces_analysis_jobs
 Revises: 0001_initial
 Create Date: 2026-07-21
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0002_workspaces_analysis_jobs_columns"
+revision = "0002_workspaces_analysis_jobs"
 down_revision = "0001_initial"
 branch_labels = None
 depends_on = None

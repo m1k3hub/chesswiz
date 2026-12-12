@@ -9,6 +9,7 @@
  */
 
 import { useRef, useCallback } from 'react';
+import { isAuthEnabled } from '@/config';
 import ChessBoard, { type ChessBoardHandle, type GameMove } from '@/features/board/ChessBoard';
 
 export interface GenerateReportDetail {
@@ -21,6 +22,7 @@ export interface GenerateReportDetail {
 
 export default function BoardPanel() {
   const boardRef = useRef<ChessBoardHandle>(null);
+  const authEnabled = isAuthEnabled();
 
   const handleGenerate = useCallback(() => {
     const moves = boardRef.current?.getMoves() ?? [];
@@ -47,14 +49,21 @@ export default function BoardPanel() {
           <h2>Opening laboratory</h2>
         </div>
         <div className="toolbar-actions">
-          <button className="ghost-btn" onClick={() => window.ScidbWorkspace?.toast('PGN import is ready for the API adapter', 'accent')}>
+          <button
+            className="ghost-btn"
+            disabled={!authEnabled}
+            title={authEnabled ? 'Import PGN into a database' : 'Sign in required to import PGN databases'}
+            onClick={() => window.dispatchEvent(new CustomEvent('scidb:open-database-manager'))}
+          >
             Import PGN
           </button>
           <button
             className="primary-btn"
+            disabled={!authEnabled}
+            title={authEnabled ? 'Create a new database' : 'Sign in required to create databases'}
             onClick={() => {
-              window.ScidbWorkspace?.toast('Database creation is ready for the API adapter', 'accent');
               window.ScidbWorkspace?.setActivePanel('database-manager');
+              window.dispatchEvent(new CustomEvent('scidb:open-database-manager'));
             }}
           >
             ＋ New database

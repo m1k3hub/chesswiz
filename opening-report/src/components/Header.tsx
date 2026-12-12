@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import { isAuthEnabled } from '@/config';
+import { isAuthEnabled, isBillingEnabled } from '@/config';
+import BillingControl from '@/features/billing/BillingControl';
 import { useAuth } from '@/features/auth/AuthProvider';
 import LoginButton from '@/features/auth/LoginButton';
 import LogoutButton from '@/features/auth/LogoutButton';
+import { useWorkspaceStore } from '@/state/workspace';
 
 /**
  * Header — top navigation bar for the scidb-beta workspace.
@@ -10,6 +12,9 @@ import LogoutButton from '@/features/auth/LogoutButton';
 export default function Header() {
   const { isAuthenticated } = useAuth();
   const authEnabled = isAuthEnabled();
+  const billingEnabled = isBillingEnabled();
+  const activePlayMode = useWorkspaceStore((s) => s.activePlayMode);
+  const setPlayMode = useWorkspaceStore((s) => s.setPlayMode);
   const [theme, setTheme] = useState(() => {
     if (typeof document === 'undefined') return 'dark';
     return document.body.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
@@ -33,17 +38,22 @@ export default function Header() {
         <span className="brand-mark">♞</span>
         <div>
           <h1>
-            scidb<span>-beta</span>
+            Chesswiz<span> Play</span>
           </h1>
-          <small>chess database studio</small>
+          <small>online chess &amp; analysis</small>
         </div>
       </div>
-      <nav className="top-nav">
-        <button className="top-nav-item active">Workspace</button>
-        <button className="top-nav-item">Databases</button>
-        <button className="top-nav-item">Reports</button>
+      <nav className="top-nav" aria-label="Primary navigation">
         <button
-          className="top-nav-item"
+          className={`top-nav-item ${activePlayMode !== 'play' ? 'active' : ''}`}
+          onClick={() => setPlayMode('analysis')}
+        >
+          Workspace
+        </button>
+        <button className="top-nav-item top-nav-secondary">Databases</button>
+        <button className="top-nav-item top-nav-secondary">Reports</button>
+        <button
+          className={`top-nav-item ${activePlayMode === 'play' ? 'active' : ''}`}
           title="Online play"
           onClick={() => window.dispatchEvent(new CustomEvent('scidb:open-play'))}
         >
@@ -52,7 +62,7 @@ export default function Header() {
       </nav>
       <div className="header-right">
         <span className="sync-status">
-          <i></i> Local workspace
+          <i></i> {authEnabled ? 'Online workspace' : 'Public beta'}
         </span>
         <button
           id="theme-toggle"
@@ -62,6 +72,7 @@ export default function Header() {
         >
           {theme === 'light' ? '☀️' : '☾'}
         </button>
+        {billingEnabled && authEnabled && <BillingControl />}
         {authEnabled ? (
           isAuthenticated ? (
             <LogoutButton />
@@ -69,7 +80,12 @@ export default function Header() {
             <LoginButton />
           )
         ) : (
-          <button className="avatar">MT</button>
+          <span
+            className="beta-badge"
+            title="Free public beta — play casual games and analyze without an account"
+          >
+            Guest beta
+          </span>
         )}
       </div>
     </header>

@@ -51,6 +51,23 @@ export function getOidcConfig(): OidcConfig | null {
   };
 }
 
+export function isBillingEnabled(): boolean {
+  const raw = import.meta.env?.VITE_ENABLE_BILLING;
+  return !!raw && ENABLED_VALUES.has(String(raw).toLowerCase());
+}
+
+/** Optional explicit HTTPS origin allowlisted for hosted billing redirects (e.g. custom portal domain). */
+export function getBillingAllowedOrigin(): string | null {
+  const raw = import.meta.env?.VITE_BILLING_ALLOWED_ORIGIN;
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Returns the API base URL from env or default.
  */

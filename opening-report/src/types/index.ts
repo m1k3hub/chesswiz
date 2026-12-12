@@ -607,6 +607,14 @@ export interface PrepLine {
 /* ---------- Online play (Phase 0: types only; backend wired in later phases) ---------- */
 
 export type PlayMode = 'analysis' | 'play';
+export interface BillingStatus {
+  active: boolean;
+  status: string;
+  plan: string;
+  currentPeriodEnd: number;
+  cancelAtPeriodEnd: boolean;
+}
+
 export type PlayVariant = 'standard' | 'chess960';
 
 export interface PlayTimeControl {
@@ -673,13 +681,36 @@ export interface PlayMove {
   latencyMs: number;
 }
 
+export interface PlayGuestSession {
+  guestId: string;
+  guestToken: string;
+  name: string;
+}
+
+export interface PlayWsTicket {
+  ticket: string;
+  userId: string;
+  name: string;
+  isGuest: boolean;
+  expiresIn: number;
+}
+
+export interface PlayMe {
+  userId: string;
+  name: string;
+  isGuest: boolean;
+}
+
 /** Server→client event union for the /api/ws/play channel (and the mock). */
 export type PlayEvent =
+  | { type: 'seek.list'; seeks: PlaySeek[] }
   | { type: 'seek.created'; seek: PlaySeek }
   | { type: 'seek.cancelled'; seekId: string }
   | { type: 'match.paired'; match: PlayMatch }
+  | { type: 'match.resync'; match: PlayMatch; moves: PlayMove[] }
   | { type: 'match.move'; matchId: string; move: PlayMove; clocks: PlayMatch['clocks']; clockUpdatedAt: number }
   | { type: 'match.finish'; matchId: string; result: PlayResult; clocks: PlayMatch['clocks'] }
   | { type: 'match.offer'; matchId: string; offer: 'draw' | 'rematch' | 'takeback'; side: 'w' | 'b' }
   | { type: 'match.offer.response'; matchId: string; offer: 'draw' | 'rematch' | 'takeback'; accepted: boolean; side: 'w' | 'b' }
-  | { type: 'match.chat'; matchId: string; side: 'w' | 'b'; text: string };
+  | { type: 'match.chat'; matchId: string; side: 'w' | 'b'; text: string }
+  | { type: 'match.error'; code: string; message: string };

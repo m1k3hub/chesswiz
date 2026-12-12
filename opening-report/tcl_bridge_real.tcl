@@ -31,7 +31,7 @@ proc json_encode {value} {
     switch -- $type {
         str {
             set s [lindex $value 1]
-            set s [string map {\\ \\\" \" \\\" \n \\n \r \\r \t \\t} $s]
+            set s [string map {\\ \\\\ \" \\\" \n \\n \r \\r \t \\t} $s]
             return "\"$s\""
         }
         num { return [lindex $value 1] }
@@ -733,7 +733,7 @@ proc handle_tree_query {body} {
             ::scidb::game::go e
         }
     } err]} {
-        puts stderr "[tcl_bridge_real] failed to navigate to tree position: $err"
+        puts stderr "\[tcl_bridge_real\] failed to navigate to tree position: $err"
         fallback
         return
     }
@@ -780,7 +780,7 @@ proc handle_tree_query {body} {
         }
         json_response [jarr $out]
     } err]} {
-        puts stderr "[tcl_bridge_real] native tree query failed: $err"
+        puts stderr "\[tcl_bridge_real\] native tree query failed: $err"
         fallback
     }
 }
@@ -803,6 +803,82 @@ proc handle_workspace {} {
 }
 
 # ---------------------------------------------------------------------------
+# Native position validation for online play
+# ---------------------------------------------------------------------------
+
+proc handle_chess960_start {body} {
+    set idn [jval [jget $body index]]
+    if {$idn eq ""} { set idn [expr {int(rand()*960) + 1}] }
+    if {![string is integer -strict $idn] || $idn < 1 || $idn > 960} {
+        error_response 400 "Chess960 index must be between 1 and 960"
+        return
+    }
+    catch {::scidb::game::release 8}
+    ::scidb::game::new 8 Chess960
+    ::scidb::game::switch 8
+    set generated [::scidb::board::idnToFen $idn]
+    set startFen [lindex $generated 0]
+    regsub {/ } $startFen " " startFen
+    json_response [jobj [list idn [jnum $idn] fen [jstr $startFen]]]
+}
+
+proc handle_position_legal {body} {
+    set fen [jval [jget $body fen]]
+    set uci [jval [jget $body uci]]
+    set variant [jval [jget $body variant]]
+    switch -- $variant {
+        standard - Normal - "" { set nativeVariant Normal }
+        chess960 - Chess960 { set nativeVariant Chess960 }
+        default {
+            error_response 400 "unsupported variant: $variant"
+            return
+        }
+    }
+
+    set legal 0
+    set san ""
+    set nextFen ""
+    set over 0
+    set reason ""
+    set rc [catch {
+        catch {::scidb::game::release 8}
+        ::scidb::game::new 8 $nativeVariant
+        ::scidb::game::switch 8
+        ::scidb::game::clear $fen
+        ::scidb::game::move $uci
+        ::scidb::game::go e
+        set legal 1
+        set san [::scidb::game::query 8 move]
+        set nextFen [::scidb::pos::fen]
+        # Board::toFen can leave a trailing slash after the home rank. Keep
+        # the returned FEN valid for browser and standards-compliant parsers.
+        regsub {/ } $nextFen " " nextFen
+        set over [::scidb::game::query 8 over?]
+        if {$over} { set reason [::scidb::game::query 8 termination] }
+    } err]
+    if {$rc == 0} {
+        # A legal move was applied; all result fields are authoritative.
+    } else {
+        set legal 0
+    }
+
+    set mate [expr {$over && $reason eq "checkmate"}]
+    set stale [expr {$over && $reason eq "stalemate"}]
+    set draw [expr {$over && !$mate}]
+    json_response [jobj [list \
+        legal [jbool $legal] \
+        san [jstr $san] \
+        uci [jstr $uci] \
+        fen [jstr $nextFen] \
+        over [jbool $over] \
+        checkmate [jbool $mate] \
+        stalemate [jbool $stale] \
+        draw [jbool $draw] \
+        termination [jstr $reason] \
+    ]]
+}
+
+# ---------------------------------------------------------------------------
 # Request dispatch
 # ---------------------------------------------------------------------------
 
@@ -821,6 +897,10 @@ proc dispatch {method endpoint body} {
         handle_tree_query $body
     } elseif {$method eq "GET" && $endpoint eq "/api/workspace"} {
         handle_workspace
+    } elseif {$method eq "POST" && $endpoint eq "/api/position/chess960"} {
+        handle_chess960_start $body
+    } elseif {$method eq "POST" && $endpoint eq "/api/position/legal"} {
+        handle_position_legal $body
     } else {
         error_response 404 "unknown endpoint: $method $endpoint"
     }
@@ -837,7 +917,7 @@ proc handleRequest {line} {
     if {$body eq ""} { set body [jobj {}] }
 
     if {[catch { dispatch $method $endpoint $body } err]} {
-        puts stderr "[tcl_bridge_real] error dispatching $method $endpoint: $err"
+        puts stderr "\[tcl_bridge_real\] error dispatching $method $endpoint: $err"
         fallback
     }
 }
