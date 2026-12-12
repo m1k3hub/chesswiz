@@ -262,4 +262,25 @@ test.describe('Phase 1 Lichess ICS Play & Analysis Workspace', () => {
       await contextB.close();
     }
   });
+
+  test('Phase 2 Account registration unlocks Rated Quick Pairing, Profile, and Players routes', async ({ page }) => {
+    const handle = `pw_e2e_${Date.now().toString(36).slice(-6)}`;
+    await openPlayLobby(page);
+
+    await page.locator('#app-header .header-signup-btn').click();
+    await page.locator('dialog.auth-dialog #auth-reg-username').fill(handle);
+    await page.locator('dialog.auth-dialog #auth-reg-password').fill('chesswiz1234');
+    await page.locator('dialog.auth-dialog button[type="submit"]').click();
+
+    await expect(page.locator('#app-header .header-user-handle')).toContainText(`@${handle}`, { timeout: 10_000 });
+    const ratedPill = page.locator('#play-center .qp-pill', { hasText: 'Rated' });
+    await expect(ratedPill).toBeEnabled();
+
+    await page.locator('.top-nav-item', { hasText: 'Players' }).click();
+    await expect(page).toHaveURL(/\/players$/);
+
+    await page.locator('#app-header .header-user-btn').click();
+    await page.locator('.account-menu-popover button', { hasText: 'Profile' }).click();
+    await expect(page).toHaveURL(new RegExp(`/@/${handle}$`));
+  });
 });

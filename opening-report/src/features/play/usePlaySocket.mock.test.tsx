@@ -211,4 +211,47 @@ describe('usePlaySocket (Phase 2 mock event stream)', () => {
       whiteAccuracy: 91.2,
     });
   });
+
+  it('handles Phase 2 challenge.received, challenge.declined, and match.finish ratingChanges', () => {
+    mockPlay.__injectSeek(foreignSeek('s1', userB, 'w'));
+    mountSocket();
+    mockPlay.acceptSeek('s1');
+    const matchId = useWorkspaceStore.getState().activeMatchId!;
+
+    act(() => {
+      mockPlay.__emit({
+        type: 'challenge.received',
+        challenge: {
+          id: 'ch-direct-9',
+          url: '/challenge/ch-direct-9',
+          challenger: userB,
+          targetUserId: userA.id,
+          timeControl: { kind: 'blitz', baseSeconds: 300, incrementSeconds: 0 },
+          variant: 'standard',
+          color: 'random',
+          rated: true,
+          status: 'open',
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 900_000,
+        },
+      });
+    });
+    expect(useWorkspaceStore.getState().incomingChallenges.map((c) => c.id)).toEqual(['ch-direct-9']);
+
+    act(() => {
+      mockPlay.__emit({ type: 'challenge.declined', challengeId: 'ch-direct-9' });
+      mockPlay.__emit({
+        type: 'match.finish',
+        matchId,
+        result: { kind: 'resign', winner: 'b' },
+        clocks: { whiteMs: 120_000, blackMs: 130_000 },
+        ratingChanges: {
+          white: { perf: 'blitz', before: 1500, after: 1486, delta: -14 },
+          black: { perf: 'blitz', before: 1500, after: 1514, delta: 14 },
+        },
+      });
+    });
+    expect(useWorkspaceStore.getState().incomingChallenges).toEqual([]);
+    expect(useWorkspaceStore.getState().activeMatch?.ratingChanges?.black?.delta).toBe(14);
+  });
 });

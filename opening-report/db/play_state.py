@@ -11,11 +11,25 @@ import json
 import os
 from typing import Any
 
-from sqlalchemy import create_engine, delete, select, text
+from sqlalchemy import create_engine, delete, inspect as sa_inspect, select, text
 from sqlalchemy.orm import sessionmaker
 
 import config
-from .models import Base, PlayChallenge, PlayGameReview, PlayMatch, PlayRating, PlayReview, PlaySeek
+from .models import (
+    Base,
+    IcsFollow,
+    IcsSession,
+    IcsUser,
+    PlayChallenge,
+    PlayGameReview,
+    PlayMatch,
+    PlayPerfRating,
+    PlayRating,
+    PlayRatingHistory,
+    PlayReview,
+    PlaySeek,
+    PlayUserGame,
+)
 
 _PLAY_TABLES = [
     PlaySeek.__table__,
@@ -24,6 +38,15 @@ _PLAY_TABLES = [
     PlayReview.__table__,
     PlayChallenge.__table__,
     PlayGameReview.__table__,
+]
+
+_ACCOUNT_AND_PERF_TABLES = [
+    IcsUser.__table__,
+    IcsSession.__table__,
+    IcsFollow.__table__,
+    PlayPerfRating.__table__,
+    PlayRatingHistory.__table__,
+    PlayUserGame.__table__,
 ]
 
 DEFAULT_MAX_FINISHED_CACHE = 500
@@ -42,7 +65,12 @@ def _sync_url(url: str) -> str:
         return "postgresql+psycopg2://" + url[len("postgresql+psycopg://"):]
     if url.startswith("postgresql://"):
         return "postgresql+psycopg2://" + url[len("postgresql://"):]
+    if url.startswith("sqlite+aiosqlite://"):
+        return "sqlite://" + url[len("sqlite+aiosqlite://"):]
     return url
+
+
+sync_url = _sync_url
 
 
 class PlayStateStore:
@@ -55,15 +83,19 @@ class PlayStateStore:
         if not self.database_url:
             return
         self.engine = create_engine(_sync_url(self.database_url), pool_pre_ping=True)
-        # In production, Alembic owns schema creation/upgrades (migrations 0003/0005).
+        # In production, Alembic owns schema creation/upgrades (migrations 0003/0005/0006).
         # Creating tables at import time in production races across workers.
         if not _is_production_env():
-            Base.metadata.create_all(self.engine, tables=_PLAY_TABLES)
+            Base.metadata.create_all(self.engine, tables=[*_PLAY_TABLES, *_ACCOUNT_AND_PERF_TABLES])
         self._session_factory = sessionmaker(self.engine, expire_on_commit=False)
 
     @property
     def enabled(self) -> bool:
         return self._session_factory is not None
+
+    @property
+    def session_factory(self):
+        return self._session_factory
 
     def commit(
         self,
@@ -287,9 +319,22 @@ class PlayStateStore:
         if not self.enabled:
             return
         assert self._session_factory is not None
+        assert self.engine is not None
+        existing = set(sa_inspect(self.engine).get_table_names())
         with self._session_factory.begin() as session:
-            for model in (PlayGameReview, PlayChallenge, PlayReview, PlayRating, PlayMatch, PlaySeek):
-                session.execute(delete(model))
+            for model in (
+                PlayUserGame,
+                PlayRatingHistory,
+                PlayPerfRating,
+                PlayGameReview,
+                PlayChallenge,
+                PlayReview,
+                PlayRating,
+                PlayMatch,
+                PlaySeek,
+            ):
+                if model.__tablename__ in existing:
+                    session.execute(delete(model))
 
     def ping(self) -> str:
         if not self.enabled:

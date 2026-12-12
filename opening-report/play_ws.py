@@ -51,6 +51,14 @@ def get_spectator_counts() -> dict[str, int]:
     return {mid: len(socks) for mid, socks in _spectator_sockets.items() if socks}
 
 
+def is_user_online(user_id: str) -> bool:
+    return bool(user_id and _user_sockets.get(user_id))
+
+
+def online_user_ids() -> set[str]:
+    return {uid for uid, socks in _user_sockets.items() if socks}
+
+
 def _add_spectator(match_id: str, websocket: WebSocket) -> int | None:
     room = _spectator_sockets.setdefault(match_id, set())
     if websocket in room:
@@ -239,6 +247,13 @@ def _dispatch_play_event(
     etype = event.get("type")
     if etype in ("seek.created", "seek.cancelled"):
         _schedule_send(loop, websocket, event)
+    elif etype == "challenge.received":
+        ch = event.get("challenge")
+        if isinstance(ch, dict) and ch.get("targetUserId") == uid:
+            _schedule_send(loop, websocket, {"type": "challenge.received", "challenge": ch})
+    elif etype == "challenge.declined":
+        if event.get("challengerId") == uid:
+            _schedule_send(loop, websocket, {"type": "challenge.declined", "challengeId": event.get("challengeId")})
     elif etype == "match.paired":
         m = event.get("match")
         if isinstance(m, dict) and uid in (m["white"]["id"], m["black"]["id"]):
@@ -333,6 +348,13 @@ async def ws_play(
             etype = event.get("type")
             if etype in ("seek.created", "seek.cancelled") or etype in _MATCH_EVENT_TYPES:
                 pass
+            elif etype == "challenge.received":
+                ch = event.get("challenge")
+                if not isinstance(ch, dict) or ch.get("targetUserId") != uid:
+                    return
+            elif etype == "challenge.declined":
+                if event.get("challengerId") != uid:
+                    return
             elif etype == "match.paired":
                 m = event.get("match")
                 if not isinstance(m, dict) or uid not in (m["white"]["id"], m["black"]["id"]):
@@ -399,9 +421,10 @@ async def ws_play(
                 try:
                     fen, variant = await asyncio.to_thread(play_service.prepare_move, user, match_id)
                     validated = await native_play.validate_move(fen, uci, variant)
-                    await asyncio.to_thread(
+                    move_res = await asyncio.to_thread(
                         play_service.submit_move, user, match_id, uci, validated=validated, expected_fen=fen
                     )
+                    await play_routes._drain_conditional_premoves(match_id, move_res)
                 except native_play.NativeRulesUnavailable as exc:
                     await _send(websocket, {"type": "match.error", "code": "native_unavailable", "message": str(exc)})
                     continue

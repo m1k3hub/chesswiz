@@ -17,8 +17,61 @@ const GUEST_TOKEN_KEY = 'scidb-play-guest-token';
 const GUEST_NAME_KEY = 'scidb-play-guest-name';
 
 let authenticatedUserId: string | null = null;
+let accountUserId: string | null = null;
 let authoritativeUserId: string | null = null;
+let csrfTokenMem: string | null = null;
 let guestMintPromise: Promise<PlayGuestSession> | null = null;
+
+/** Read a named cookie value from document.cookie safely. */
+export function readCsrfCookie(): string | null {
+  if (typeof document === 'undefined' || !document.cookie) return null;
+  const parts = document.cookie.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === 'cw_csrf') {
+      const raw = part.slice(idx + 1).trim();
+      if (!raw) return null;
+      try {
+        return decodeURIComponent(raw);
+      } catch {
+        return raw;
+      }
+    }
+  }
+  return null;
+}
+
+/** Return the active CSRF double-submit token (prefers live cw_csrf cookie, falls back to memory). */
+export function getCsrfToken(): string | null {
+  const fromCookie = readCsrfCookie();
+  if (fromCookie) return fromCookie;
+  return csrfTokenMem && csrfTokenMem.trim() ? csrfTokenMem : null;
+}
+
+/** Record the active first-party account session (called by AccountProvider). */
+export function setAccountSession(userId: string | null, csrfToken?: string | null): void {
+  const normalizedId = userId && userId.trim() ? userId.trim() : null;
+  accountUserId = normalizedId;
+  if (csrfToken !== undefined) {
+    csrfTokenMem = csrfToken && csrfToken.trim() ? csrfToken.trim() : null;
+  } else if (!normalizedId) {
+    csrfTokenMem = null;
+  }
+  // Keep authoritative play user id synchronized with account session transitions.
+  authoritativeUserId = normalizedId;
+}
+
+/** Return the signed-in first-party account user id, or null when not signed in. */
+export function getAccountUserId(): string | null {
+  return accountUserId;
+}
+
+/** True when a first-party account cookie session is active. */
+export function hasAccountSession(): boolean {
+  return Boolean(accountUserId);
+}
 
 function generateFallbackGuestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -82,7 +135,7 @@ export function setStoredGuestSession(session: PlayGuestSession | null): void {
   writeStorage(GUEST_ID_KEY, session.guestId);
   writeStorage(GUEST_TOKEN_KEY, session.guestToken);
   writeStorage(GUEST_NAME_KEY, session.name);
-  if (!authenticatedUserId) {
+  if (!authenticatedUserId && !accountUserId) {
     authoritativeUserId = session.guestId;
   }
 }
@@ -111,18 +164,20 @@ export function setAuthoritativePlayUserId(userId: string | null): void {
   authoritativeUserId = userId && userId.trim() ? userId.trim() : null;
 }
 
-/** Return the best known local player id (authoritative > OIDC sub > session guest id). */
+/** Return the best known local player id (authoritative > OIDC sub > account id > session guest id). */
 export function getLocalPlayUserId(): string {
   if (authoritativeUserId) return authoritativeUserId;
   if (authenticatedUserId) return authenticatedUserId;
+  if (accountUserId) return accountUserId;
   return getPlayGuestId();
 }
 
-/** True when the given player id belongs to the local player (OIDC or guest). */
+/** True when the given player id belongs to the local player (OIDC, account, or guest). */
 export function isLocalPlayer(playerId: string | undefined | null): boolean {
   if (!playerId) return false;
   if (authoritativeUserId) return playerId === authoritativeUserId;
   if (authenticatedUserId) return playerId === authenticatedUserId;
+  if (accountUserId) return playerId === accountUserId;
   return playerId === getPlayGuestId();
 }
 
@@ -136,7 +191,7 @@ export async function ensureGuestSession(
 ): Promise<PlayGuestSession> {
   const existing = getStoredGuestSession();
   if (existing) {
-    if (!authenticatedUserId) authoritativeUserId = existing.guestId;
+    if (!authenticatedUserId && !accountUserId) authoritativeUserId = existing.guestId;
     return existing;
   }
   if (guestMintPromise) return guestMintPromise;
@@ -158,6 +213,8 @@ export async function ensureGuestSession(
 /** Reset in-memory identity state (for tests). */
 export function __resetPlayIdentity(): void {
   authenticatedUserId = null;
+  accountUserId = null;
   authoritativeUserId = null;
+  csrfTokenMem = null;
   guestMintPromise = null;
 }

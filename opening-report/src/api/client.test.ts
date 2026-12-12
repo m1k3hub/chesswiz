@@ -1,7 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MockScidbApiClient, ApiError, createApiClient, mergeHeaders, getMatchPgnUrl } from './client';
 import { setAccessToken } from './auth';
-import { __resetPlayIdentity, getPlayGuestToken, isLocalPlayer } from '@/features/play/playIdentity';
+import {
+  __resetPlayIdentity,
+  getPlayGuestToken,
+  isLocalPlayer,
+  setAccountSession,
+  setStoredGuestSession,
+} from '@/features/play/playIdentity';
 import type { SearchPayload } from '@/types';
 
 describe('MockScidbApiClient', () => {
@@ -326,5 +332,105 @@ describe('createApiClient HTTP error handling & signed play identity', () => {
     const rev = await api.startGameReview('m1');
     expect(rev.status).toBe('running');
     expect(getMatchPgnUrl('m1')).toBe('/api/play/match/m1/pgn');
+  });
+
+  it('sends credentials:include, attaches X-CW-CSRF on mutations, and omits X-Play-Guest-Token when signed in as account user', async () => {
+    setAccountSession('acct-42', 'csrf-tok-99');
+    const seen: Array<{ url: string; method: string; credentials?: RequestCredentials; headers: Record<string, string> }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({
+        url: String(input),
+        method: init?.method || 'GET',
+        credentials: init?.credentials,
+        headers: (init?.headers ?? {}) as Record<string, string>,
+      });
+      if (String(input).endsWith('/play/me/games')) {
+        return new Response(
+          JSON.stringify({
+            active: [{ id: 'm-corr', variant: 'standard', timeControl: { kind: 'correspondence', daysPerMove: 3, baseSeconds: 259200, incrementSeconds: 0 }, rated: true, white: { id: 'acct-42', name: 'Alice', rating: 1520 }, black: { id: 'acct-99', name: 'Bob', rating: 1510 }, status: 'playing', myTurn: true }],
+            recent: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (String(input).includes('/conditional-premoves')) {
+        return new Response(JSON.stringify({ conditions: { e7e5: 'g1f3' }, ok: true }), { status: 200 });
+      }
+      if (String(input).includes('/decline')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ challenges: [] }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const api = createApiClient();
+    const overview = await api.getMyGamesOverview();
+    expect(overview.active).toHaveLength(1);
+    expect(overview.active[0].myTurn).toBe(true);
+    expect(seen[0].credentials).toBe('include');
+    expect(seen[0].headers['X-Play-Guest-Token']).toBeUndefined();
+    expect(seen[0].headers['X-CW-CSRF']).toBeUndefined();
+
+    await api.setConditionalPremoves('m-corr', { e7e5: 'g1f3' });
+    expect(seen[1].method).toBe('POST');
+    expect(seen[1].credentials).toBe('include');
+    expect(seen[1].headers['X-CW-CSRF']).toBe('csrf-tok-99');
+    expect(seen[1].headers['X-Play-Guest-Token']).toBeUndefined();
+
+    const fetched = await api.getConditionalPremoves('m-corr');
+    expect(fetched.conditions).toEqual({ e7e5: 'g1f3' });
+    expect(seen[2].method).toBe('GET');
+    expect(seen[2].credentials).toBe('include');
+    expect(seen[2].headers['X-CW-CSRF']).toBeUndefined();
+
+    await api.clearConditionalPremoves('m-corr');
+    expect(seen[3].method).toBe('DELETE');
+    expect(seen[3].headers['X-CW-CSRF']).toBe('csrf-tok-99');
+
+    await api.declineChallenge('ch-direct-1');
+    expect(seen[4].method).toBe('POST');
+    expect(seen[4].headers['X-CW-CSRF']).toBe('csrf-tok-99');
+  });
+
+  it('forwards existing X-Play-Guest-Token on registerAccount when upgradeGuest is true', async () => {
+    setStoredGuestSession({
+      guestId: 'guest-up000001',
+      guestToken: 'guest-up000001.sig',
+      name: 'Guest 0001',
+    });
+    let capturedHeaders: Record<string, string> = {};
+    let capturedBody: Record<string, unknown> = {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+        capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            user: {
+              id: 'u-new',
+              username: 'NewPlayer',
+              displayName: 'NewPlayer',
+              bio: '',
+              country: null,
+              title: null,
+              createdAt: 1,
+              lastSeenAt: 1,
+            },
+            csrfToken: 'csrf-new',
+          }),
+          { status: 201 },
+        );
+      }),
+    );
+
+    const res = await createApiClient().registerAccount({
+      username: 'NewPlayer',
+      password: 'password123',
+      upgradeGuest: true,
+    });
+    expect(res.user.username).toBe('NewPlayer');
+    expect(capturedHeaders['X-Play-Guest-Token']).toBe('guest-up000001.sig');
+    expect(capturedBody.upgradeGuest).toBe(true);
   });
 });

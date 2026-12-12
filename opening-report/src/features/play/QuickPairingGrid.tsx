@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { createApiClient } from '@/api/client';
 import { isAuthEnabled } from '@/config';
 import { useAuth } from '@/features/auth/AuthProvider';
+import { useAccount } from '@/features/auth/AccountProvider';
 import { useWorkspaceStore } from '@/state/workspace';
 import type { PlayVariant } from '@/types';
 import { navigateToRoute } from './playRouting';
@@ -44,7 +45,8 @@ export default function QuickPairingGrid({ onOpenCustom }: QuickPairingGridProps
   const poolSearch = useWorkspaceStore((s) => s.poolSearch);
   const setPoolSearch = useWorkspaceStore((s) => s.setPoolSearch);
   const { isAuthenticated } = useAuth();
-  const canRate = isAuthEnabled() && isAuthenticated;
+  const account = useAccount();
+  const canRate = Boolean(account.user) || (isAuthEnabled() && isAuthenticated);
 
   const [variant, setVariant] = useState<PlayVariant>('standard');
   const [rated, setRated] = useState(false);
@@ -145,11 +147,14 @@ export default function QuickPairingGrid({ onOpenCustom }: QuickPairingGridProps
             className={`qp-pill ${rated && canRate ? 'active' : ''}`}
             onClick={() => canRate && setRated(true)}
             disabled={!canRate || Boolean(poolSearch)}
-            title={canRate ? 'Play a rated game' : 'Sign in required for rated games'}
+            title={canRate ? 'Play a rated game' : 'Sign in for rated games'}
           >
             Rated
           </button>
         </div>
+        {!canRate && (
+          <span className="qp-rated-hint">Sign in for rated games</span>
+        )}
       </div>
 
       {poolSearch && (

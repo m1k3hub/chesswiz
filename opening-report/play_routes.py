@@ -259,6 +259,11 @@ class ChallengePayload(BaseModel):
     color: str = "random"
     rated: bool = False
     startFen: str | None = None
+    targetUsername: str | None = None
+
+
+class ConditionalPremovesPayload(BaseModel):
+    conditions: dict[str, str]
 
 
 def _adapter():
@@ -271,19 +276,69 @@ def _adapter():
 async def _play_user(request: Request, authorization: str | None) -> tuple[dict[str, Any], bool, str | None]:
     """Return (user, is_guest, guest_token).
 
-    Authenticated users resolve via async OIDC / Bearer verification (supporting
-    both RS256 JWKS and OIDC introspection). Guests must present a valid
-    HMAC-signed ``X-Play-Guest-Token``; unsigned ``X-Play-Guest-Id`` is rejected
-    unless ``SCIDB_ALLOW_INSECURE_DEV_AUTH=1`` (never in production).
+    Auth resolution priority:
+      1. OIDC Bearer JWT (or explicitly opted-in dev dummy JWT).
+      2. Valid first-party ``cw_session`` cookie -> authenticated non-guest account.
+      3. Signed HMAC ``X-Play-Guest-Token`` -> guest.
+      4. Unsigned ``X-Play-Guest-Id`` ONLY when ``SCIDB_ALLOW_INSECURE_DEV_AUTH=1``,
+         else mint a fresh guest identity.
     """
     authenticate, _, _ = _adapter()
-    payload = getattr(request.state, "user", None)
-    if payload is None and authorization:
-        payload = await authenticate(authorization)
-    if payload:
-        sub = payload.get("sub") or payload.get("id") or "user-" + uuid.uuid4().hex[:8]
-        name = payload.get("name") or payload.get("preferred_username") or sub
-        return {"id": sub, "name": name, "rating": 1500, "title": payload.get("title")}, False, None
+    state_user = getattr(request.state, "user", None)
+    payload: dict[str, Any] | None = None
+
+    # Priority 1: OIDC Bearer JWT.
+    if authorization:
+        if isinstance(state_user, dict) and state_user.get("authKind") != "account":
+            payload = state_user
+        else:
+            payload = await authenticate(authorization)
+        if payload:
+            sub = payload.get("sub") or payload.get("id") or "user-" + uuid.uuid4().hex[:8]
+            name = payload.get("name") or payload.get("preferred_username") or sub
+            username = payload.get("username") or payload.get("preferred_username") or name
+            return {
+                "id": sub,
+                "username": username,
+                "name": name,
+                "rating": 1500,
+                "title": payload.get("title"),
+                "isGuest": False,
+                "authKind": "oidc",
+            }, False, None
+    else:
+        # Priority 2: First-party cw_session cookie (from middleware or direct lookup).
+        if isinstance(state_user, dict) and not state_user.get("isGuest"):
+            sub = state_user.get("sub") or state_user.get("id")
+            if sub:
+                username = state_user.get("username") or state_user.get("name") or sub
+                return {
+                    "id": sub,
+                    "username": username,
+                    "name": username,
+                    "displayName": state_user.get("displayName") or username,
+                    "rating": 1500,
+                    "title": state_user.get("title"),
+                    "isGuest": False,
+                    "authKind": state_user.get("authKind", "account"),
+                }, False, None
+        raw_session = request.cookies.get("cw_session")
+        if raw_session:
+            import accounts  # noqa: WPS433
+
+            resolved = await asyncio.to_thread(accounts.account_service.get_session, raw_session)
+            if resolved is not None:
+                acct_user = resolved[0]
+                return {
+                    "id": acct_user["id"],
+                    "username": acct_user["username"],
+                    "name": acct_user["username"],
+                    "displayName": acct_user["displayName"],
+                    "rating": 1500,
+                    "title": acct_user.get("title"),
+                    "isGuest": False,
+                    "authKind": "account",
+                }, False, None
 
     guest_token_hdr = request.headers.get("x-play-guest-token")
     if guest_token_hdr is not None:
@@ -441,6 +496,25 @@ async def create_challenge(
             status_code=403,
             detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
         )
+    target_user: dict[str, Any] | None = None
+    if body.targetUsername is not None and body.targetUsername.strip():
+        if is_guest:
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "auth_required", "message": "Sign in to challenge a player directly"},
+            )
+        import accounts  # noqa: WPS433
+
+        target_user = await asyncio.to_thread(
+            accounts.account_service.get_user_by_username, body.targetUsername.strip()
+        )
+        if target_user is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "user_not_found", "message": "Player not found"},
+            )
+        if target_user["id"] == user["id"]:
+            raise HTTPException(status_code=400, detail="cannot challenge yourself")
     if body.variant not in ("standard", "chess960"):
         raise HTTPException(status_code=400, detail="unsupported variant")
     payload = body.model_dump()
@@ -453,14 +527,49 @@ async def create_challenge(
         except native_play.NativeRulesUnavailable as exc:
             raise HTTPException(status_code=503, detail={"code": "native_unavailable", "message": str(exc)}) from exc
     try:
-        return await asyncio.to_thread(play_service.create_challenge, user, payload, is_guest=is_guest)
-    except PermissionError:
+        return await asyncio.to_thread(
+            play_service.create_challenge,
+            user,
+            payload,
+            is_guest=is_guest,
+            target_user=target_user,
+        )
+    except PermissionError as exc:
+        if str(exc) == "auth_required":
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "auth_required", "message": "Sign in required"},
+            ) from exc
         raise HTTPException(
             status_code=403,
             detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
-        )
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/challenges/incoming")
+async def incoming_challenges(
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    challenges = await asyncio.to_thread(play_service.list_incoming_challenges, user["id"])
+    return {"challenges": challenges}
+
+
+@router.get("/challenges/outgoing")
+async def outgoing_challenges(
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    challenges = await asyncio.to_thread(play_service.list_outgoing_challenges, user["id"])
+    return {"challenges": challenges}
 
 
 @router.get("/challenge/{challenge_id}")
@@ -485,11 +594,36 @@ async def accept_challenge(
         return await asyncio.to_thread(play_service.accept_challenge, user, challenge_id, is_guest=is_guest)
     except KeyError:
         raise HTTPException(status_code=404, detail="challenge not found")
-    except PermissionError:
+    except PermissionError as exc:
+        if str(exc) == "challenge_wrong_target":
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "challenge_wrong_target", "message": "This challenge is for another player"},
+            ) from exc
         raise HTTPException(
             status_code=403,
             detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
-        )
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/challenge/{challenge_id}/decline")
+async def decline_challenge(
+    challenge_id: str,
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    try:
+        return await asyncio.to_thread(play_service.decline_challenge, user["id"], challenge_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="challenge not found")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="not your challenge")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -641,10 +775,10 @@ async def my_rating(
     request: Request,
     response: Response,
     authorization: str | None = Header(default=None),
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     user, is_guest, guest_token = await _play_user(request, authorization)
     _set_guest_header(response, user, is_guest, guest_token)
-    return play_service.get_my_rating(user["id"])
+    return await asyncio.to_thread(play_service.get_my_rating_summary, user["id"])
 
 
 class MovePayload(BaseModel):
@@ -654,6 +788,40 @@ class MovePayload(BaseModel):
 def _participant_or_403(user: dict[str, Any], match: dict[str, Any]) -> None:
     if user["id"] not in (match["white"]["id"], match["black"]["id"]):
         raise HTTPException(status_code=403, detail="not a participant")
+
+
+async def _drain_conditional_premoves(match_id: str, move_res: dict[str, Any]) -> dict[str, Any]:
+    """Execute any deferred non-standard (Chess960) correspondence conditional premove chain."""
+    while True:
+        pending = move_res.pop("pendingConditionalPremove", None)
+        if not isinstance(pending, dict):
+            break
+        try:
+            c_validated = await native_play.validate_move(
+                pending["fen"], pending["uci"], pending["variant"]
+            )
+        except Exception:
+            break
+        if not c_validated.legal:
+            break
+        try:
+            c_res = await asyncio.to_thread(
+                play_service.submit_move,
+                pending["user"],
+                match_id,
+                pending["uci"],
+                validated=c_validated,
+                expected_fen=pending["fen"],
+                _chain_depth=int(pending.get("chainDepth", 1)),
+            )
+        except Exception:
+            break
+        move_res["match"] = c_res["match"]
+        move_res["result"] = c_res["result"]
+        move_res.setdefault("autoMoves", []).append(c_res["move"])
+        if "pendingConditionalPremove" in c_res:
+            move_res["pendingConditionalPremove"] = c_res["pendingConditionalPremove"]
+    return move_res
 
 
 @router.post("/match/{match_id}/move")
@@ -672,9 +840,10 @@ async def submit_move(
         # and pin expected_fen so an async validation cannot rewind a newer position.
         fen, variant = await asyncio.to_thread(play_service.prepare_move, user, match_id)
         validated = await native_play.validate_move(fen, body.uci, variant)
-        return await asyncio.to_thread(
+        res = await asyncio.to_thread(
             play_service.submit_move, user, match_id, body.uci, validated=validated, expected_fen=fen
         )
+        return await _drain_conditional_premoves(match_id, res)
     except native_play.NativeRulesUnavailable as exc:
         raise HTTPException(status_code=503, detail={"code": "native_unavailable", "message": str(exc)}) from exc
     except KeyError:
@@ -683,6 +852,64 @@ async def submit_move(
         raise HTTPException(status_code=403, detail="not a participant")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/match/{match_id}/conditional-premoves")
+async def get_conditional_premoves(
+    match_id: str,
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    try:
+        return await asyncio.to_thread(play_service.get_conditional_premoves, user, match_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="match not found")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="not a participant")
+
+
+@router.post("/match/{match_id}/conditional-premoves")
+async def set_conditional_premoves(
+    match_id: str,
+    body: ConditionalPremovesPayload,
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    try:
+        return await asyncio.to_thread(
+            play_service.set_conditional_premoves, user, match_id, body.conditions
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="match not found")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="not a participant")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/match/{match_id}/conditional-premoves")
+async def delete_conditional_premoves(
+    match_id: str,
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    try:
+        return await asyncio.to_thread(play_service.clear_conditional_premoves, user, match_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="match not found")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="not a participant")
 
 
 @router.post("/match/{match_id}/resign")
@@ -715,10 +942,10 @@ async def my_games(
     request: Request,
     response: Response,
     authorization: str | None = Header(default=None),
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     user, is_guest, guest_token = await _play_user(request, authorization)
     _set_guest_header(response, user, is_guest, guest_token)
-    return play_service.list_my_games(user["id"])
+    return await asyncio.to_thread(play_service.get_my_games_summary, user["id"])
 
 
 class OfferPayload(BaseModel):

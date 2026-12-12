@@ -56,8 +56,14 @@ import type {
   PlayAiPayload,
   PlayLiveGamesResponse,
   PlayTvResponse,
+  PlayMyGamesResponse,
+  PlayMatchSummary,
   GameReviewResult,
   BillingStatus,
+  AccountUser,
+  AccountMeResponse,
+  AccountAuthResponse,
+  AccountProfilePatch,
 } from '@/types';
 import { authHeaders } from './auth';
 import { Chess } from 'chess.js';
@@ -65,6 +71,9 @@ import { mockPlay } from '@/features/play/mockPlayBackend';
 import {
   clearStoredGuestToken,
   ensureGuestSession,
+  getCsrfToken,
+  getPlayGuestToken,
+  hasAccountSession,
   setAuthoritativePlayUserId,
 } from '@/features/play/playIdentity';
 
@@ -127,8 +136,9 @@ export interface ScidbApiClient {
   getMatch(matchId: string): Promise<PlayMatch | null>;
   getMatchMoves(matchId: string): Promise<PlayMove[]>;
   listMyGames(): Promise<PlayMatch[]>;
+  getMyGamesOverview(): Promise<PlayMyGamesResponse>;
   getMyRating(): Promise<{ variant: PlayVariant; timeControl: string; rating: number; rd: number; vol: number }[]>;
-  // Phase 5 & Phase 1 ICS: offers, takeback, +15s, pool, challenges, AI, live/TV, PGN, review, chat
+  // Phase 5 & Phase 1/2 ICS: offers, takeback, +15s, pool, challenges, AI, live/TV, PGN, review, chat, correspondence
   offerMatch(matchId: string, kind: 'draw' | 'rematch' | 'takeback'): Promise<void>;
   respondOffer(matchId: string, accept: boolean, kind?: 'draw' | 'rematch' | 'takeback'): Promise<void>;
   abortMatch(matchId: string): Promise<PlayResult>;
@@ -141,6 +151,12 @@ export interface ScidbApiClient {
   getChallenge(challengeId: string): Promise<PlayChallenge>;
   acceptChallenge(challengeId: string): Promise<PlayMatch>;
   cancelChallenge(challengeId: string): Promise<{ ok: boolean }>;
+  declineChallenge(challengeId: string): Promise<{ ok: boolean }>;
+  listIncomingChallenges(): Promise<{ challenges: PlayChallenge[] }>;
+  listOutgoingChallenges(): Promise<{ challenges: PlayChallenge[] }>;
+  getConditionalPremoves(matchId: string): Promise<{ conditions: Record<string, string> }>;
+  setConditionalPremoves(matchId: string, conditions: Record<string, string>): Promise<{ conditions: Record<string, string> }>;
+  clearConditionalPremoves(matchId: string): Promise<{ ok: boolean }>;
   createAiMatch(payload: PlayAiPayload): Promise<PlayMatch>;
   listLiveGames(): Promise<PlayLiveGamesResponse>;
   getTvGame(): Promise<PlayTvResponse>;
@@ -150,6 +166,13 @@ export interface ScidbApiClient {
   mintPlayGuest(): Promise<PlayGuestSession>;
   createPlayWsTicket(): Promise<PlayWsTicket>;
   getPlayMe(): Promise<PlayMe>;
+  // Phase 2 First-Party Accounts
+  getAuthMe(): Promise<AccountMeResponse>;
+  registerAccount(payload: { username: string; password: string; email?: string; upgradeGuest?: boolean }): Promise<AccountAuthResponse>;
+  loginAccount(payload: { username: string; password: string }): Promise<AccountAuthResponse>;
+  logoutAccount(): Promise<{ ok: boolean }>;
+  updateAccountProfile(patch: AccountProfilePatch): Promise<{ user: AccountUser }>;
+  changeAccountPassword(payload: { currentPassword: string; newPassword: string }): Promise<{ ok: boolean }>;
   getBillingStatus(): Promise<BillingStatus>;
   createBillingCheckout(): Promise<{ url: string }>;
   createBillingPortal(): Promise<{ url: string }>;
@@ -233,9 +256,12 @@ export function mergeHeaders(base: Record<string, string>, extra?: HeadersInit):
   return merged;
 }
 
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
 async function mintPlayGuestDirect(baseUrl: string): Promise<PlayGuestSession> {
   const response = await fetch(`${baseUrl}/play/guest`, {
     method: 'POST',
+    credentials: 'include',
     headers: { ...defaultHeaders },
   });
   if (!response.ok) {
@@ -248,17 +274,21 @@ async function httpRequest<T>(baseUrl: string, path: string, options: RequestIni
   const { headers: optionHeaders, ...restOptions } = options;
   const auth = await authHeaders();
   const isPlayRoute = path.startsWith('/play/') && path !== '/play/guest';
-  const useGuestToken = isPlayRoute && !auth['Authorization'];
+  const useGuestToken = isPlayRoute && !auth['Authorization'] && !hasAccountSession();
+  const method = (restOptions.method || 'GET').toUpperCase();
+  const csrfToken = MUTATING_METHODS.has(method) ? getCsrfToken() : null;
 
   const send = async (guestToken: string | null): Promise<Response> => {
     const baseHeaders: Record<string, string> = {
       ...defaultHeaders,
       ...auth,
+      ...(csrfToken ? { 'X-CW-CSRF': csrfToken } : {}),
       ...(guestToken ? { 'X-Play-Guest-Token': guestToken } : {}),
       ...(restOptions.body !== undefined && restOptions.body !== null ? { 'Content-Type': 'application/json' } : {}),
     };
     return fetch(`${baseUrl}${path}`, {
       ...restOptions,
+      credentials: 'include',
       headers: mergeHeaders(baseHeaders, optionHeaders),
     });
   };
@@ -405,6 +435,7 @@ export class HttpScidbApiClient implements ScidbApiClient {
 
   async getGamePGN(gameId: string): Promise<string> {
     const response = await fetch(`${this.baseUrl}/games/${gameId}/pgn`, {
+      credentials: 'include',
       headers: { ...defaultHeaders, Accept: 'application/x-chess-pgn', ...(await authHeaders()) },
     });
     if (!response.ok) throw await parseApiError(response);
@@ -552,8 +583,61 @@ export class HttpScidbApiClient implements ScidbApiClient {
   getMatchMoves(matchId: string): Promise<PlayMove[]> {
     return httpRequest<PlayMove[]>(this.baseUrl, `/play/match/${matchId}/moves`);
   }
-  listMyGames(): Promise<PlayMatch[]> {
-    return httpRequest<PlayMatch[]>(this.baseUrl, '/play/me/games');
+  async listMyGames(): Promise<PlayMatch[]> {
+    const raw = await httpRequest<PlayMatch[] | PlayMyGamesResponse>(this.baseUrl, '/play/me/games');
+    if (Array.isArray(raw)) return raw;
+    const active = Array.isArray(raw?.active) ? raw.active : [];
+    const recent = Array.isArray(raw?.recent) ? raw.recent : [];
+    return [...active, ...recent].map((item): PlayMatch => ({
+      id: item.id,
+      variant: item.variant,
+      timeControl: item.timeControl,
+      rated: item.rated,
+      white: item.white,
+      black: item.black,
+      startFen: item.startFen || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+      ply: item.ply ?? item.movesCount ?? 0,
+      status: item.status ?? 'finished',
+      result: item.result ?? null,
+      clocks: item.clocks ?? { whiteMs: 0, blackMs: 0 },
+      clockUpdatedAt: item.clockUpdatedAt ?? Date.now(),
+      drawOfferSide: null,
+      rematchOfferSide: null,
+      spectators: item.spectators,
+      ratingChanges: item.ratingChanges ?? null,
+      myTurn: item.myTurn,
+    }));
+  }
+  async getMyGamesOverview(): Promise<PlayMyGamesResponse> {
+    const raw = await httpRequest<PlayMatch[] | PlayMyGamesResponse>(this.baseUrl, '/play/me/games');
+    if (Array.isArray(raw)) {
+      const toSummary = (m: PlayMatch): PlayMatchSummary => ({
+        id: m.id,
+        variant: m.variant,
+        timeControl: m.timeControl,
+        rated: m.rated,
+        white: m.white,
+        black: m.black,
+        status: m.status,
+        ply: m.ply,
+        movesCount: m.ply,
+        spectators: m.spectators,
+        clocks: m.clocks,
+        clockUpdatedAt: m.clockUpdatedAt,
+        startFen: m.startFen,
+        result: m.result,
+        myTurn: m.myTurn,
+        ratingChanges: m.ratingChanges,
+      });
+      return {
+        active: raw.filter((m) => m.status === 'playing').map(toSummary),
+        recent: raw.filter((m) => m.status !== 'playing').map(toSummary),
+      };
+    }
+    return {
+      active: Array.isArray(raw?.active) ? raw.active : [],
+      recent: Array.isArray(raw?.recent) ? raw.recent : [],
+    };
   }
   getMyRating(): Promise<{ variant: PlayVariant; timeControl: string; rating: number; rd: number; vol: number }[]> {
     return httpRequest(this.baseUrl, '/play/me/rating');
@@ -622,6 +706,40 @@ export class HttpScidbApiClient implements ScidbApiClient {
       method: 'DELETE',
     });
   }
+  declineChallenge(challengeId: string): Promise<{ ok: boolean }> {
+    return httpRequest<{ ok: boolean }>(this.baseUrl, `/play/challenge/${encodeURIComponent(challengeId)}/decline`, {
+      method: 'POST',
+    });
+  }
+  listIncomingChallenges(): Promise<{ challenges: PlayChallenge[] }> {
+    return httpRequest<{ challenges: PlayChallenge[] }>(this.baseUrl, '/play/challenges/incoming');
+  }
+  listOutgoingChallenges(): Promise<{ challenges: PlayChallenge[] }> {
+    return httpRequest<{ challenges: PlayChallenge[] }>(this.baseUrl, '/play/challenges/outgoing');
+  }
+  getConditionalPremoves(matchId: string): Promise<{ conditions: Record<string, string> }> {
+    return httpRequest<{ conditions: Record<string, string> }>(
+      this.baseUrl,
+      `/play/match/${encodeURIComponent(matchId)}/conditional-premoves`,
+    );
+  }
+  setConditionalPremoves(matchId: string, conditions: Record<string, string>): Promise<{ conditions: Record<string, string> }> {
+    return httpRequest<{ conditions: Record<string, string> }>(
+      this.baseUrl,
+      `/play/match/${encodeURIComponent(matchId)}/conditional-premoves`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ conditions }),
+      },
+    );
+  }
+  clearConditionalPremoves(matchId: string): Promise<{ ok: boolean }> {
+    return httpRequest<{ ok: boolean }>(
+      this.baseUrl,
+      `/play/match/${encodeURIComponent(matchId)}/conditional-premoves`,
+      { method: 'DELETE' },
+    );
+  }
   createAiMatch(payload: PlayAiPayload): Promise<PlayMatch> {
     return httpRequest<PlayMatch>(this.baseUrl, '/play/ai', {
       method: 'POST',
@@ -636,6 +754,7 @@ export class HttpScidbApiClient implements ScidbApiClient {
   }
   async getMatchPgn(matchId: string): Promise<string> {
     const response = await fetch(`${this.baseUrl}/play/match/${encodeURIComponent(matchId)}/pgn`, {
+      credentials: 'include',
       headers: { Accept: 'text/plain', ...(await authHeaders()) },
     });
     if (!response.ok) throw await parseApiError(response);
@@ -661,6 +780,46 @@ export class HttpScidbApiClient implements ScidbApiClient {
     const me = await httpRequest<PlayMe>(this.baseUrl, '/play/me');
     if (me?.userId) setAuthoritativePlayUserId(me.userId);
     return me;
+  }
+  getAuthMe(): Promise<AccountMeResponse> {
+    return httpRequest<AccountMeResponse>(this.baseUrl, '/auth/me');
+  }
+  registerAccount(payload: {
+    username: string;
+    password: string;
+    email?: string;
+    upgradeGuest?: boolean;
+  }): Promise<AccountAuthResponse> {
+    const guestToken = payload.upgradeGuest ? getPlayGuestToken() : null;
+    const extraHeaders: Record<string, string> = guestToken ? { 'X-Play-Guest-Token': guestToken } : {};
+    return httpRequest<AccountAuthResponse>(this.baseUrl, '/auth/register', {
+      method: 'POST',
+      headers: extraHeaders,
+      body: JSON.stringify(payload),
+    });
+  }
+  loginAccount(payload: { username: string; password: string }): Promise<AccountAuthResponse> {
+    return httpRequest<AccountAuthResponse>(this.baseUrl, '/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  logoutAccount(): Promise<{ ok: boolean }> {
+    return httpRequest<{ ok: boolean }>(this.baseUrl, '/auth/logout', {
+      method: 'POST',
+    });
+  }
+  updateAccountProfile(patch: AccountProfilePatch): Promise<{ user: AccountUser }> {
+    return httpRequest<{ user: AccountUser }>(this.baseUrl, '/auth/me', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+  changeAccountPassword(payload: { currentPassword: string; newPassword: string }): Promise<{ ok: boolean }> {
+    return httpRequest<{ ok: boolean }>(this.baseUrl, '/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   }
   getBillingStatus(): Promise<BillingStatus> {
     return httpRequest<BillingStatus>(this.baseUrl, '/billing/status');
@@ -1507,6 +1666,7 @@ export class MockScidbApiClient implements ScidbApiClient {
   async getMatch(matchId: string): Promise<PlayMatch | null> { return mockPlay.getMatch(matchId); }
   async getMatchMoves(matchId: string): Promise<PlayMove[]> { return mockPlay.getMatchMoves(matchId); }
   async listMyGames(): Promise<PlayMatch[]> { return mockPlay.listMyGames(); }
+  async getMyGamesOverview(): Promise<PlayMyGamesResponse> { return mockPlay.getMyGamesOverview(); }
   async getMyRating(): Promise<{ variant: PlayVariant; timeControl: string; rating: number; rd: number; vol: number }[]> {
     return mockPlay.getMyRating();
   }
@@ -1546,6 +1706,24 @@ export class MockScidbApiClient implements ScidbApiClient {
   async cancelChallenge(challengeId: string): Promise<{ ok: boolean }> {
     return mockPlay.cancelChallenge(challengeId);
   }
+  async declineChallenge(challengeId: string): Promise<{ ok: boolean }> {
+    return mockPlay.declineChallenge(challengeId);
+  }
+  async listIncomingChallenges(): Promise<{ challenges: PlayChallenge[] }> {
+    return { challenges: mockPlay.listIncomingChallenges() };
+  }
+  async listOutgoingChallenges(): Promise<{ challenges: PlayChallenge[] }> {
+    return { challenges: mockPlay.listOutgoingChallenges() };
+  }
+  async getConditionalPremoves(matchId: string): Promise<{ conditions: Record<string, string> }> {
+    return mockPlay.getConditionalPremoves(matchId);
+  }
+  async setConditionalPremoves(matchId: string, conditions: Record<string, string>): Promise<{ conditions: Record<string, string> }> {
+    return mockPlay.setConditionalPremoves(matchId, conditions);
+  }
+  async clearConditionalPremoves(matchId: string): Promise<{ ok: boolean }> {
+    return mockPlay.clearConditionalPremoves(matchId);
+  }
   async createAiMatch(payload: PlayAiPayload): Promise<PlayMatch> {
     return mockPlay.createAiMatch(payload);
   }
@@ -1573,6 +1751,24 @@ export class MockScidbApiClient implements ScidbApiClient {
   async getPlayMe(): Promise<PlayMe> {
     return { userId: mockPlay.me.id, name: mockPlay.me.name, isGuest: true };
   }
+  async getAuthMe(): Promise<AccountMeResponse> {
+    return { authenticated: false, user: null, csrfToken: null };
+  }
+  async registerAccount(): Promise<AccountAuthResponse> {
+    throw new Error('Account registration requires a configured server');
+  }
+  async loginAccount(): Promise<AccountAuthResponse> {
+    throw new Error('Account login requires a configured server');
+  }
+  async logoutAccount(): Promise<{ ok: boolean }> {
+    return { ok: true };
+  }
+  async updateAccountProfile(): Promise<{ user: AccountUser }> {
+    throw new Error('Profile editing requires a configured server');
+  }
+  async changeAccountPassword(): Promise<{ ok: boolean }> {
+    throw new Error('Password change requires a configured server');
+  }
   async getBillingStatus(): Promise<BillingStatus> {
     return { active: false, status: 'none', plan: 'monthly', currentPeriodEnd: 0, cancelAtPeriodEnd: false };
   }
@@ -1591,6 +1787,12 @@ const NO_MOCK_FALLBACK_METHODS = new Set([
   'mintPlayGuest',
   'createPlayWsTicket',
   'getPlayMe',
+  'getAuthMe',
+  'registerAccount',
+  'loginAccount',
+  'logoutAccount',
+  'updateAccountProfile',
+  'changeAccountPassword',
 ]);
 
 export function getApiBaseUrl(): string {

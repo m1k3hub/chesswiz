@@ -22,6 +22,82 @@ _RATING_FLOOR = 100.0
 _RD_FLOOR = 30.0
 _DEFAULT = {"r": 1500.0, "rd": 350.0, "vol": 0.06}
 
+PERFS: tuple[str, ...] = (
+    "bullet",
+    "blitz",
+    "rapid",
+    "classical",
+    "correspondence",
+    "chess960",
+)
+VALID_PERFS: frozenset[str] = frozenset(PERFS)
+
+
+def perf_for_match(variant: str | None, time_control: dict[str, Any] | None) -> str:
+    """Deterministic Lichess-style perf category for a match.
+
+    Rules:
+      - ``variant == "chess960"`` -> ``"chess960"``
+      - ``timeControl.kind == "correspondence"`` (or ``daysPerMove`` set) -> ``"correspondence"``
+      - Estimated seconds ``baseSeconds + 40 * incrementSeconds``:
+        ``< 180`` -> ``"bullet"``,
+        ``< 480`` -> ``"blitz"``,
+        ``< 1500`` -> ``"rapid"``,
+        ``>= 1500`` -> ``"classical"``.
+    """
+    norm_variant = str(variant or "standard").strip().lower()
+    if norm_variant == "chess960":
+        return "chess960"
+
+    tc = time_control if isinstance(time_control, dict) else {}
+    kind = str(tc.get("kind") or "").strip().lower()
+    if kind == "correspondence" or tc.get("daysPerMove") is not None:
+        return "correspondence"
+
+    try:
+        base_s = int(tc.get("baseSeconds") or 0)
+    except (TypeError, ValueError):
+        base_s = 0
+    try:
+        inc_s = int(tc.get("incrementSeconds") or 0)
+    except (TypeError, ValueError):
+        inc_s = 0
+
+    if base_s <= 0 and inc_s <= 0:
+        if kind in ("bullet", "blitz", "rapid", "classical"):
+            return kind
+        return "classical"
+
+    estimated = base_s + 40 * inc_s
+    if estimated < 180:
+        return "bullet"
+    if estimated < 480:
+        return "blitz"
+    if estimated < 1500:
+        return "rapid"
+    return "classical"
+
+
+def calculate_glicko2_pair(
+    a: dict[str, float],
+    b: dict[str, float],
+    score_a: float,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Compute a single-game Glicko-2 update for players A and B."""
+    ra = float(a.get("r", a.get("rating", _DEFAULT["r"])))
+    rda = float(a.get("rd", _DEFAULT["rd"]))
+    vola = float(a.get("vol", _DEFAULT["vol"]))
+    rb = float(b.get("r", b.get("rating", _DEFAULT["r"])))
+    rdb = float(b.get("rd", _DEFAULT["rd"]))
+    volb = float(b.get("vol", _DEFAULT["vol"]))
+
+    na = _update_one(ra, rda, vola, rb, rdb, score_a)
+    nb = _update_one(rb, rdb, volb, ra, rda, 1.0 - score_a)
+    return (
+        {"r": na[0], "rd": na[1], "vol": na[2]},
+        {"r": nb[0], "rd": nb[1], "vol": nb[2]},
+    )
+
 
 def _g(phi: float) -> float:
     return 1.0 / math.sqrt(1.0 + 3.0 * phi * phi / (math.pi * math.pi))

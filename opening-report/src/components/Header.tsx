@@ -1,26 +1,49 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isAuthEnabled, isBillingEnabled } from '@/config';
+import { createApiClient } from '@/api/client';
 import BillingControl from '@/features/billing/BillingControl';
 import { useAuth } from '@/features/auth/AuthProvider';
+import { useAccount } from '@/features/auth/AccountProvider';
+import type { AuthModalTab } from '@/features/auth/AuthModal';
 import LoginButton from '@/features/auth/LoginButton';
 import LogoutButton from '@/features/auth/LogoutButton';
 import { useWorkspaceStore } from '@/state/workspace';
-import { navigateToRoute } from '@/features/play/playRouting';
+import {
+  formatTimeControlLabel,
+  getProfileUsername,
+  navigateToRoute,
+} from '@/features/play/playRouting';
 import { isLocalPlayer } from '@/features/play/playIdentity';
+import type { PlayChallenge } from '@/types';
+
+const api = createApiClient();
+
+export interface HeaderProps {
+  onOpenAuth?: (tab: AuthModalTab) => void;
+}
 
 /**
- * Header — Lichess-inspired top navigation bar for Chesswiz Play & Analysis.
+ * Header — Lichess-inspired top navigation bar for Chesswiz Play, Profiles,
+ * Leaderboards, Friends, Incoming Challenges, Account Auth, and Analysis.
  */
-export default function Header() {
+export default function Header({ onOpenAuth }: HeaderProps) {
   const { isAuthenticated } = useAuth();
+  const account = useAccount();
   const authEnabled = isAuthEnabled();
   const billingEnabled = isBillingEnabled();
   const activePlayMode = useWorkspaceStore((s) => s.activePlayMode);
   const appRoute = useWorkspaceStore((s) => s.appRoute);
   const activeMatch = useWorkspaceStore((s) => s.activeMatch);
+  const incomingChallenges = useWorkspaceStore((s) => s.incomingChallenges);
   const connected = useWorkspaceStore((s) => s.connected);
   const zenMode = useWorkspaceStore((s) => s.zenMode);
   const setZenMode = useWorkspaceStore((s) => s.setZenMode);
+
+  const [challengesOpen, setChallengesOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [challengeBusyId, setChallengeBusyId] = useState<string | null>(null);
+  const challengesRef = useRef<HTMLDivElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
 
   const [theme, setTheme] = useState(() => {
     if (typeof document === 'undefined') return 'dark';
@@ -39,15 +62,79 @@ export default function Header() {
     }
   }, []);
 
+  // Hydrate pending direct challenges whenever an account user signs in.
+  useEffect(() => {
+    if (!account.user) {
+      return;
+    }
+    let cancelled = false;
+    api
+      .listIncomingChallenges()
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.challenges)) {
+          useWorkspaceStore.getState().setIncomingChallenges(res.challenges);
+        }
+      })
+      .catch(() => {
+        // Ignore offline/unavailable errors silently.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [account.user]);
+
+  // Close popovers on outside click or Escape.
+  useEffect(() => {
+    if (!challengesOpen && !accountMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (challengesOpen && challengesRef.current && target && !challengesRef.current.contains(target)) {
+        setChallengesOpen(false);
+      }
+      if (accountMenuOpen && accountMenuRef.current && target && !accountMenuRef.current.contains(target)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setChallengesOpen(false);
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [challengesOpen, accountMenuOpen]);
+
   const isPlayingMyGame =
     Boolean(activeMatch) &&
     activeMatch!.status === 'playing' &&
     (isLocalPlayer(activeMatch!.white.id) || isLocalPlayer(activeMatch!.black.id));
 
+  const openAuth = (tab: AuthModalTab) => {
+    setAccountMenuOpen(false);
+    if (onOpenAuth) {
+      onOpenAuth(tab);
+    } else {
+      window.dispatchEvent(new CustomEvent('scidb:open-auth', { detail: { tab } }));
+    }
+  };
+
   const handleOpenPlay = () => {
     const store = useWorkspaceStore.getState();
-    // If temporarily on Analysis or TV while in an active game, jump straight back to it.
-    if ((appRoute.kind === 'analysis' || appRoute.kind === 'tv') && isPlayingMyGame && activeMatch) {
+    // If temporarily away while in an active game, jump straight back to it.
+    if (
+      (appRoute.kind === 'analysis' ||
+        appRoute.kind === 'tv' ||
+        appRoute.kind === 'players' ||
+        appRoute.kind === 'friends' ||
+        appRoute.kind === 'profile') &&
+      isPlayingMyGame &&
+      activeMatch
+    ) {
       navigateToRoute({ kind: 'game', matchId: activeMatch.id });
       return;
     }
@@ -59,18 +146,61 @@ export default function Header() {
     navigateToRoute({ kind: 'play' });
   };
 
-  const handleOpenTv = () => {
-    navigateToRoute({ kind: 'tv' });
+  const handleAcceptChallenge = async (ch: PlayChallenge) => {
+    if (challengeBusyId) return;
+    setChallengeBusyId(ch.id);
+    const toast = window.ScidbWorkspace?.toast || console.log;
+    try {
+      const match = await api.acceptChallenge(ch.id);
+      const store = useWorkspaceStore.getState();
+      store.removeIncomingChallenge(ch.id);
+      store.setActiveChallenge(null);
+      store.setActiveMatch(match);
+      store.setActiveMatchMoves([]);
+      setChallengesOpen(false);
+      navigateToRoute({ kind: 'game', matchId: match.id });
+      toast('Challenge accepted — game starting!', 'success');
+    } catch (e) {
+      toast(`Could not accept challenge: ${e instanceof Error ? e.message : String(e)}`, 'warning');
+    } finally {
+      setChallengeBusyId(null);
+    }
   };
 
-  const handleOpenAnalysis = () => {
-    navigateToRoute({ kind: 'analysis' });
+  const handleDeclineChallenge = async (ch: PlayChallenge) => {
+    if (challengeBusyId) return;
+    setChallengeBusyId(ch.id);
+    const toast = window.ScidbWorkspace?.toast || console.log;
+    try {
+      await api.declineChallenge(ch.id);
+      useWorkspaceStore.getState().removeIncomingChallenge(ch.id);
+      toast('Challenge declined', 'neutral');
+    } catch (e) {
+      toast(`Could not decline challenge: ${e instanceof Error ? e.message : String(e)}`, 'warning');
+    } finally {
+      setChallengeBusyId(null);
+    }
   };
 
-  const playNavActive = activePlayMode === 'play' && appRoute.kind !== 'tv';
-  const tvNavActive = activePlayMode === 'play' && appRoute.kind === 'tv';
+  const handleSignOut = async () => {
+    setAccountMenuOpen(false);
+    const toast = window.ScidbWorkspace?.toast || console.log;
+    await account.logout();
+    toast('Signed out', 'neutral');
+  };
+
+  const playNavActive =
+    activePlayMode === 'play' &&
+    (appRoute.kind === 'play' || appRoute.kind === 'game' || appRoute.kind === 'challenge');
+  const tvNavActive = appRoute.kind === 'tv';
+  const playersNavActive = appRoute.kind === 'players';
+  const friendsNavActive = appRoute.kind === 'friends';
   const analysisNavActive = activePlayMode === 'analysis';
-  const showZenToggle = activePlayMode === 'play' && Boolean(activeMatch);
+  const showZenToggle =
+    activePlayMode === 'play' &&
+    (appRoute.kind === 'play' || appRoute.kind === 'game' || appRoute.kind === 'tv') &&
+    Boolean(activeMatch);
+  const showChallengesBell = Boolean(account.user) || incomingChallenges.length > 0;
 
   return (
     <header id="app-header">
@@ -102,15 +232,33 @@ export default function Header() {
           type="button"
           className={`top-nav-item ${tvNavActive ? 'active' : ''}`}
           title="Featured Live Games & TV"
-          onClick={handleOpenTv}
+          onClick={() => navigateToRoute({ kind: 'tv' })}
         >
           TV
         </button>
         <button
           type="button"
+          className={`top-nav-item ${playersNavActive ? 'active' : ''}`}
+          title="Leaderboards & Player Search"
+          onClick={() => navigateToRoute({ kind: 'players' })}
+        >
+          Players
+        </button>
+        {account.user && (
+          <button
+            type="button"
+            className={`top-nav-item ${friendsNavActive ? 'active' : ''}`}
+            title="Friends & Following"
+            onClick={() => navigateToRoute({ kind: 'friends' })}
+          >
+            Friends
+          </button>
+        )}
+        <button
+          type="button"
           className={`top-nav-item ${analysisNavActive ? 'active' : ''}`}
           title="Analysis Board, Opening Report & Databases"
-          onClick={handleOpenAnalysis}
+          onClick={() => navigateToRoute({ kind: 'analysis' })}
         >
           Analysis
         </button>
@@ -118,8 +266,91 @@ export default function Header() {
       <div className="header-right">
         <span className="sync-status" title={connected ? 'Play WebSocket connected' : 'Connecting…'}>
           <i className={connected ? 'sync-on' : 'sync-idle'}></i>{' '}
-          {authEnabled ? 'Online workspace' : 'Public beta'}
+          {authEnabled || account.user ? 'Online' : 'Public beta'}
         </span>
+
+        {showChallengesBell && (
+          <div className="header-popover-wrap" ref={challengesRef}>
+            <button
+              type="button"
+              className={`btn-icon header-challenges-btn ${incomingChallenges.length > 0 ? 'has-pending' : ''}`}
+              aria-label={`Incoming challenges (${incomingChallenges.length})`}
+              aria-expanded={challengesOpen}
+              aria-haspopup="true"
+              title="Incoming Challenges"
+              onClick={() => {
+                setChallengesOpen((open) => !open);
+                setAccountMenuOpen(false);
+              }}
+            >
+              <span aria-hidden="true">⚔</span>
+              {incomingChallenges.length > 0 && (
+                <span className="header-badge-count">{incomingChallenges.length}</span>
+              )}
+            </button>
+            {challengesOpen && (
+              <div className="header-popover challenges-popover" role="region" aria-label="Incoming challenges">
+                <div className="header-popover-head">
+                  <strong>Challenges ({incomingChallenges.length})</strong>
+                </div>
+                {incomingChallenges.length === 0 ? (
+                  <p className="header-popover-empty">No incoming challenges right now.</p>
+                ) : (
+                  <ul className="header-challenges-list">
+                    {incomingChallenges.map((ch) => {
+                      const handle = getProfileUsername(ch.challenger);
+                      const busy = challengeBusyId === ch.id;
+                      return (
+                        <li key={ch.id} className="header-challenge-item">
+                          <div className="header-challenge-info">
+                            {handle ? (
+                              <button
+                                type="button"
+                                className="player-profile-link"
+                                onClick={() => {
+                                  setChallengesOpen(false);
+                                  navigateToRoute({ kind: 'profile', username: handle });
+                                }}
+                              >
+                                @{handle}
+                              </button>
+                            ) : (
+                              <strong>{ch.challenger.name}</strong>
+                            )}
+                            <small>
+                              {formatTimeControlLabel(ch.timeControl)} ·{' '}
+                              {ch.variant === 'chess960' ? 'Chess960' : 'Standard'} ·{' '}
+                              {ch.rated ? 'Rated' : 'Casual'}
+                            </small>
+                          </div>
+                          <div className="header-challenge-actions">
+                            <button
+                              type="button"
+                              className="primary-btn small-action challenge-accept-btn"
+                              disabled={busy}
+                              onClick={() => void handleAcceptChallenge(ch)}
+                            >
+                              Accept
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost-btn small-action challenge-decline-btn"
+                              disabled={busy}
+                              onClick={() => void handleDeclineChallenge(ch)}
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {showZenToggle && (
           <button
             type="button"
@@ -132,6 +363,7 @@ export default function Header() {
             {zenMode ? 'Zen ✓' : 'Zen'}
           </button>
         )}
+
         <button
           type="button"
           id="theme-toggle"
@@ -142,20 +374,98 @@ export default function Header() {
         >
           {theme === 'light' ? '☀️' : '☾'}
         </button>
+
         {billingEnabled && authEnabled && <BillingControl />}
-        {authEnabled ? (
+
+        {account.user ? (
+          <div className="header-popover-wrap" ref={accountMenuRef}>
+            <button
+              type="button"
+              className="header-user-btn"
+              aria-expanded={accountMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => {
+                setAccountMenuOpen((open) => !open);
+                setChallengesOpen(false);
+              }}
+            >
+              <span className="header-user-dot" aria-hidden="true" />
+              <span className="header-user-handle">@{account.user.username}</span>
+              <span className="header-user-caret" aria-hidden="true">▾</span>
+            </button>
+            {accountMenuOpen && (
+              <div className="header-popover account-menu-popover" role="menu" aria-label="Account menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-menu-item"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    navigateToRoute({ kind: 'profile', username: account.user!.username });
+                  }}
+                >
+                  Profile
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-menu-item"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    navigateToRoute({ kind: 'friends' });
+                  }}
+                >
+                  Friends
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-menu-item"
+                  onClick={() => openAuth('settings')}
+                >
+                  Account Settings
+                </button>
+                <div className="header-menu-divider" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-menu-item danger"
+                  onClick={() => void handleSignOut()}
+                >
+                  Sign Out
+                </button>
+              </div>
+            )}
+          </div>
+        ) : authEnabled ? (
           isAuthenticated ? (
             <LogoutButton />
           ) : (
             <LoginButton />
           )
         ) : (
-          <span
-            className="beta-badge"
-            title="Free public beta — play casual games and analyze without an account"
-          >
-            Guest beta
-          </span>
+          <>
+            <span
+              className="beta-badge"
+              title="Free public beta — play casual games or sign in for rated play & profiles"
+            >
+              Guest beta
+            </span>
+            <button
+              type="button"
+              className="ghost-btn header-auth-btn header-signin-btn"
+              onClick={() => openAuth('login')}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              className="primary-btn header-auth-btn header-signup-btn"
+              onClick={() => openAuth('register')}
+            >
+              Sign Up
+            </button>
+          </>
         )}
       </div>
     </header>

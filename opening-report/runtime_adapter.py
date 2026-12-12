@@ -53,6 +53,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 import config
+import accounts
 import billing
 import native_play
 import play_routes
@@ -60,6 +61,11 @@ import play_ws
 from play_routes import router as play_router
 from play_ws import router as play_ws_router
 from play_service import play_service
+
+try:
+    import profiles  # type: ignore
+except ImportError:
+    profiles = None  # type: ignore[assignment]
 
 try:
     import play_ai  # type: ignore
@@ -411,6 +417,11 @@ _RATE_LIMIT_MAX_REQUESTS: dict[str, int] = {
     "/api/play/pool": 60,
     "/api/play/challenge": 30,
     "/api/play/chat": 30,
+    "/api/auth/register": 10,
+    "/api/auth/login": 20,
+    "/api/auth/login:user": 10,
+    "/api/auth/change-password": 10,
+    "/api/auth/me": 30,
     "/api/billing/webhook": 120,
     "/api/billing/checkout": 20,
     "/api/billing/portal": 20,
@@ -577,7 +588,19 @@ _GLOBAL_EVENT_SUBSCRIBERS: list[asyncio.Queue] = []
 _ANALYSIS_SUBSCRIBERS: dict[str, list[asyncio.Queue]] = {}
 
 def _attach_phase1_play_services() -> None:
-    """Attach optional Phase 1 AI & Game Review services (idempotent)."""
+    """Attach optional Phase 1 AI & Game Review and Phase 2 Account/Profile services (idempotent)."""
+    if not accounts.account_service.enabled:
+        accounts.account_service._configure_engine(play_store=play_service.store)
+    else:
+        accounts.account_service.attach_play_store(play_service.store)
+    play_service.attach_account_service(accounts.account_service)
+    if profiles is not None and hasattr(profiles, "attach_profile_services"):
+        profiles.attach_profile_services(
+            play_service=play_service,
+            account_service=accounts.account_service,
+            is_online_fn=play_ws.is_user_online,
+            active_match_fn=play_service.find_active_match_for_user,
+        )
     pool = get_engine_pool()
     if play_ai is not None and hasattr(play_ai, "attach_to_play_service"):
         play_ai.attach_to_play_service(play_service, pool)
@@ -590,8 +613,8 @@ async def _lifespan(app: FastAPI):
     """Startup/shutdown lifecycle.
 
     Startup validates the security configuration (failing closed in production),
-    configures the Redis WS ticket store, attaches AI/review hooks, and starts
-    the server-authoritative clock arbiter. Shutdown stops background tasks,
+    configures the Redis WS ticket store, attaches AI/review/account/profile hooks,
+    and starts the server-authoritative clock arbiter. Shutdown stops background tasks,
     terminates native bridge subprocess groups, and closes all stores.
     """
     security.validate_security_config()
@@ -618,7 +641,7 @@ async def _lifespan(app: FastAPI):
                 await closer()
             except Exception:
                 pass
-        for sync_store in (play_service.store, billing.billing_service.store):
+        for sync_store in (accounts.account_service, play_service.store, billing.billing_service.store):
             try:
                 sync_store.close()
             except Exception:
@@ -626,7 +649,10 @@ async def _lifespan(app: FastAPI):
 
 
 app = FastAPI(title="scidb-beta Runtime Adapter", version="0.1.0", lifespan=_lifespan)
+app.include_router(accounts.router)
 app.include_router(play_router, prefix="/api")
+if profiles is not None and hasattr(profiles, "router"):
+    app.include_router(profiles.router)
 if play_ai is not None and hasattr(play_ai, "router"):
     app.include_router(play_ai.router)
 if game_review is not None and hasattr(game_review, "router"):
@@ -640,18 +666,37 @@ _PUBLIC_API_PATHS = frozenset({
     "/api/health/ready",
     "/api/auth/login",
     "/api/auth/logout",
-    "/api/auth/me",
+    "/api/auth/register",
     "/api/billing/webhook",
 })
+_PUBLIC_API_METHOD_PATHS = frozenset({
+    ("GET", "/api/auth/me"),
+})
+_CSRF_EXEMPT_PATHS = frozenset({
+    "/api/auth/login",
+    "/api/auth/register",
+})
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _PUBLIC_API_PREFIXES = ("/api/play/",)
 _PUBLIC_BETA_DB_GAMES_RE = re.compile(r"^/api/databases/[^/]+/games(?:/[^/]+)?$")
+
+
+def _is_public_api_request(method: str, path: str) -> bool:
+    if path in _PUBLIC_API_PATHS:
+        return True
+    if (method.upper(), path) in _PUBLIC_API_METHOD_PATHS:
+        return True
+    if path.startswith(_PUBLIC_API_PREFIXES):
+        return True
+    return False
 
 
 def _is_public_beta_allowed(method: str, path: str) -> bool:
     """Return True for free read/study/analysis routes allowed in SCIDB_PUBLIC_BETA=1.
 
-    Mutating database/game/job/search endpoints, archiving, rated play, and
-    billing checkout/portal routes remain strictly locked without OIDC.
+    Mutating database/game/job/search endpoints, archiving, rated play,
+    social follow/following, account mutations, and billing checkout/portal
+    routes remain strictly locked without authentication.
     """
     if ".." in path.split("/"):
         return False
@@ -670,6 +715,10 @@ def _is_public_beta_allowed(method: str, path: str) -> bool:
         if path.startswith("/api/analysis/"):
             return True
         if path.startswith("/api/play/"):
+            return True
+        if path.startswith("/api/users/"):
+            return True
+        if path == "/api/leaderboard" or path.startswith("/api/leaderboard/"):
             return True
         return False
     if m == "POST":
@@ -690,7 +739,7 @@ def _is_public_beta_allowed(method: str, path: str) -> bool:
 
 
 def _auth_enforcement_enabled() -> bool:
-    """Return True when /api/* routes must require a verified Bearer token.
+    """Return True when /api/* routes must require a verified Bearer token or account session.
 
     Enforced automatically in production, whenever OIDC is configured, or when
     explicitly enabled via SCIDB_REQUIRE_AUTH=1. Local development without OIDC
@@ -717,19 +766,59 @@ def _safe_redirect_target(target: str | None, default: str) -> str:
 @app.middleware("http")
 async def _api_auth_middleware(request: Request, call_next):
     path = request.url.path
-    if (
-        request.method != "OPTIONS"
-        and path.startswith("/api/")
-        and path not in _PUBLIC_API_PATHS
-        and not path.startswith(_PUBLIC_API_PREFIXES)
-        and _auth_enforcement_enabled()
-    ):
-        payload = await _authenticate_bearer(request.headers.get("authorization"))
-        if payload:
-            request.state.user = payload
-        elif not (config.public_beta() and _is_public_beta_allowed(request.method, path)):
-            _audit_log("auth.rejected", path=path, ip=_client_ip(request))
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
+    method = request.method.upper()
+    if method != "OPTIONS" and path.startswith("/api/"):
+        auth_header = request.headers.get("authorization")
+        if auth_header:
+            payload = await _authenticate_bearer(auth_header)
+            if payload:
+                request.state.user = payload
+        else:
+            raw_session = request.cookies.get(accounts.SESSION_COOKIE_NAME)
+            if raw_session:
+                resolved = await asyncio.to_thread(accounts.account_service.get_session, raw_session)
+                if resolved is not None:
+                    acct_user, csrf_token, session_hash = resolved
+                    if method in _MUTATING_METHODS and path not in _CSRF_EXEMPT_PATHS:
+                        if not accounts.verify_csrf(request, csrf_token):
+                            _audit_log(
+                                "auth.csrf_rejected",
+                                path=path,
+                                ip=_client_ip(request),
+                                user_id=acct_user["id"],
+                            )
+                            return JSONResponse(
+                                {
+                                    "error": "csrf_failed",
+                                    "detail": {
+                                        "code": "csrf_failed",
+                                        "message": "Invalid or missing CSRF token",
+                                    },
+                                },
+                                status_code=403,
+                            )
+                    request.state.user = {
+                        "sub": acct_user["id"],
+                        "id": acct_user["id"],
+                        "username": acct_user["username"],
+                        "name": acct_user["username"],
+                        "displayName": acct_user["displayName"],
+                        "title": acct_user.get("title"),
+                        "isGuest": False,
+                        "authKind": "account",
+                        "accountUser": acct_user,
+                        "csrfToken": csrf_token,
+                        "sessionHash": session_hash,
+                    }
+
+        if (
+            not _is_public_api_request(method, path)
+            and _auth_enforcement_enabled()
+            and getattr(request.state, "user", None) is None
+        ):
+            if not (config.public_beta() and _is_public_beta_allowed(method, path)):
+                _audit_log("auth.rejected", path=path, ip=_client_ip(request))
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
     return await call_next(request)
 
 
@@ -1483,20 +1572,6 @@ async def _authenticate_bearer(authorization: str | None) -> dict[str, Any] | No
         if token:
             payload = await _introspect_token(token)
     return payload
-
-
-@app.get("/api/auth/me")
-async def auth_me(authorization: str | None = Header(default=None)):
-    """Return the decoded user from the Bearer token, or 401 if unauthenticated."""
-    payload = await _authenticate_bearer(authorization)
-    if not payload:
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-    return {
-        "id": payload.get("sub"),
-        "name": payload.get("name", payload.get("sub", "")),
-        "email": payload.get("email", ""),
-        "profile": payload,
-    }
 
 
 @app.get("/api/auth/login")

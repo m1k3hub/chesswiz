@@ -6,12 +6,15 @@
  *   /game/:id             -> Direct live match or spectator view
  *   /challenge/:id        -> Direct Friend Challenge waiting/accept page
  *   /tv                   -> Featured Live Game / Live Games directory
+ *   /@/:username          -> Public Player Profile page
+ *   /players              -> Leaderboards & Player Search directory
+ *   /friends              -> Following & Online Friends panel
  *   /analysis, /workspace -> Full Analysis Board / Opening Report workspace
  *
  * Backwards compatible with legacy ?mode=play / #play and ?mode=analysis / #analysis.
  */
 
-import type { AppRoute, PlayTimeControl, PlayTimeControlKind } from '@/types';
+import type { AppRoute, PlayTimeControl, PlayTimeControlKind, PlayUser } from '@/types';
 import { useWorkspaceStore } from '@/state/workspace';
 
 export function parseAppRoute(
@@ -43,6 +46,20 @@ export function parseAppRoute(
       return { kind: 'challenge', challengeId: challengeMatch[1] };
     }
   }
+  const profileMatch = cleanPath.match(/^\/@\/([^/]+)$/) || cleanPath.match(/^\/@([^/]+)$/);
+  if (profileMatch) {
+    try {
+      return { kind: 'profile', username: decodeURIComponent(profileMatch[1]) };
+    } catch {
+      return { kind: 'profile', username: profileMatch[1] };
+    }
+  }
+  if (cleanPath === '/players') {
+    return { kind: 'players' };
+  }
+  if (cleanPath === '/friends') {
+    return { kind: 'friends' };
+  }
   if (cleanPath === '/tv') {
     return { kind: 'tv' };
   }
@@ -71,6 +88,12 @@ export function routeToPath(route: AppRoute): string {
       return `/challenge/${encodeURIComponent(route.challengeId)}`;
     case 'tv':
       return '/tv';
+    case 'profile':
+      return `/@/${encodeURIComponent(route.username)}`;
+    case 'players':
+      return '/players';
+    case 'friends':
+      return '/friends';
     case 'analysis':
       return '/analysis';
   }
@@ -80,7 +103,20 @@ export function routesEqual(a: AppRoute, b: AppRoute): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === 'game' && b.kind === 'game') return a.matchId === b.matchId;
   if (a.kind === 'challenge' && b.kind === 'challenge') return a.challengeId === b.challengeId;
+  if (a.kind === 'profile' && b.kind === 'profile') return a.username === b.username;
   return true;
+}
+
+export function navigateToPath(path: string, opts?: { replace?: boolean }): void {
+  const raw = path || '/';
+  const [withoutHash, hashPart] = raw.split('#');
+  const [pathname, searchPart] = (withoutHash || '/').split('?');
+  const route = parseAppRoute(
+    pathname || '/',
+    searchPart ? `?${searchPart}` : '',
+    hashPart ? `#${hashPart}` : '',
+  );
+  navigateToRoute(route, opts);
 }
 
 export function navigateToRoute(route: AppRoute, opts?: { replace?: boolean }): void {
@@ -113,14 +149,40 @@ export function classifyTimeControlKind(
 }
 
 export function formatTimeControlShort(tc: PlayTimeControl): string {
-  if (!tc || tc.baseSeconds <= 0) return '∞';
+  if (!tc) return '∞';
+  if (tc.kind === 'correspondence') {
+    const days = tc.daysPerMove ?? Math.max(1, Math.round((tc.baseSeconds || 86400) / 86400));
+    return `${days}d`;
+  }
+  if (tc.baseSeconds <= 0) return '∞';
   const mins = tc.baseSeconds / 60;
   const minStr = Number.isInteger(mins) ? String(mins) : mins.toFixed(1).replace(/\.0$/, '');
   return `${minStr}+${tc.incrementSeconds}`;
 }
 
 export function formatTimeControlLabel(tc: PlayTimeControl): string {
-  if (!tc || tc.baseSeconds <= 0) return 'Unlimited';
+  if (!tc) return 'Unlimited';
+  if (tc.kind === 'correspondence') {
+    const days = tc.daysPerMove ?? Math.max(1, Math.round((tc.baseSeconds || 86400) / 86400));
+    return `${days}d/move Correspondence`;
+  }
+  if (tc.baseSeconds <= 0) return 'Unlimited';
   const kindLabel = tc.kind.charAt(0).toUpperCase() + tc.kind.slice(1);
   return `${formatTimeControlShort(tc)} ${kindLabel}`;
+}
+
+const VALID_PROFILE_HANDLE_RE = /^[A-Za-z][A-Za-z0-9_-]{2,23}$/;
+
+/**
+ * Returns the linkable profile username for registered account players,
+ * or null for guests and Stockfish AI players.
+ */
+export function getProfileUsername(user: PlayUser | undefined | null): string | null {
+  if (!user) return null;
+  if (user.isGuest || user.isAi) return null;
+  if (user.id && (user.id.startsWith('guest-') || user.id.startsWith('ai-'))) return null;
+  const candidate = (user.username || user.name || '').trim();
+  if (!candidate || !VALID_PROFILE_HANDLE_RE.test(candidate)) return null;
+  if (candidate.toLowerCase().startsWith('guest')) return null;
+  return candidate;
 }

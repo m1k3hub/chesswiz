@@ -359,6 +359,7 @@ def cors_settings(env: str | None = None, raw_origins: str | None = None) -> dic
             "X-Request-ID",
             "X-Play-Guest-Token",
             "X-Play-Guest-Id",
+            "X-CW-CSRF",
         ],
         "expose_headers": [
             "X-Play-Guest-Id",

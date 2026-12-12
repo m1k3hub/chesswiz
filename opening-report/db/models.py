@@ -18,6 +18,7 @@ only used as a development convenience when no migration has been applied.
 from __future__ import annotations
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -217,3 +218,106 @@ class BillingEvent(Base):
     id = Column(String(128), primary_key=True)
     kind = Column(String(64), nullable=False)
     created_at = Column(Float, nullable=False)
+
+
+class IcsUser(Base):
+    __tablename__ = "ics_users"
+
+    id = Column(String(64), primary_key=True)
+    username = Column(String(32), nullable=False)
+    username_lower = Column(String(32), nullable=False, unique=True, index=True)
+    display_name = Column(String(64), nullable=False)
+    email = Column(String(256), nullable=True)
+    password_hash = Column(Text, nullable=False)
+    bio = Column(Text, nullable=False, default="")
+    country = Column(String(8), nullable=True)
+    title = Column(String(16), nullable=True)
+    created_at = Column(BigInteger, nullable=False)
+    last_seen_at = Column(BigInteger, nullable=False)
+
+
+class IcsSession(Base):
+    __tablename__ = "ics_sessions"
+
+    # Stores ONLY the SHA-256 hex digest of the raw session cookie token.
+    id = Column(String(64), primary_key=True)
+    user_id = Column(String(64), ForeignKey("ics_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    csrf_token = Column(String(64), nullable=False)
+    created_at = Column(BigInteger, nullable=False)
+    expires_at = Column(BigInteger, nullable=False, index=True)
+    user_agent = Column(String(256), nullable=True)
+    ip = Column(String(64), nullable=True)
+
+
+class IcsFollow(Base):
+    __tablename__ = "ics_follows"
+
+    follower_id = Column(String(64), ForeignKey("ics_users.id", ondelete="CASCADE"), primary_key=True)
+    target_id = Column(String(64), ForeignKey("ics_users.id", ondelete="CASCADE"), primary_key=True)
+    created_at = Column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        Index("ix_ics_follows_target_id", "target_id"),
+    )
+
+
+class PlayPerfRating(Base):
+    __tablename__ = "play_perf_ratings"
+
+    user_id = Column(String(128), primary_key=True)
+    perf = Column(String(24), primary_key=True)
+    rating = Column(Float, nullable=False, default=1500.0)
+    rd = Column(Float, nullable=False, default=350.0)
+    vol = Column(Float, nullable=False, default=0.06)
+    games = Column(Integer, nullable=False, default=0)
+    wins = Column(Integer, nullable=False, default=0)
+    losses = Column(Integer, nullable=False, default=0)
+    draws = Column(Integer, nullable=False, default=0)
+    updated_at = Column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        Index("ix_play_perf_ratings_perf_rating", "perf", "rating"),
+    )
+
+
+class PlayRatingHistory(Base):
+    __tablename__ = "play_rating_history"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(128), nullable=False)
+    perf = Column(String(24), nullable=False)
+    rating = Column(Float, nullable=False)
+    rd = Column(Float, nullable=False)
+    match_id = Column(String(64), nullable=True)
+    recorded_at = Column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        Index("ix_play_rating_history_user_perf_time", "user_id", "perf", "recorded_at"),
+    )
+
+
+class PlayUserGame(Base):
+    __tablename__ = "play_user_games"
+
+    match_id = Column(String(64), primary_key=True)
+    user_id = Column(String(128), primary_key=True)
+    opponent_id = Column(String(128), nullable=False)
+    opponent_name = Column(String(128), nullable=False)
+    perf = Column(String(24), nullable=False)
+    variant = Column(String(24), nullable=False)
+    rated = Column(Boolean, nullable=False, default=False)
+    color = Column(String(8), nullable=False)
+    result = Column(String(16), nullable=False)
+    outcome = Column(String(16), nullable=False)
+    moves_count = Column(Integer, nullable=False, default=0)
+    eco = Column(String(16), nullable=False, default="")
+    opening = Column(String(256), nullable=False, default="")
+    white_rating = Column(Integer, nullable=True)
+    black_rating = Column(Integer, nullable=True)
+    created_at = Column(BigInteger, nullable=False)
+    finished_at = Column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        Index("ix_play_user_games_user_finished", "user_id", "finished_at"),
+        Index("ix_play_user_games_user_perf", "user_id", "perf", "finished_at"),
+    )

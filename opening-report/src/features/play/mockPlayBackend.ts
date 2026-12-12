@@ -32,6 +32,8 @@ import type {
   PlayAiPayload,
   PlayLiveGamesResponse,
   PlayTvResponse,
+  PlayMyGamesResponse,
+  PlayMatchSummary,
   GameReviewResult,
 } from '@/types';
 import { classifyTimeControlKind } from './playRouting';
@@ -83,6 +85,7 @@ class MockPlayBackend {
   private poolEntries = new Map<string, { entryId: string; user: PlayUser; payload: PlayPoolJoinPayload }>();
   private reviews = new Map<string, GameReviewResult>();
   private spectators = new Map<string, Set<string>>();
+  private conditionalPremoves = new Map<string, Record<string, string>>();
   private myGames: PlayMatch[] = [];
   private subscribers = new Set<(event: PlayEvent) => void>();
   private channel: BroadcastChannel | null = null;
@@ -549,6 +552,7 @@ class MockPlayBackend {
       id,
       url: `/challenge/${id}`,
       challenger: this.me,
+      targetUsername: payload.targetUsername ?? null,
       timeControl: payload.timeControl,
       variant: payload.variant,
       color: payload.color,
@@ -612,6 +616,45 @@ class MockPlayBackend {
     if (!ch) throw new Error('challenge not found');
     if (ch.challenger.id !== this.me.id) throw new Error('not your challenge');
     ch.status = 'cancelled';
+    return { ok: true };
+  }
+
+  declineChallenge(id: string): { ok: boolean } {
+    const ch = this.challenges.get(id);
+    if (!ch) throw new Error('challenge not found');
+    ch.status = 'declined';
+    this.notify({ type: 'challenge.declined', challengeId: id });
+    return { ok: true };
+  }
+
+  listIncomingChallenges(): PlayChallenge[] {
+    return [...this.challenges.values()].filter(
+      (c) => c.status === 'open' && c.challenger.id !== this.me.id && (c.targetUserId === this.me.id || c.targetUsername === this.me.name),
+    );
+  }
+
+  listOutgoingChallenges(): PlayChallenge[] {
+    return [...this.challenges.values()].filter(
+      (c) => c.status === 'open' && c.challenger.id === this.me.id,
+    );
+  }
+
+  getConditionalPremoves(matchId: string): { conditions: Record<string, string> } {
+    return { conditions: { ...(this.conditionalPremoves.get(matchId) ?? {}) } };
+  }
+
+  setConditionalPremoves(matchId: string, conditions: Record<string, string>): { conditions: Record<string, string> } {
+    const copy = { ...conditions };
+    this.conditionalPremoves.set(matchId, copy);
+    const rec = this.matches.get(matchId);
+    if (rec) rec.match.conditionalPremoves = copy;
+    return { conditions: copy };
+  }
+
+  clearConditionalPremoves(matchId: string): { ok: boolean } {
+    this.conditionalPremoves.delete(matchId);
+    const rec = this.matches.get(matchId);
+    if (rec) rec.match.conditionalPremoves = {};
     return { ok: true };
   }
 
@@ -799,6 +842,34 @@ class MockPlayBackend {
     return [...this.myGames];
   }
 
+  getMyGamesOverview(): PlayMyGamesResponse {
+    const toSummary = (m: PlayMatch): PlayMatchSummary => {
+      const turn = m.ply % 2 === 0 ? 'w' : 'b';
+      const mySide = m.white.id === this.me.id ? 'w' : m.black.id === this.me.id ? 'b' : null;
+      return {
+        id: m.id,
+        variant: m.variant,
+        timeControl: m.timeControl,
+        rated: m.rated,
+        white: m.white,
+        black: m.black,
+        status: m.status,
+        ply: m.ply,
+        movesCount: m.ply,
+        clocks: m.clocks,
+        clockUpdatedAt: m.clockUpdatedAt,
+        startFen: m.startFen,
+        result: m.result,
+        myTurn: m.status === 'playing' && mySide !== null && turn === mySide,
+      };
+    };
+    const active = [...this.matches.values()]
+      .filter((r) => r.match.status === 'playing' && this.isMine(r.match))
+      .map((r) => toSummary(r.match));
+    const recent = this.myGames.map(toSummary);
+    return { active, recent };
+  }
+
   getMyRating(): { variant: PlayVariant; timeControl: string; rating: number; rd: number; vol: number }[] {
     return [{ variant: 'standard', timeControl: 'blitz', rating: this.me.rating, rd: 350, vol: 0.06 }];
   }
@@ -843,6 +914,7 @@ class MockPlayBackend {
     this.poolEntries.clear();
     this.reviews.clear();
     this.spectators.clear();
+    this.conditionalPremoves.clear();
     this.myGames = [];
     this.subscribers.clear();
     // Re-derive the local identity from the shared session id so repeated

@@ -275,7 +275,8 @@ def test_my_rating_reflects_rated_games_and_stale_draw_blocked(monkeypatch):
     ).status_code == 200
 
     rating_after_win = client.get("/api/play/me/rating", headers=_auth_headers("alice", "Alice")).json()
-    assert rating_after_win[0]["rating"] > 1500.0
+    assert rating_after_win["rating"] > 1500
+    assert rating_after_win["perfs"]["blitz"]["rating"] > 1500
 
     # Bob tries to accept Alice's stale draw offer AFTER resigning -> must fail and preserve Alice's win & rating!
     stale = client.post(
@@ -462,7 +463,7 @@ def test_migrations_percent_encoded_url_and_multi_db(tmp_path, monkeypatch, caps
     eng_b = sa.create_engine(db_b)
     try:
         with eng_b.begin() as conn:
-            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0005_phase1_ics"
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0006_phase2_accounts"
     finally:
         eng_b.dispose()
 

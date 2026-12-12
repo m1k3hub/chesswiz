@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createApiClient } from '@/api/client';
 import type { PlayMatchSummary } from '@/types';
-import { formatTimeControlLabel, navigateToRoute } from './playRouting';
+import { formatTimeControlLabel, getProfileUsername, navigateToRoute } from './playRouting';
 
 const api = createApiClient();
 
@@ -120,16 +120,40 @@ export default function LiveGamesPanel({
             const movesCount = m.movesCount ?? m.ply ?? 0;
             const spectators = m.spectators ?? 0;
             const isActive = activeGameId === m.id;
+            const whiteHandle = getProfileUsername(m.white);
+            const blackHandle = getProfileUsername(m.black);
             return (
               <li key={m.id} className={`live-game-row ${isActive ? 'active' : ''}`}>
                 <div className="live-game-players">
                   <span className="live-player">
-                    ♔ <strong>{m.white.name}</strong>
+                    ♔{' '}
+                    {whiteHandle ? (
+                      <button
+                        type="button"
+                        className="player-profile-link"
+                        onClick={() => navigateToRoute({ kind: 'profile', username: whiteHandle })}
+                      >
+                        <strong>{m.white.name}</strong>
+                      </button>
+                    ) : (
+                      <strong>{m.white.name}</strong>
+                    )}
                     <small>{m.white.rating}</small>
                   </span>
                   <span className="live-vs">vs</span>
                   <span className="live-player">
-                    ♚ <strong>{m.black.name}</strong>
+                    ♚{' '}
+                    {blackHandle ? (
+                      <button
+                        type="button"
+                        className="player-profile-link"
+                        onClick={() => navigateToRoute({ kind: 'profile', username: blackHandle })}
+                      >
+                        <strong>{m.black.name}</strong>
+                      </button>
+                    ) : (
+                      <strong>{m.black.name}</strong>
+                    )}
                     <small>{m.black.rating}</small>
                   </span>
                 </div>

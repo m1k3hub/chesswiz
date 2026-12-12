@@ -29,6 +29,8 @@ export interface PlaySocket {
   watchMatch(matchId: string): void;
   /** Unsubscribe from spectator updates for a match (`match.unwatch`). */
   unwatchMatch(matchId: string): void;
+  /** Re-request a ticket and reconnect (used after login/register/logout identity transitions). */
+  reconnect(): void;
   /** Close the connection and cancel any pending reconnect timers. */
   close(): void;
 }
@@ -49,6 +51,8 @@ const FORWARDED_EVENT_TYPES = new Set<PlayEvent['type']>([
   'match.chat',
   'match.review.progress',
   'match.review.done',
+  'challenge.received',
+  'challenge.declined',
   'match.error',
 ]);
 
@@ -271,6 +275,27 @@ class WsPlaySocket implements PlaySocket {
     }
   }
 
+  reconnect(): void {
+    if (this.closed) return;
+    this.clearReconnectTimer();
+    this.reconnectAttempts = 0;
+    const prev = this.socket;
+    this.socket = null;
+    if (prev) {
+      prev.onopen = null;
+      prev.onmessage = null;
+      prev.onerror = null;
+      prev.onclose = null;
+      try {
+        prev.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    this.setConnected(false);
+    void this.connect();
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -346,6 +371,10 @@ class MockPlaySocket implements PlaySocket {
     if (matchId) mockPlay.unwatchMatch(matchId);
   }
 
+  reconnect(): void {
+    // Mock socket has no network ticket to re-authenticate.
+  }
+
   close(): void {
     this.setConnected(false);
     this.statusHandlers = [];
@@ -385,6 +414,13 @@ export function acquireSharedPlaySocket(): { socket: PlaySocket; release: () => 
       }
     },
   };
+}
+
+/** Trigger an immediate ticket refresh & WS reconnect on the shared socket (e.g. login/logout). */
+export function reconnectSharedPlaySocket(): void {
+  if (_sharedSocket) {
+    _sharedSocket.reconnect();
+  }
 }
 
 /** Force-close and clear the shared PlaySocket (for auth changes and tests). */

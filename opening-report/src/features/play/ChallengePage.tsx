@@ -137,6 +137,28 @@ export default function ChallengePage({ challengeId }: ChallengePageProps) {
     }
   };
 
+  const handleDecline = async () => {
+    if (busy || !challenge) return;
+    if (!challenge.targetUserId && !challenge.targetUsername) {
+      backToLobby();
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api.declineChallenge(challenge.id);
+      useWorkspaceStore.getState().removeIncomingChallenge(challenge.id);
+      toast('Challenge declined', 'neutral');
+      navigateToRoute({ kind: 'play' });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      toast(`Could not decline challenge: ${msg}`, 'warning');
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
   const backToLobby = () => {
     navigateToRoute({ kind: 'play' });
   };
@@ -244,6 +266,16 @@ export default function ChallengePage({ challengeId }: ChallengePageProps) {
           </div>
         )}
 
+        {challenge.status === 'declined' && (
+          <div className="challenge-status-box cancelled">
+            <strong>Challenge declined</strong>
+            <p>This direct challenge was declined.</p>
+            <button type="button" className="primary-btn" onClick={backToLobby}>
+              Back to Play Lobby
+            </button>
+          </div>
+        )}
+
         {challenge.status === 'accepted' && (
           <div className="challenge-status-box accepted">
             <strong>Challenge already accepted</strong>
@@ -313,7 +345,12 @@ export default function ChallengePage({ challengeId }: ChallengePageProps) {
             >
               {busy ? 'Joining…' : 'Accept Challenge'}
             </button>
-            <button type="button" className="ghost-btn" onClick={backToLobby}>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => void handleDecline()}
+              disabled={busy}
+            >
               Decline / Lobby
             </button>
           </div>

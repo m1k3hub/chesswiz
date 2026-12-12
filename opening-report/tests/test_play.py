@@ -207,6 +207,9 @@ def test_my_rating_provisional():
     resp = client.get("/api/play/me/rating")
     assert resp.status_code == 200
     data = resp.json()
-    assert isinstance(data, list) and data
-    assert data[0]["rating"] == 1500
-    assert data[0]["rd"] == 350
+    assert isinstance(data, dict)
+    assert data["rating"] == 1500
+    assert data["rd"] == 350
+    assert "blitz" in data["perfs"]
+    assert data["perfs"]["blitz"]["rating"] == 1500
+    assert data["perfs"]["blitz"]["rd"] == 350

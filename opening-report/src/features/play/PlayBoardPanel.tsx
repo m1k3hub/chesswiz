@@ -4,7 +4,8 @@ import { createApiClient } from '@/api/client';
 import { useWorkspaceStore } from '@/state/workspace';
 import { getSharedPlaySocket } from './playSocket';
 import { isLocalPlayer } from './playIdentity';
-import { formatTimeControlLabel, navigateToRoute } from './playRouting';
+import { formatTimeControlLabel, getProfileUsername, navigateToRoute } from './playRouting';
+import type { PlayRatingChange, PlayUser } from '@/types';
 import ClockWidget from './ClockWidget';
 import MatchControls from './MatchControls';
 import MatchChat from './MatchChat';
@@ -14,6 +15,49 @@ const api = createApiClient();
 
 export interface PlayBoardPanelProps {
   isSpectator?: boolean;
+}
+
+const UCI_MOVE_RE = /^[a-h][1-8][a-h][1-8][qrbn]?$/i;
+
+function formatPerfName(perf: string): string {
+  if (!perf) return 'Rating';
+  if (perf === 'chess960') return 'Chess960';
+  return perf.charAt(0).toUpperCase() + perf.slice(1);
+}
+
+function formatDeltaText(delta: number): string {
+  return delta >= 0 ? `+${delta}` : String(delta);
+}
+
+function deltaClass(delta: number): string {
+  return delta > 0 ? 'delta-pos' : delta < 0 ? 'delta-neg' : 'delta-zero';
+}
+
+function renderPlayerName(player: PlayUser) {
+  const handle = getProfileUsername(player);
+  if (!handle) {
+    return <span>{player.name}</span>;
+  }
+  return (
+    <button
+      type="button"
+      className="player-profile-link"
+      onClick={() => navigateToRoute({ kind: 'profile', username: handle })}
+    >
+      {player.name}
+    </button>
+  );
+}
+
+function renderRatingBadge(rc: PlayRatingChange | undefined, labelPrefix?: string) {
+  if (!rc) return null;
+  const text = `${formatPerfName(rc.perf)} ${rc.after} (${formatDeltaText(rc.delta)})`;
+  return (
+    <span className={`rating-delta-badge ${deltaClass(rc.delta)}`}>
+      {labelPrefix ? `${labelPrefix}: ` : ''}
+      {text}
+    </span>
+  );
 }
 
 type ExtendedBoardHandle = ChessBoardHandle & {
@@ -41,9 +85,16 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
   const [viewPly, setViewPly] = useState<number | null>(null);
   const [chatOpen, setChatOpen] = useState(true);
   const [reviewTrigger, setReviewTrigger] = useState(0);
+  const [condOpen, setCondOpen] = useState(false);
+  const [conditions, setConditions] = useState<Record<string, string>>({});
+  const [oppUciInput, setOppUciInput] = useState('');
+  const [replyUciInput, setReplyUciInput] = useState('');
+  const [condBusy, setCondBusy] = useState(false);
+  const [condError, setCondError] = useState<string | null>(null);
 
   const submittedRef = useRef(0);
   const lastTakebackVersionRef = useRef(takebackVersion);
+  const prevPlyRef = useRef(0);
 
   // Keep fresh references so handlePositionChange has a stable callback identity.
   const activeMatchRef = useRef(activeMatch);
@@ -52,17 +103,56 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
   movesRef.current = activeMatchMoves;
 
   const activeMatchId = activeMatch?.id ?? null;
-
-  // Reset optimistic submission counter & review ply cursor whenever a new match starts.
-  useEffect(() => {
-    submittedRef.current = 0;
-    setViewPly(null);
-  }, [activeMatchId]);
-
   const isLocalWhite = Boolean(activeMatch && isLocalPlayer(activeMatch.white.id));
   const isLocalBlack = Boolean(activeMatch && isLocalPlayer(activeMatch.black.id));
   const isSpectator = Boolean(isSpectatorProp) || (!isLocalWhite && !isLocalBlack);
   const myColor: 'w' | 'b' = isLocalBlack ? 'b' : 'w';
+  const isCorrespondence = activeMatch?.timeControl.kind === 'correspondence';
+  const showConditionalPremoves = Boolean(
+    activeMatch && isCorrespondence && activeMatch.status !== 'finished' && !isSpectator,
+  );
+
+  // Reset optimistic submission counter, review ply cursor & conditional premoves when match changes.
+  useEffect(() => {
+    submittedRef.current = 0;
+    setViewPly(null);
+    setConditions(activeMatchRef.current?.conditionalPremoves ?? {});
+    setCondError(null);
+    setOppUciInput('');
+    setReplyUciInput('');
+    prevPlyRef.current = activeMatchRef.current?.ply ?? 0;
+  }, [activeMatchId]);
+
+  // Hydrate private conditional premoves from GET /api/play/match/{id}/conditional-premoves
+  // (GET /api/play/match/{id} intentionally omits private premoves).
+  useEffect(() => {
+    if (!activeMatchId || !showConditionalPremoves) return;
+    if (typeof api.getConditionalPremoves !== 'function') return;
+    let cancelled = false;
+    api
+      .getConditionalPremoves(activeMatchId)
+      .then((res) => {
+        if (!cancelled && res && typeof res.conditions === 'object' && res.conditions !== null) {
+          setConditions({ ...res.conditions });
+        }
+      })
+      .catch(() => {
+        // Non-fatal if offline or unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMatchId, showConditionalPremoves]);
+
+  // Clear local conditional premoves whenever a move advances ply (play_service clears on every move,
+  // and separate WS match.move frames increment ply by +1 each).
+  const currentPly = activeMatch?.ply ?? 0;
+  useEffect(() => {
+    if (currentPly > prevPlyRef.current) {
+      setConditions({});
+    }
+    prevPlyRef.current = currentPly;
+  }, [currentPly]);
 
   // Anti-cheat v1 signal (Phase 7): report focus-out while it's the opponent's turn.
   useEffect(() => {
@@ -187,6 +277,80 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
     setReviewTrigger((n) => n + 1);
   }, []);
 
+  const handleAddConditionalPremove = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const match = activeMatchRef.current;
+      if (!match || condBusy) return;
+      const oppUci = oppUciInput.trim().toLowerCase();
+      const replyUci = replyUciInput.trim().toLowerCase();
+      if (!UCI_MOVE_RE.test(oppUci) || !UCI_MOVE_RE.test(replyUci)) {
+        setCondError('Use UCI notation like e7e5 and g1f3.');
+        return;
+      }
+      if (!Object.prototype.hasOwnProperty.call(conditions, oppUci) && Object.keys(conditions).length >= 12) {
+        setCondError('Maximum of 12 conditional premoves reached.');
+        return;
+      }
+      setCondBusy(true);
+      setCondError(null);
+      const next = { ...conditions, [oppUci]: replyUci };
+      try {
+        const res = await api.setConditionalPremoves(match.id, next);
+        setConditions(res?.conditions ?? next);
+        setOppUciInput('');
+        setReplyUciInput('');
+        window.ScidbWorkspace?.toast?.(`Saved conditional premove: ${oppUci} → ${replyUci}`, 'accent');
+      } catch (err) {
+        setCondError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setCondBusy(false);
+      }
+    },
+    [condBusy, conditions, oppUciInput, replyUciInput],
+  );
+
+  const handleRemoveConditionalPremove = useCallback(
+    async (oppUci: string) => {
+      const match = activeMatchRef.current;
+      if (!match || condBusy) return;
+      setCondBusy(true);
+      setCondError(null);
+      const next = { ...conditions };
+      delete next[oppUci];
+      try {
+        if (Object.keys(next).length === 0) {
+          await api.clearConditionalPremoves(match.id);
+          setConditions({});
+        } else {
+          const res = await api.setConditionalPremoves(match.id, next);
+          setConditions(res?.conditions ?? next);
+        }
+      } catch (err) {
+        setCondError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setCondBusy(false);
+      }
+    },
+    [condBusy, conditions],
+  );
+
+  const handleClearConditionalPremoves = useCallback(async () => {
+    const match = activeMatchRef.current;
+    if (!match || condBusy) return;
+    setCondBusy(true);
+    setCondError(null);
+    try {
+      await api.clearConditionalPremoves(match.id);
+      setConditions({});
+      window.ScidbWorkspace?.toast?.('Conditional premoves cleared', 'neutral');
+    } catch (err) {
+      setCondError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCondBusy(false);
+    }
+  }, [condBusy]);
+
   if (!activeMatch) return null;
   const finished = activeMatch.status === 'finished';
   const spectatorCount = matchSpectators[activeMatch.id] ?? activeMatch.spectators ?? 0;
@@ -195,6 +359,9 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
 
   const opponent = myColor === 'w' ? activeMatch.black : activeMatch.white;
   const selfPlayer = myColor === 'w' ? activeMatch.white : activeMatch.black;
+  const selfRatingChange = myColor === 'w' ? activeMatch.ratingChanges?.white : activeMatch.ratingChanges?.black;
+  const oppRatingChange = myColor === 'w' ? activeMatch.ratingChanges?.black : activeMatch.ratingChanges?.white;
+  const condEntries = Object.entries(conditions);
 
   const resultText = (() => {
     if (!finished || !activeMatch.result) return null;
@@ -253,19 +420,132 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
         {!zenMode && (
           <div className="play-players-card">
             <div className="play-opponent">
-              <span>{myColor === 'w' ? '♚' : '♔'} {opponent.name}</span>
-              <small>
-                {opponent.isAi ? '🤖 AI' : ''} {opponent.rating} ({activeMatch.timeControl.kind})
+              <span className="play-player-name-cell">
+                {myColor === 'w' ? '♚' : '♔'} {renderPlayerName(opponent)}
+              </span>
+              <small className="play-player-rating-cell">
+                {opponent.isAi ? '🤖 AI' : ''} {oppRatingChange ? oppRatingChange.after : opponent.rating}{' '}
+                {oppRatingChange && (
+                  <span className={`rating-delta-inline ${deltaClass(oppRatingChange.delta)}`}>
+                    ({formatDeltaText(oppRatingChange.delta)})
+                  </span>
+                )}{' '}
+                ({activeMatch.timeControl.kind})
               </small>
             </div>
             <div className="play-self">
-              <span>{myColor === 'w' ? '♔' : '♚'} {selfPlayer.name}</span>
-              <small>{selfPlayer.rating}</small>
+              <span className="play-player-name-cell">
+                {myColor === 'w' ? '♔' : '♚'} {renderPlayerName(selfPlayer)}
+              </span>
+              <small className="play-player-rating-cell">
+                {selfRatingChange ? selfRatingChange.after : selfPlayer.rating}{' '}
+                {selfRatingChange && (
+                  <span className={`rating-delta-inline ${deltaClass(selfRatingChange.delta)}`}>
+                    ({formatDeltaText(selfRatingChange.delta)})
+                  </span>
+                )}
+              </small>
             </div>
           </div>
         )}
 
         {finished && resultText && <div className="play-result">{resultText}</div>}
+
+        {finished && (selfRatingChange || oppRatingChange) && (
+          <div className="play-rating-delta-bar" aria-label="Rating changes">
+            {!isSpectator
+              ? renderRatingBadge(selfRatingChange)
+              : (
+                <>
+                  {renderRatingBadge(activeMatch.ratingChanges?.white, activeMatch.white.name)}
+                  {renderRatingBadge(activeMatch.ratingChanges?.black, activeMatch.black.name)}
+                </>
+              )}
+          </div>
+        )}
+
+        {showConditionalPremoves && !zenMode && (
+          <div className="conditional-premoves-drawer">
+            <button
+              type="button"
+              className="cond-drawer-toggle"
+              aria-expanded={condOpen}
+              onClick={() => setCondOpen((o) => !o)}
+            >
+              <span>Conditional Premoves ({condEntries.length})</span>
+              <span aria-hidden="true">{condOpen ? '▾' : '▸'}</span>
+            </button>
+            {condOpen && (
+              <div className="cond-drawer-body">
+                <form
+                  className="cond-premove-form"
+                  onSubmit={(e) => void handleAddConditionalPremove(e)}
+                >
+                  <input
+                    type="text"
+                    className="cond-uci-input"
+                    aria-label="Expected opponent UCI move"
+                    placeholder="If opp (e.g. e7e5)"
+                    value={oppUciInput}
+                    onChange={(e) => setOppUciInput(e.target.value)}
+                    maxLength={5}
+                  />
+                  <span className="cond-arrow" aria-hidden="true">→</span>
+                  <input
+                    type="text"
+                    className="cond-uci-input"
+                    aria-label="Planned reply UCI move"
+                    placeholder="I play (e.g. g1f3)"
+                    value={replyUciInput}
+                    onChange={(e) => setReplyUciInput(e.target.value)}
+                    maxLength={5}
+                  />
+                  <button type="submit" className="small-btn" disabled={condBusy}>
+                    Add
+                  </button>
+                </form>
+                {condError && (
+                  <div className="play-inline-error" role="alert">
+                    {condError}
+                  </div>
+                )}
+                {condEntries.length === 0 ? (
+                  <p className="cond-empty-note">
+                    No conditional premoves set. Queue automatic replies while waiting for your opponent.
+                  </p>
+                ) : (
+                  <>
+                    <ul className="cond-premove-list">
+                      {condEntries.map(([oppUci, replyUci]) => (
+                        <li key={oppUci} className="cond-premove-item">
+                          <span>
+                            If <code>{oppUci}</code> → play <code>{replyUci}</code>
+                          </span>
+                          <button
+                            type="button"
+                            className="ghost-btn small-action"
+                            disabled={condBusy}
+                            onClick={() => void handleRemoveConditionalPremove(oppUci)}
+                          >
+                            Remove
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    <button
+                      type="button"
+                      className="ghost-btn small-action cond-clear-btn"
+                      disabled={condBusy}
+                      onClick={() => void handleClearConditionalPremoves()}
+                    >
+                      Clear all
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <MatchControls
           match={activeMatch}

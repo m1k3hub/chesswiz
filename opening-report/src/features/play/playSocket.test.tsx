@@ -234,4 +234,45 @@ describe('playSocket — ticket-authenticated WS transport', () => {
     expect(ws2.sent).toContain(JSON.stringify({ type: 'match.unwatch', matchId: 'm-live' }));
     socket.close();
   });
+
+  it('forwards Phase 2 challenge.received and challenge.declined events and reconnect() mints a fresh ticket while keeping subscribers', async () => {
+    let n = 0;
+    const requestTicket = vi.fn().mockImplementation(async () => {
+      n += 1;
+      return makeTicket({ ticket: `tkt-auth-${n}`, userId: n === 1 ? 'guest-1' : 'acct-42' });
+    });
+    const socket = createPlaySocket({ requestTicket });
+    const events: PlayEvent[] = [];
+    socket.subscribe((e) => events.push(e));
+    await flushMicrotasks();
+
+    const ws1 = StubWebSocket.last!;
+    expect(ws1.url).toContain('ticket=tkt-auth-1');
+
+    socket.reconnect();
+    await flushMicrotasks();
+    const ws2 = StubWebSocket.last!;
+    expect(ws2).not.toBe(ws1);
+    expect(ws2.url).toContain('ticket=tkt-auth-2');
+    expect(isLocalPlayer('acct-42')).toBe(true);
+
+    ws2.emit({
+      type: 'challenge.received',
+      challenge: {
+        id: 'ch-ws-1',
+        url: '/challenge/ch-ws-1',
+        challenger: { id: 'u2', name: 'Bob', rating: 1500 },
+        timeControl: { kind: 'blitz', baseSeconds: 180, incrementSeconds: 2 },
+        variant: 'standard',
+        color: 'random',
+        rated: true,
+        status: 'open',
+        createdAt: 1,
+        expiresAt: 2,
+      },
+    });
+    ws2.emit({ type: 'challenge.declined', challengeId: 'ch-ws-1' });
+    expect(events.map((e) => e.type)).toEqual(['challenge.received', 'challenge.declined']);
+    socket.close();
+  });
 });

@@ -48,6 +48,7 @@ services:
       context: ..
       dockerfile: opening-report/Dockerfile.web
       args:
+        VITE_ENABLE_ACCOUNTS: "${VITE_ENABLE_ACCOUNTS:-1}"
         VITE_ENABLE_AUTH: "${VITE_ENABLE_AUTH:-0}"
         VITE_ENABLE_BILLING: "${VITE_ENABLE_BILLING:-0}"
         VITE_OIDC_AUTHORITY: "${VITE_OIDC_AUTHORITY:-}"

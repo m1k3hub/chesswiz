@@ -1,10 +1,12 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { isAuthEnabled } from '@/config';
+import { useAuth } from '@/features/auth/AuthProvider';
+import { useAccount } from '@/features/auth/AccountProvider';
 import { createApiClient } from '@/api/client';
 import { useWorkspaceStore } from '@/state/workspace';
-import type { PlaySeek, PlayMatch } from '@/types';
+import type { PlaySeek, PlayMatch, PlayTimeControl } from '@/types';
 import { isLocalPlayer } from './playIdentity';
-import { formatTimeControlLabel, navigateToRoute } from './playRouting';
+import { formatTimeControlLabel, getProfileUsername, navigateToRoute } from './playRouting';
 
 const api = createApiClient();
 
@@ -16,8 +18,11 @@ const TIME_CONTROLS = [
   { kind: 'rapid', baseSeconds: 600, incrementSeconds: 0, label: 'Rapid 10+0' },
   { kind: 'bullet', baseSeconds: 60, incrementSeconds: 0, label: 'Bullet 1+0' },
   { kind: 'classical', baseSeconds: 1800, incrementSeconds: 0, label: 'Classical 30+0' },
+  { kind: 'correspondence', baseSeconds: 3 * 86400, incrementSeconds: 0, label: 'Correspondence' },
   { kind: 'unlimited', baseSeconds: 0, incrementSeconds: 0, label: 'Unlimited' },
 ] as const;
+
+const CORRESPONDENCE_DAYS = [1, 2, 3, 5, 7, 14] as const;
 
 type SeekSortField = 'player' | 'rating' | 'time' | 'variant' | 'mode';
 
@@ -28,12 +33,15 @@ export default function SeekLobby() {
   const [myGames, setMyGames] = useState<PlayMatch[]>([]);
   const [databases, setDatabases] = useState<{ id: string; name: string }[]>([]);
   const [tcIndex, setTcIndex] = useState(0);
+  const [corrDays, setCorrDays] = useState<number>(3);
   const [rated, setRated] = useState(false);
   const [variant, setVariant] = useState<'standard' | 'chess960'>('standard');
   const [sortBy, setSortBy] = useState<SeekSortField>('time');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [busy, setBusy] = useState(false);
-  const authEnabled = isAuthEnabled();
+  const { isAuthenticated } = useAuth();
+  const account = useAccount();
+  const canRate = Boolean(account.user) || (isAuthEnabled() && isAuthenticated);
   const mountedRef = useRef(true);
   const toast = window.ScidbWorkspace?.toast || console.log;
 
@@ -97,12 +105,25 @@ export default function SeekLobby() {
   const handleCreate = () => {
     if (busy) return;
     const tc = TIME_CONTROLS[tcIndex];
+    const timeControl: PlayTimeControl =
+      tc.kind === 'correspondence'
+        ? {
+            kind: 'correspondence',
+            daysPerMove: corrDays,
+            baseSeconds: corrDays * 86400,
+            incrementSeconds: 0,
+          }
+        : {
+            kind: tc.kind,
+            baseSeconds: tc.baseSeconds,
+            incrementSeconds: tc.incrementSeconds,
+          };
     setBusy(true);
     api
       .createSeek({
-        timeControl: { kind: tc.kind, baseSeconds: tc.baseSeconds, incrementSeconds: tc.incrementSeconds },
+        timeControl,
         variant,
-        rated: authEnabled ? rated : false,
+        rated: canRate ? rated : false,
         color: 'random',
         ratingRange: null,
       })
@@ -120,7 +141,7 @@ export default function SeekLobby() {
   };
 
   const handleArchive = (g: PlayMatch) => {
-    if (!authEnabled) {
+    if (!canRate) {
       toast('Sign in required to archive games to a database', 'accent');
       return;
     }
@@ -168,17 +189,28 @@ export default function SeekLobby() {
               <option key={tc.label} value={i}>{tc.label}</option>
             ))}
           </select>
+          {TIME_CONTROLS[tcIndex]?.kind === 'correspondence' && (
+            <select
+              aria-label="Days per move"
+              value={corrDays}
+              onChange={(e) => setCorrDays(Number(e.target.value))}
+            >
+              {CORRESPONDENCE_DAYS.map((d) => (
+                <option key={d} value={d}>{d} {d === 1 ? 'day' : 'days'}/move</option>
+              ))}
+            </select>
+          )}
           <label
-            className={`lobby-check${authEnabled ? '' : ' lobby-check-disabled'}`}
-            title={authEnabled ? 'Play a rated game' : 'Sign in required for rated games'}
+            className={`lobby-check${canRate ? '' : ' lobby-check-disabled'}`}
+            title={canRate ? 'Play a rated game' : 'Sign in for rated games'}
           >
             <input
               type="checkbox"
-              checked={authEnabled ? rated : false}
-              disabled={!authEnabled}
+              checked={canRate ? rated : false}
+              disabled={!canRate}
               onChange={(e) => setRated(e.target.checked)}
             />
-            Rated{!authEnabled && <small className="lobby-auth-note">(sign in required)</small>}
+            Rated{!canRate && <small className="lobby-auth-note">(sign in required)</small>}
           </label>
           <button type="button" className="primary-btn" onClick={handleCreate} disabled={busy}>
             ＋ Create seek
@@ -229,27 +261,42 @@ export default function SeekLobby() {
                 </tr>
               </thead>
               <tbody>
-                {sortedSeeks.map((s) => (
-                  <tr key={s.id} className="seek-row">
-                    <td className="seek-owner">{s.owner.name}</td>
-                    <td className="seek-rating">{s.owner.rating ?? 1500}</td>
-                    <td className="seek-tc">{formatTimeControlLabel(s.timeControl)}</td>
-                    <td>{s.variant === 'chess960' ? 'Chess960' : 'Standard'}</td>
-                    <td>
-                      {s.rated ? <span className="seek-rated">Rated</span> : <span className="seek-casual">Casual</span>}
-                    </td>
-                    <td className="seek-action-cell">
-                      <button
-                        type="button"
-                        className="small-btn"
-                        onClick={() => handleAccept(s)}
-                        disabled={busy}
-                      >
-                        Accept
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {sortedSeeks.map((s) => {
+                  const ownerHandle = getProfileUsername(s.owner);
+                  return (
+                    <tr key={s.id} className="seek-row">
+                      <td className="seek-owner">
+                        {ownerHandle ? (
+                          <button
+                            type="button"
+                            className="player-profile-link"
+                            onClick={() => navigateToRoute({ kind: 'profile', username: ownerHandle })}
+                          >
+                            {s.owner.name}
+                          </button>
+                        ) : (
+                          s.owner.name
+                        )}
+                      </td>
+                      <td className="seek-rating">{s.owner.rating ?? 1500}</td>
+                      <td className="seek-tc">{formatTimeControlLabel(s.timeControl)}</td>
+                      <td>{s.variant === 'chess960' ? 'Chess960' : 'Standard'}</td>
+                      <td>
+                        {s.rated ? <span className="seek-rated">Rated</span> : <span className="seek-casual">Casual</span>}
+                      </td>
+                      <td className="seek-action-cell">
+                        <button
+                          type="button"
+                          className="small-btn"
+                          onClick={() => handleAccept(s)}
+                          disabled={busy}
+                        >
+                          Accept
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -300,8 +347,8 @@ export default function SeekLobby() {
                   <button
                     type="button"
                     className="small-btn"
-                    disabled={!authEnabled}
-                    title={authEnabled ? 'Archive PGN to database' : 'Sign in required to archive games to a database'}
+                    disabled={!canRate}
+                    title={canRate ? 'Archive PGN to database' : 'Sign in required to archive games to a database'}
                     onClick={() => handleArchive(g)}
                   >
                     Archive

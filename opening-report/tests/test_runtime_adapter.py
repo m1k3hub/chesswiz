@@ -261,10 +261,10 @@ def _make_dummy_jwt(sub: str = "user-123", name: str = "Test User", email: str =
 
 
 def test_auth_me_unauthorized_without_token():
-    """GET /api/auth/me returns 401 when no Authorization header is present."""
+    """GET /api/auth/me returns 200 with authenticated=False when no token or cookie is present."""
     resp = client.get("/api/auth/me")
-    assert resp.status_code == 401
-    assert "error" in resp.json()
+    assert resp.status_code == 200
+    assert resp.json() == {"authenticated": False, "user": None, "csrfToken": None}
 
 
 def test_auth_me_returns_user_with_valid_token():

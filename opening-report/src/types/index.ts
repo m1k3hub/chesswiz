@@ -613,7 +613,59 @@ export type AppRoute =
   | { kind: 'game'; matchId: string }
   | { kind: 'challenge'; challengeId: string }
   | { kind: 'tv' }
+  | { kind: 'profile'; username: string }
+  | { kind: 'players' }
+  | { kind: 'friends' }
   | { kind: 'analysis' };
+
+export interface AccountUser {
+  id: string;
+  username: string;
+  displayName: string;
+  bio: string;
+  country: string | null;
+  title: string | null;
+  createdAt: number;
+  lastSeenAt: number;
+}
+
+export interface AccountMeResponse {
+  authenticated: boolean;
+  user: AccountUser | null;
+  csrfToken: string | null;
+}
+
+export interface AccountAuthResponse {
+  user: AccountUser;
+  csrfToken: string;
+  upgradedFromGuest?: string;
+}
+
+export interface AccountProfilePatch {
+  bio?: string;
+  country?: string | null;
+  displayName?: string;
+}
+
+export type PlayPerf =
+  | 'bullet'
+  | 'blitz'
+  | 'rapid'
+  | 'classical'
+  | 'correspondence'
+  | 'chess960';
+
+export interface PlayRatingChange {
+  perf: PlayPerf | string;
+  before: number;
+  after: number;
+  delta: number;
+}
+
+export interface PlayRatingChanges {
+  white?: PlayRatingChange;
+  black?: PlayRatingChange;
+}
 
 export interface BillingStatus {
   active: boolean;
@@ -637,11 +689,13 @@ export interface PlayTimeControl {
   kind: PlayTimeControlKind;
   baseSeconds: number;      // initial clock, 0 = unlimited
   incrementSeconds: number;  // per-move increment
+  daysPerMove?: number;     // correspondence: 1 | 2 | 3 | 5 | 7 | 14
 }
 
 export interface PlayUser {
-  id: string;        // OIDC subject, 'guest-<random>', or 'ai-stockfish-L{level}'
+  id: string;        // OIDC subject, account id, 'guest-<random>', or 'ai-stockfish-L{level}'
   name: string;      // display name; 'Guest-XXXX' for anonymous
+  username?: string; // registered account handle when available
   rating: number;    // Glicko-2 rating; provisional default for guests
   title?: string;
   isGuest?: boolean;
@@ -688,6 +742,9 @@ export interface PlayMatch {
   rematchOfferSide: 'w' | 'b' | null;
   takebackOfferSide?: 'w' | 'b' | null;
   spectators?: number;
+  ratingChanges?: PlayRatingChanges | null;
+  conditionalPremoves?: Record<string, string>;
+  myTurn?: boolean;
   /** Mock-only: the tab that arbitrates clocks/timeout. Not part of the wire
    *  contract; the real server handles this server-side. */
   arbiterId?: string;
@@ -733,7 +790,7 @@ export type PlayPoolJoinResponse =
   | { status: 'waiting'; poolKey: string; entryId: string }
   | { status: 'paired'; match: PlayMatch };
 
-export type PlayChallengeStatus = 'open' | 'accepted' | 'cancelled' | 'expired';
+export type PlayChallengeStatus = 'open' | 'accepted' | 'declined' | 'cancelled' | 'expired';
 
 export interface PlayChallengePayload {
   timeControl: PlayTimeControl;
@@ -741,12 +798,15 @@ export interface PlayChallengePayload {
   color: 'random' | 'white' | 'black';
   rated: boolean;
   startFen?: string;
+  targetUsername?: string;
 }
 
 export interface PlayChallenge {
   id: string;
   url: string;
   challenger: PlayUser;
+  targetUserId?: string | null;
+  targetUsername?: string | null;
   timeControl: PlayTimeControl;
   variant: PlayVariant;
   color: 'random' | 'white' | 'black';
@@ -781,6 +841,14 @@ export interface PlayMatchSummary {
   clocks?: { whiteMs: number; blackMs: number };
   clockUpdatedAt?: number;
   startFen?: string;
+  result?: PlayResult | null;
+  myTurn?: boolean;
+  ratingChanges?: PlayRatingChanges | null;
+}
+
+export interface PlayMyGamesResponse {
+  active: PlayMatchSummary[];
+  recent: PlayMatchSummary[];
 }
 
 export interface PlayLiveGamesResponse {
@@ -856,7 +924,7 @@ export type PlayEvent =
   | { type: 'match.paired'; match: PlayMatch }
   | { type: 'match.resync'; match: PlayMatch; moves: PlayMove[]; spectators?: number }
   | { type: 'match.move'; matchId: string; move: PlayMove; clocks: PlayMatch['clocks']; clockUpdatedAt: number }
-  | { type: 'match.finish'; matchId: string; result: PlayResult; clocks: PlayMatch['clocks'] }
+  | { type: 'match.finish'; matchId: string; result: PlayResult; clocks: PlayMatch['clocks']; ratingChanges?: PlayRatingChanges | null }
   | { type: 'match.clock'; matchId: string; clocks: PlayMatch['clocks']; clockUpdatedAt?: number; addedBy?: 'w' | 'b'; addedMs?: number }
   | { type: 'match.takeback'; matchId: string; match: PlayMatch; moves: PlayMove[] }
   | { type: 'match.spectators'; matchId: string; count: number }
@@ -865,4 +933,6 @@ export type PlayEvent =
   | { type: 'match.chat'; matchId: string; side?: 'w' | 'b'; from?: string; name?: string; text: string; ts?: number }
   | { type: 'match.review.progress'; matchId: string; completed: number; total: number }
   | { type: 'match.review.done'; matchId: string; review: GameReviewResult }
+  | { type: 'challenge.received'; challenge: PlayChallenge }
+  | { type: 'challenge.declined'; challengeId: string }
   | { type: 'match.error'; code: string; message: string };

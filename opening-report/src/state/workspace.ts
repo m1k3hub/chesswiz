@@ -49,6 +49,7 @@ export interface WorkspaceState {
   pendingSeek: PlaySeek | null;
   poolSearch: PoolSearchState | null;
   activeChallenge: PlayChallenge | null;
+  incomingChallenges: PlayChallenge[];
   matchSpectators: Record<string, number>;
   matchChat: Record<string, PlayChatMessage[]>;
   gameReviews: Record<string, GameReviewResult>;
@@ -82,6 +83,9 @@ export interface WorkspaceActions {
   setPlayConnected(connected: boolean): void;
   setPoolSearch(search: PoolSearchState | null): void;
   setActiveChallenge(challenge: PlayChallenge | null): void;
+  setIncomingChallenges(challenges: PlayChallenge[]): void;
+  upsertIncomingChallenge(challenge: PlayChallenge): void;
+  removeIncomingChallenge(challengeId: string): void;
   setMatchSpectators(matchId: string, count: number): void;
   appendMatchChat(matchId: string, msg: PlayChatMessage): void;
   clearMatchChat(matchId: string): void;
@@ -115,6 +119,7 @@ const defaults: WorkspaceState = {
   pendingSeek: null,
   poolSearch: null,
   activeChallenge: null,
+  incomingChallenges: [],
   matchSpectators: {},
   matchChat: {},
   gameReviews: {},
@@ -188,6 +193,18 @@ export const useWorkspaceStore = create<WorkspaceState & WorkspaceActions>()(
       setPlayConnected: (connected) => set({ connected }),
       setPoolSearch: (poolSearch) => set({ poolSearch }),
       setActiveChallenge: (activeChallenge) => set({ activeChallenge }),
+      setIncomingChallenges: (incomingChallenges) => set({ incomingChallenges }),
+      upsertIncomingChallenge: (challenge) => set((state) => {
+        const exists = state.incomingChallenges.some((c) => c.id === challenge.id);
+        return {
+          incomingChallenges: exists
+            ? state.incomingChallenges.map((c) => (c.id === challenge.id ? challenge : c))
+            : [challenge, ...state.incomingChallenges],
+        };
+      }),
+      removeIncomingChallenge: (challengeId) => set((state) => ({
+        incomingChallenges: state.incomingChallenges.filter((c) => c.id !== challengeId),
+      })),
       setMatchSpectators: (matchId, count) => set((state) => ({
         matchSpectators: { ...state.matchSpectators, [matchId]: count },
         activeMatch:

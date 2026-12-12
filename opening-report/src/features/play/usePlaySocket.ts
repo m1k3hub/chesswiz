@@ -1,11 +1,12 @@
 import { useCallback, useEffect } from 'react';
 import { useWorkspaceStore } from '@/state/workspace';
 import { useAuth } from '@/features/auth/AuthProvider';
+import { useAccount } from '@/features/auth/AccountProvider';
 import { createApiClient } from '@/api/client';
 import { mockPlay } from './mockPlayBackend';
 import { acquireSharedPlaySocket, closeSharedPlaySocket, getSharedPlaySocket } from './playSocket';
 import { isLocalPlayer } from './playIdentity';
-import { navigateToRoute } from './playRouting';
+import { formatTimeControlLabel, navigateToRoute } from './playRouting';
 import type { PlayChatMessage, PlayMatch, PlayMove } from '@/types';
 
 const api = createApiClient();
@@ -57,6 +58,7 @@ export function usePlaySocket(): {
   unwatchMatch: (matchId: string) => void;
 } {
   const { isAuthenticated, user } = useAuth();
+  const { loading: accountLoading } = useAccount();
   const authKey = isAuthenticated ? (user?.profile?.sub || 'auth') : 'guest';
 
   const watchMatch = useCallback((matchId: string) => {
@@ -68,6 +70,7 @@ export function usePlaySocket(): {
   }, []);
 
   useEffect(() => {
+    if (accountLoading) return;
     let cancelled = false;
     const { socket, release } = acquireSharedPlaySocket();
 
@@ -190,6 +193,7 @@ export function usePlaySocket(): {
               clocks: event.clocks,
               drawOfferSide: null,
               takebackOfferSide: null,
+              ...(event.ratingChanges !== undefined ? { ratingChanges: event.ratingChanges } : {}),
             });
           }
           break;
@@ -258,6 +262,26 @@ export function usePlaySocket(): {
           }
           break;
         }
+        case 'challenge.received': {
+          if (event.challenge?.id) {
+            useWorkspaceStore.getState().upsertIncomingChallenge(event.challenge);
+            const from = event.challenge.challenger?.name || 'A player';
+            const tc = formatTimeControlLabel(event.challenge.timeControl);
+            window.ScidbWorkspace?.toast?.(`Challenge from ${from} (${tc})`, 'accent');
+          }
+          break;
+        }
+        case 'challenge.declined': {
+          if (event.challengeId) {
+            const cur = useWorkspaceStore.getState();
+            cur.removeIncomingChallenge(event.challengeId);
+            if (cur.activeChallenge?.id === event.challengeId) {
+              cur.setActiveChallenge({ ...cur.activeChallenge, status: 'declined' });
+            }
+            window.ScidbWorkspace?.toast?.('Challenge was declined', 'neutral');
+          }
+          break;
+        }
         case 'match.error': {
           window.ScidbWorkspace?.toast?.(event.message || event.code || 'Match error', 'warning');
           break;
@@ -288,7 +312,7 @@ export function usePlaySocket(): {
       }
       useWorkspaceStore.getState().setPlayConnected(false);
     };
-  }, [authKey]);
+  }, [authKey, accountLoading]);
 
   return { watchMatch, unwatchMatch };
 }

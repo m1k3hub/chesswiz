@@ -168,4 +168,5 @@ def test_my_games_records_finished_match():
     _, match_id, a_tok, _, _, _ = _create_and_accept()
     client.post(f"/api/play/match/{match_id}/resign", headers={"X-Play-Guest-Token": a_tok})
     games = client.get("/api/play/me/games", headers={"X-Play-Guest-Token": a_tok}).json()
-    assert any(g["id"] == match_id for g in games)
+    assert isinstance(games, dict)
+    assert any(g["id"] == match_id for g in games["recent"])

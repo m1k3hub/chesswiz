@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import Callback from './features/auth/Callback';
 import { AuthProvider } from './features/auth/AuthProvider';
+import { AccountProvider } from './features/auth/AccountProvider';
 import { installGlobalWorkspaceBridge } from './state/workspace';
 import { createApiClient } from './api/client';
 import './index.css';
@@ -32,7 +33,9 @@ if (rootElement) {
   createRoot(rootElement).render(
     <StrictMode>
       <AuthProvider>
-        {isCallbackRoute ? <Callback /> : <App />}
+        <AccountProvider>
+          {isCallbackRoute ? <Callback /> : <App />}
+        </AccountProvider>
       </AuthProvider>
     </StrictMode>
   );
