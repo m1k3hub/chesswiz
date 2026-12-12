@@ -9,11 +9,15 @@ interface SignedGuest {
   name: string;
 }
 
-async function openPlay(page: Page): Promise<void> {
+async function openPlayLobby(page: Page): Promise<void> {
   await page.goto(BASE_URL);
   await page.waitForSelector('#app-header');
-  await page.locator('.top-nav-item', { hasText: 'Play' }).click();
   await page.waitForSelector('#play-center.play-workspace');
+}
+
+async function openLobbyTab(page: Page): Promise<void> {
+  await page.locator('#play-center .lobby-tab', { hasText: 'Lobby' }).click();
+  await page.waitForSelector('#play-center .seek-lobby');
 }
 
 async function clickSquare(page: Page, square: string): Promise<void> {
@@ -32,32 +36,133 @@ async function mintSignedGuest(page: Page): Promise<SignedGuest> {
   return guest;
 }
 
-test.describe('Calabar board-first workspace', () => {
-  test('Play is a full board-centered mode at desktop and narrow widths (including <=720px nav)', async ({ page }, testInfo) => {
+test.describe('Phase 1 Lichess ICS Play & Analysis Workspace', () => {
+  test('default / landing renders Lichess Play Lobby with 12-tile Quick Pairing grid at desktop & mobile <=720px', async ({ page }, testInfo) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(String(e)));
-    await openPlay(page);
+
+    await openPlayLobby(page);
     await expect(page.locator('#play-center.play-workspace')).toBeVisible();
     await expect(page.locator('.modal')).toHaveCount(0);
+    await expect(page.locator('#play-center .quick-pairing-grid .qp-tile')).toHaveCount(12);
     await expect(page.locator('#play-center .play-board-side .scidb-board')).toBeVisible();
-    await expect(page.locator('#play-center .play-board-aside .seek-lobby')).toBeVisible();
-    const desktopCreate = await page.locator('#play-center .primary-btn:has-text("Create seek")').boundingBox();
-    expect(desktopCreate).not.toBeNull();
-    expect(desktopCreate!.x + desktopCreate!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
-    await page.screenshot({ path: testInfo.outputPath('calabar-play-workspace.png'), fullPage: true });
+    await expect(page.locator('#play-center .lobby-cta-btn', { hasText: 'Create a game' })).toBeVisible();
+    await expect(page.locator('#play-center .lobby-cta-btn', { hasText: 'Play with a friend' })).toBeVisible();
+    await expect(page.locator('#play-center .lobby-cta-btn', { hasText: 'Play with the computer' })).toBeVisible();
+
+    await page.screenshot({ path: testInfo.outputPath('calabar-play-lobby-desktop.png'), fullPage: true });
 
     await page.setViewportSize({ width: 640, height: 1000 });
     await expect(page.locator('.top-nav-item', { hasText: 'Play' })).toBeVisible();
-    await expect(page.locator('#play-center .play-board-side .scidb-board')).toBeVisible();
-    await expect(page.locator('#play-center .primary-btn:has-text("Create seek")')).toBeVisible();
-    const narrowBoard = await page.locator('#play-center .play-board-side .scidb-board').boundingBox();
-    expect(narrowBoard).not.toBeNull();
-    expect(narrowBoard!.y).toBeLessThan(320);
-    const createButton = await page.locator('#play-center .primary-btn:has-text("Create seek")').boundingBox();
-    expect(createButton).not.toBeNull();
-    expect(createButton!.x + createButton!.width).toBeLessThanOrEqual(640);
+    await expect(page.locator('.top-nav-item', { hasText: 'TV' })).toBeVisible();
+    await expect(page.locator('.top-nav-item', { hasText: 'Analysis' })).toBeVisible();
+    await expect(page.locator('#play-center .quick-pairing-grid .qp-tile')).toHaveCount(12);
+    const gridBox = await page.locator('#play-center .quick-pairing-grid').boundingBox();
+    expect(gridBox).not.toBeNull();
+    expect(gridBox!.x + gridBox!.width).toBeLessThanOrEqual(640);
     await page.screenshot({ path: testInfo.outputPath('calabar-play-narrow.png'), fullPage: true });
     expect(errors).toEqual([]);
+  });
+
+  test('Quick Pairing auto-matches two players, supports +15s, Takeback, Chat, Resign, Rematch, PGN, and Computer Analysis', async ({ browser }) => {
+    const contextA = await browser.newContext();
+    const contextB = await browser.newContext();
+    try {
+      const pageA = await contextA.newPage();
+      const pageB = await contextB.newPage();
+      await openPlayLobby(pageA);
+      await openPlayLobby(pageB);
+
+      // Player A joins 5+3 Blitz pool, Player B joins 5+3 Blitz pool -> auto-paired!
+      await pageA.locator('#play-center [data-preset="5+3"]').click();
+      await expect(pageA.locator('.pool-searching-banner')).toBeVisible({ timeout: 5_000 });
+
+      await pageB.locator('#play-center [data-preset="5+3"]').click();
+      await pageA.waitForSelector('#play-center .play-board-panel .clock-widget', { timeout: 10_000 });
+      await pageB.waitForSelector('#play-center .play-board-panel .clock-widget', { timeout: 10_000 });
+
+      // Identify White and Black.
+      const colorA = (await pageA.locator('#play-center .clock-row.mine .clock-side').textContent())?.trim();
+      const white = colorA === 'White' ? pageA : pageB;
+      const black = colorA === 'White' ? pageB : pageA;
+
+      // White plays 1. e4, Black plays 1... e5.
+      await clickSquare(white, 'e2');
+      await clickSquare(white, 'e4');
+      await expect(black.locator('#play-center .scidb-move-list')).toContainText('e4', { timeout: 10_000 });
+
+      // Give +15s and send a live chat message.
+      await white.locator('#play-center .add-time-btn').click();
+      await white.locator('#play-center input[aria-label="Chat message"]').fill('glhf!');
+      await white.locator('#play-center .match-chat-form button[type="submit"]').click();
+      await expect(black.locator('#play-center .match-chat-messages')).toContainText('glhf!', { timeout: 10_000 });
+
+      // Casual Takeback: White proposes, Black accepts -> move list empties.
+      await white.locator('#play-center .takeback-btn').click();
+      await expect(black.locator('#play-center .offer-prompt')).toContainText('takeback', { timeout: 10_000 });
+      await black.locator('#play-center .offer-banner button', { hasText: 'Accept' }).click();
+      await expect(white.locator('#play-center .scidb-move-list .move-cell')).toHaveCount(0, { timeout: 10_000 });
+
+      // Play 1. e4 e5, then White resigns -> post-game bar stays visible with Rematch, PGN, Computer Analysis!
+      await clickSquare(white, 'e2');
+      await clickSquare(white, 'e4');
+      await expect(black.locator('#play-center .scidb-move-list')).toContainText('e4', { timeout: 10_000 });
+      await clickSquare(black, 'e7');
+      await clickSquare(black, 'e5');
+      await expect(white.locator('#play-center .scidb-move-list')).toContainText('e5', { timeout: 10_000 });
+
+      white.once('dialog', (d) => d.accept());
+      await white.locator('#play-center .resign-btn').click();
+      await expect(white.locator('#play-center .play-result')).toContainText('resignation', { timeout: 10_000 });
+      await expect(white.locator('#play-center .match-controls.post-game .rematch-btn')).toBeVisible();
+      await expect(white.locator('#play-center .pgn-download-btn')).toBeVisible();
+
+      // Request Post-Game Computer Analysis and wait for results.
+      await white.locator('#play-center .request-review-btn').click();
+      await expect(white.locator('#play-center .review-accuracy-grid')).toBeVisible({ timeout: 30_000 });
+    } finally {
+      await contextA.close();
+      await contextB.close();
+    }
+  });
+
+  test('Direct Friend Challenge (/challenge/:id) pairs two players and launches game', async ({ browser }) => {
+    const contextA = await browser.newContext();
+    const contextB = await browser.newContext();
+    try {
+      const pageA = await contextA.newPage();
+      const pageB = await contextB.newPage();
+      await openPlayLobby(pageA);
+
+      await pageA.locator('#play-center .lobby-cta-btn', { hasText: 'Play with a friend' }).click();
+      await pageA.locator('dialog.play-dialog button[type="submit"]').click();
+      await pageA.waitForURL(/\/challenge\/.+/, { timeout: 10_000 });
+      const challengeUrl = pageA.url();
+
+      await pageB.goto(challengeUrl);
+      await pageB.locator('.accept-challenge-btn').click();
+      await pageA.waitForURL(/\/game\/.+/, { timeout: 10_000 });
+      await pageB.waitForURL(/\/game\/.+/, { timeout: 10_000 });
+      await expect(pageA.locator('#play-center .play-board-panel .scidb-board')).toBeVisible();
+      await expect(pageB.locator('#play-center .play-board-panel .scidb-board')).toBeVisible();
+    } finally {
+      await contextA.close();
+      await contextB.close();
+    }
+  });
+
+  test('Play vs Stockfish AI replies automatically to 1. e4', async ({ page }) => {
+    await openPlayLobby(page);
+    await page.locator('#play-center .lobby-cta-btn', { hasText: 'Play with the computer' }).click();
+    await page.locator('dialog.play-dialog [data-level="1"]').click();
+    await page.locator('dialog.play-dialog button[type="submit"]').click();
+    await page.waitForURL(/\/game\/.+/, { timeout: 10_000 });
+    await page.waitForSelector('#play-center .play-board-panel .scidb-board');
+
+    await clickSquare(page, 'e2');
+    await clickSquare(page, 'e4');
+    // Wait for Stockfish Level 1 reply (2 plies in move list).
+    await expect(page.locator('#play-center .scidb-move-list .move-cell')).toHaveCount(2, { timeout: 15_000 });
   });
 
   test('Chess960 native castling round-trips to both boards', async ({ browser }, testInfo) => {
@@ -81,8 +186,9 @@ test.describe('Calabar board-first workspace', () => {
       expect(created.ok()).toBeTruthy();
       const seek = await created.json();
 
-      await openPlay(pageA);
-      await openPlay(pageB);
+      await openPlayLobby(pageA);
+      await openPlayLobby(pageB);
+      await openLobbyTab(pageB);
       const acceptResponse = pageB.waitForResponse((r) => r.url().endsWith(`/api/play/seek/${seek.id}/accept`));
       await pageB.locator(`#play-center .seek-row:has-text("${seek.owner.name}") .small-btn`).click();
       const match = await (await acceptResponse).json();
@@ -93,8 +199,8 @@ test.describe('Calabar board-first workspace', () => {
       await clickSquare(pageA, 'h1');
       for (const page of [pageA, pageB]) {
         await expect(page.locator('#play-center .scidb-move-list')).toContainText('O-O', { timeout: 10_000 });
-        await expect(page.locator('#play-center [data-square="g1"] .scidb-piece.white')).toHaveText('♚');
-        await expect(page.locator('#play-center [data-square="f1"] .scidb-piece.white')).toHaveText('♜');
+        await expect(page.locator('#play-center [data-square="g1"] .scidb-piece.white')).toBeVisible();
+        await expect(page.locator('#play-center [data-square="f1"] .scidb-piece.white')).toBeVisible();
         await expect(page.locator('#play-center [data-square="d1"] .scidb-piece')).toHaveCount(0);
         await expect(page.locator('#play-center [data-square="h1"] .scidb-piece')).toHaveCount(0);
       }
@@ -134,8 +240,9 @@ test.describe('Calabar board-first workspace', () => {
       });
       expect(created.ok()).toBeTruthy();
       const seek = await created.json();
-      await openPlay(pageA);
-      await openPlay(pageB);
+      await openPlayLobby(pageA);
+      await openPlayLobby(pageB);
+      await openLobbyTab(pageB);
       const acceptResponse = pageB.waitForResponse((r) => r.url().endsWith(`/api/play/seek/${seek.id}/accept`));
       await pageB.locator(`#play-center .seek-row:has-text("${seek.owner.name}") .small-btn`).click();
       const match = await (await acceptResponse).json();
@@ -148,8 +255,8 @@ test.describe('Calabar board-first workspace', () => {
       await expect(pageA.locator('#workspace-toast')).toContainText('Move rejected');
       await expect(pageA.locator('#workspace-toast')).not.toContainText('match not found');
       await expect(pageA.locator('#play-center .scidb-move-list')).toContainText('Start position');
-      await expect(pageA.locator('#play-center [data-square="d1"] .scidb-piece.white')).toHaveText('♚');
-      await expect(pageA.locator('#play-center [data-square="h1"] .scidb-piece.white')).toHaveText('♜');
+      await expect(pageA.locator('#play-center [data-square="d1"] .scidb-piece.white')).toBeVisible();
+      await expect(pageA.locator('#play-center [data-square="h1"] .scidb-piece.white')).toBeVisible();
     } finally {
       await contextA.close();
       await contextB.close();

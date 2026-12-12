@@ -1,43 +1,74 @@
 import { useState } from 'react';
-import { createApiClient } from '@/api/client';
+import { createApiClient, getMatchPgnUrl } from '@/api/client';
+import { useWorkspaceStore } from '@/state/workspace';
 import type { PlayMatch } from '@/types';
 import { isLocalPlayer } from './playIdentity';
+import { navigateToRoute } from './playRouting';
 
 const api = createApiClient();
 
 /**
- * MatchControls — draw / rematch / abort / resign controls for an active match
- * (Phase 5). Resign, draw (offer + accept/decline), abort, and rematch are all
- * wired. The opponent's pending offer surfaces inline with Accept/Decline
- * buttons. Abort is only available before the second move (no rated effect).
- * Chat is intentionally omitted from this control strip — it is off by default
- * in v1 and arrives via a dedicated, rate-limited path when enabled.
+ * MatchControls — active in-game controls AND post-game Rematch/Analysis/PGN bar.
+ *
+ * In-game: Offer/Accept/Decline Takeback (casual), Give +15s (timed), Offer Draw,
+ * Abort (<2 plies), Resign, Flip Board, Chat toggle, Zen Mode toggle.
+ * Post-game (stays mounted when finished === true!): Rematch (offer + incoming
+ * accept/decline banner, or instant swapped-color AI rematch), New Opponent,
+ * Request Computer Analysis, and Download PGN.
  */
 export interface MatchControlsProps {
   match: PlayMatch;
+  isSpectator?: boolean;
+  onFlipBoard?: () => void;
+  onNewOpponent?: () => void;
+  onRequestReview?: () => void;
+  zenMode?: boolean;
+  onToggleZen?: () => void;
+  chatOpen?: boolean;
+  onToggleChat?: () => void;
 }
 
-function myColor(match: PlayMatch): 'w' | 'b' {
+function resolveMyColor(match: PlayMatch): 'w' | 'b' {
   return isLocalPlayer(match.white.id) ? 'w' : 'b';
 }
 
-export default function MatchControls({ match }: MatchControlsProps) {
+export default function MatchControls({
+  match,
+  isSpectator = false,
+  onFlipBoard,
+  onNewOpponent,
+  onRequestReview,
+  zenMode = false,
+  onToggleZen,
+  chatOpen = true,
+  onToggleChat,
+}: MatchControlsProps) {
   const [busy, setBusy] = useState(false);
   const toast = window.ScidbWorkspace?.toast || console.log;
-  const color = myColor(match);
+  const color = resolveMyColor(match);
   const finished = match.status === 'finished';
+  const opponent = color === 'w' ? match.black : match.white;
+  const isAiMatch = Boolean(opponent?.isAi || match.white.isAi || match.black.isAi);
+  const isTimed = match.timeControl.baseSeconds > 0;
+  const canTakeback = !finished && !isSpectator && !match.rated && match.ply >= 1;
+  const canAbort = !finished && !isSpectator && match.ply < 2;
 
   // Opponent's pending offer (the side != mine).
-  const oppDraw = match.drawOfferSide && match.drawOfferSide !== color ? 'draw' : null;
-  const oppRematch = match.rematchOfferSide && match.rematchOfferSide !== color ? 'rematch' : null;
-  const pendingOffer = oppDraw || oppRematch;
+  const oppTakeback = !finished && match.takebackOfferSide && match.takebackOfferSide !== color ? 'takeback' : null;
+  const oppDraw = !finished && match.drawOfferSide && match.drawOfferSide !== color ? 'draw' : null;
+  const oppRematch = finished && match.rematchOfferSide && match.rematchOfferSide !== color ? 'rematch' : null;
+  const pendingOffer = oppTakeback || oppDraw || oppRematch;
 
-  const run = async (fn: () => Promise<unknown>, msg: string) => {
+  const myDrawOffered = !finished && match.drawOfferSide === color;
+  const myTakebackOffered = !finished && match.takebackOfferSide === color;
+  const myRematchOffered = finished && match.rematchOfferSide === color;
+
+  const run = async (fn: () => Promise<unknown>, msg?: string) => {
     if (busy) return;
     setBusy(true);
     try {
       await fn();
-      toast(msg, 'accent');
+      if (msg) toast(msg, 'accent');
     } catch (e) {
       toast(`${e instanceof Error ? e.message : String(e)}`, 'warning');
     } finally {
@@ -45,53 +76,313 @@ export default function MatchControls({ match }: MatchControlsProps) {
     }
   };
 
-  const handleOffer = (kind: 'draw' | 'rematch') =>
-    run(() => api.offerMatch(match.id, kind), kind === 'draw' ? 'Draw offered' : 'Rematch offered');
+  const handleOffer = (kind: 'draw' | 'rematch' | 'takeback') => {
+    const label =
+      kind === 'draw'
+        ? 'Draw offered'
+        : kind === 'takeback'
+          ? isAiMatch
+            ? 'Takeback applied'
+            : 'Takeback requested'
+          : 'Rematch offered';
+    void run(() => api.offerMatch(match.id, kind), label);
+  };
 
-  const handleRespond = (accept: boolean) =>
-    run(() => api.respondOffer(match.id, accept), accept ? 'Offer accepted' : 'Offer declined');
+  const handleRematch = () => {
+    if (isAiMatch) {
+      const nextColor = color === 'w' ? 'black' : 'white';
+      const aiPlayer = match.white.isAi ? match.white : match.black;
+      const aiLevel = aiPlayer.aiLevel ?? 3;
+      void run(async () => {
+        const nextMatch = await api.createAiMatch({
+          level: aiLevel,
+          color: nextColor,
+          variant: match.variant,
+          timeControl: match.timeControl,
+        });
+        const store = useWorkspaceStore.getState();
+        store.setActiveMatch(nextMatch);
+        store.setActiveMatchMoves([]);
+        navigateToRoute({ kind: 'game', matchId: nextMatch.id });
+      }, `Rematch vs Stockfish Level ${aiLevel}`);
+      return;
+    }
+    handleOffer('rematch');
+  };
+
+  const handleRespond = (accept: boolean) => {
+    if (!pendingOffer) return;
+    void run(
+      () => api.respondOffer(match.id, accept, pendingOffer),
+      accept ? `${pendingOffer} accepted` : `${pendingOffer} declined`,
+    );
+  };
+
+  const handleAddTime = () => {
+    void run(async () => {
+      const res = await api.addTime(match.id);
+      if (res?.clocks) {
+        useWorkspaceStore.getState().patchMatch({
+          clocks: res.clocks,
+          clockUpdatedAt: Date.now(),
+        });
+      }
+    }, '+15s given to opponent');
+  };
 
   const handleAbort = () => {
     if (!window.confirm('Abort this game? (only before the second move; no rated effect)')) return;
-    run(() => api.abortMatch(match.id), 'Game aborted');
+    void run(() => api.abortMatch(match.id), 'Game aborted');
   };
 
   const handleResign = () => {
     if (finished || busy) return;
     if (!window.confirm('Resign this game?')) return;
-    run(() => api.resignMatch(match.id), 'Resigned');
+    void run(() => api.resignMatch(match.id), 'Resigned');
   };
 
-  if (finished) {
-    return null; // PlayBoardPanel shows the result banner when finished.
+  const handleNewOpponent = () => {
+    if (onNewOpponent) {
+      onNewOpponent();
+    } else {
+      const store = useWorkspaceStore.getState();
+      store.setActiveMatch(null);
+      store.setWatchedMatchId(null);
+      navigateToRoute({ kind: 'play' });
+    }
+  };
+
+  const pgnUrl = getMatchPgnUrl(match.id);
+
+  // Spectator utility strip
+  if (isSpectator) {
+    return (
+      <div className={`match-controls spectator-controls ${finished ? 'post-game' : ''}`}>
+        <div className="match-controls-row">
+          {onFlipBoard && (
+            <button type="button" className="ghost-btn" onClick={onFlipBoard} title="Flip board">
+              ⇅ Flip
+            </button>
+          )}
+          {onToggleChat && (
+            <button type="button" className="ghost-btn" onClick={onToggleChat}>
+              {chatOpen ? 'Hide Chat' : 'Chat'}
+            </button>
+          )}
+          {onToggleZen && (
+            <button type="button" className="ghost-btn" onClick={onToggleZen}>
+              {zenMode ? 'Exit Zen' : 'Zen'}
+            </button>
+          )}
+        </div>
+        {finished && (
+          <div className="match-controls-row post-game-row">
+            {onRequestReview && (
+              <button type="button" className="primary-btn" onClick={onRequestReview}>
+                Computer Analysis
+              </button>
+            )}
+            <a
+              className="ghost-btn pgn-download-btn"
+              href={pgnUrl}
+              download={`${match.id}.pgn`}
+            >
+              Download PGN
+            </a>
+          </div>
+        )}
+        <button type="button" className="ghost-btn back-lobby-btn" onClick={handleNewOpponent}>
+          Back to Lobby
+        </button>
+      </div>
+    );
   }
 
+  // Post-game bar (FIXED: remains mounted when finished === true!)
+  if (finished) {
+    return (
+      <div className="match-controls post-game">
+        {oppRematch && (
+          <div className="offer-banner rematch-banner" role="alert">
+            <span className="offer-prompt">Opponent offers rematch</span>
+            <div className="offer-banner-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => handleRespond(true)}
+                disabled={busy}
+              >
+                Accept
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => handleRespond(false)}
+                disabled={busy}
+              >
+                Decline
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="match-controls-row post-game-primary">
+          {!oppRematch && (
+            <button
+              type="button"
+              className="primary-btn rematch-btn"
+              onClick={handleRematch}
+              disabled={busy || myRematchOffered}
+            >
+              {myRematchOffered ? 'Rematch offered…' : 'Rematch'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ghost-btn new-opponent-btn"
+            onClick={handleNewOpponent}
+            disabled={busy}
+          >
+            New Opponent
+          </button>
+        </div>
+
+        <div className="match-controls-row post-game-secondary">
+          {onRequestReview && (
+            <button
+              type="button"
+              className="ghost-btn review-shortcut-btn"
+              onClick={onRequestReview}
+              disabled={busy}
+            >
+              Computer Analysis
+            </button>
+          )}
+          <a
+            className="ghost-btn pgn-download-btn"
+            href={pgnUrl}
+            download={`${match.id}.pgn`}
+          >
+            Download PGN
+          </a>
+        </div>
+
+        <div className="match-controls-row utility-row">
+          {onFlipBoard && (
+            <button type="button" className="ghost-btn" onClick={onFlipBoard} title="Flip board">
+              ⇅ Flip
+            </button>
+          )}
+          {onToggleChat && (
+            <button type="button" className="ghost-btn" onClick={onToggleChat}>
+              {chatOpen ? 'Hide Chat' : 'Chat'}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Active in-game controls
   return (
-    <div className="match-controls">
+    <div className="match-controls in-game">
       {pendingOffer ? (
-        <>
-          <span className="offer-prompt">
-            Opponent offers {pendingOffer}
-          </span>
-          <button className="ghost-btn" onClick={() => handleRespond(true)} disabled={busy}>Accept</button>
-          <button className="ghost-btn" onClick={() => handleRespond(false)} disabled={busy}>Decline</button>
-        </>
+        <div className="offer-banner" role="alert">
+          <span className="offer-prompt">Opponent offers {pendingOffer}</span>
+          <div className="offer-banner-actions">
+            <button type="button" className="primary-btn" onClick={() => handleRespond(true)} disabled={busy}>
+              Accept
+            </button>
+            <button type="button" className="ghost-btn" onClick={() => handleRespond(false)} disabled={busy}>
+              Decline
+            </button>
+          </div>
+        </div>
       ) : (
         <>
-          <button className="ghost-btn" onClick={() => handleOffer('draw')} disabled={busy} title="Offer a draw">Draw</button>
-          <button
-            className="ghost-btn"
-            onClick={() => handleOffer('rematch')}
-            disabled={busy}
-            title={finished ? 'Offer rematch' : 'Rematch is available after the game ends'}
-            style={!finished ? { opacity: 0.5 } : undefined}
-          >
-            Rematch
-          </button>
-          <button className="ghost-btn" onClick={handleAbort} disabled={busy} title="Abort (only before the 2nd move)">Abort</button>
-          <button className="ghost-btn" onClick={handleResign} disabled={busy}>Resign</button>
+          <div className="match-controls-row">
+            {!match.rated && (
+              <button
+                type="button"
+                className="ghost-btn takeback-btn"
+                onClick={() => handleOffer('takeback')}
+                disabled={busy || !canTakeback || myTakebackOffered}
+                title={
+                  canTakeback
+                    ? isAiMatch
+                      ? 'Take back your last move'
+                      : 'Propose a takeback'
+                    : 'Takeback available after a move is played'
+                }
+              >
+                {myTakebackOffered ? 'Takeback…' : 'Takeback'}
+              </button>
+            )}
+            {isTimed && (
+              <button
+                type="button"
+                className="ghost-btn add-time-btn"
+                onClick={handleAddTime}
+                disabled={busy}
+                title="Give +15 seconds to opponent"
+              >
+                +15s
+              </button>
+            )}
+            {!isAiMatch && (
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => handleOffer('draw')}
+                disabled={busy || myDrawOffered}
+                title="Offer a draw"
+              >
+                {myDrawOffered ? 'Draw…' : 'Draw'}
+              </button>
+            )}
+          </div>
+
+          <div className="match-controls-row">
+            {canAbort && (
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={handleAbort}
+                disabled={busy}
+                title="Abort (only before the 2nd move)"
+              >
+                Abort
+              </button>
+            )}
+            <button
+              type="button"
+              className="ghost-btn resign-btn"
+              onClick={handleResign}
+              disabled={busy}
+            >
+              Resign
+            </button>
+          </div>
         </>
       )}
+
+      <div className="match-controls-row utility-row">
+        {onFlipBoard && (
+          <button type="button" className="ghost-btn" onClick={onFlipBoard} title="Flip board">
+            ⇅ Flip
+          </button>
+        )}
+        {onToggleChat && (
+          <button type="button" className="ghost-btn" onClick={onToggleChat}>
+            {chatOpen ? 'Hide Chat' : 'Chat'}
+          </button>
+        )}
+        {onToggleZen && (
+          <button type="button" className="ghost-btn" onClick={onToggleZen}>
+            {zenMode ? 'Exit Zen' : 'Zen'}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

@@ -55,10 +55,26 @@ from pydantic import BaseModel, Field
 import config
 import billing
 import native_play
+import play_routes
 import play_ws
 from play_routes import router as play_router
 from play_ws import router as play_ws_router
 from play_service import play_service
+
+try:
+    import play_ai  # type: ignore
+except ImportError:
+    play_ai = None  # type: ignore[assignment]
+
+try:
+    import game_review  # type: ignore
+except ImportError:
+    game_review = None  # type: ignore[assignment]
+
+try:
+    import eco_lookup  # type: ignore
+except ImportError:
+    eco_lookup = None  # type: ignore[assignment]
 import security
 from cache import cache_key, get_cache, hash_payload
 from engines.engine_pool import EnginePool, get_engine_pool, reset_engine_pool, _max_concurrent_from_env
@@ -390,6 +406,11 @@ _RATE_LIMIT_MAX_REQUESTS: dict[str, int] = {
     "/api/analysis/start": 20,
     "/api/databases/{database_id}/import": 10,
     "/api/play": 120,
+    "/api/play/ai": 30,
+    "/api/play/review": 6,
+    "/api/play/pool": 60,
+    "/api/play/challenge": 30,
+    "/api/play/chat": 30,
     "/api/billing/webhook": 120,
     "/api/billing/checkout": 20,
     "/api/billing/portal": 20,
@@ -555,22 +576,44 @@ _GLOBAL_EVENT_SUBSCRIBERS: list[asyncio.Queue] = []
 # Analysis subscribers: job_id -> list of asyncio.Queue
 _ANALYSIS_SUBSCRIBERS: dict[str, list[asyncio.Queue]] = {}
 
+def _attach_phase1_play_services() -> None:
+    """Attach optional Phase 1 AI & Game Review services (idempotent)."""
+    pool = get_engine_pool()
+    if play_ai is not None and hasattr(play_ai, "attach_to_play_service"):
+        play_ai.attach_to_play_service(play_service, pool)
+    if game_review is not None and hasattr(game_review, "attach_review_services"):
+        game_review.attach_review_services(play_service, pool)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     """Startup/shutdown lifecycle.
 
-    Startup validates the security configuration (failing closed in production)
-    and starts the server-authoritative clock arbiter. Shutdown stops background
-    tasks, terminates native bridge subprocess groups, and closes all stores.
+    Startup validates the security configuration (failing closed in production),
+    configures the Redis WS ticket store, attaches AI/review hooks, and starts
+    the server-authoritative clock arbiter. Shutdown stops background tasks,
+    terminates native bridge subprocess groups, and closes all stores.
     """
     security.validate_security_config()
+    play_routes.configure_ws_ticket_store(redis_url=os.environ.get("REDIS_URL", REDIS_URL))
+    _attach_phase1_play_services()
     play_ws.start_clock_loop()
     try:
         yield
     finally:
         await play_ws.stop_clock_loop()
         await close_http_client()
-        for closer in (_tcl_bridge.aclose, native_play.close_all_bridges, store.close):
+        closers: list[Any] = [
+            play_routes.close_ws_ticket_store,
+            _tcl_bridge.aclose,
+            native_play.close_all_bridges,
+            store.close,
+        ]
+        if play_ai is not None and hasattr(play_ai, "shutdown_ai_tasks"):
+            closers.insert(0, play_ai.shutdown_ai_tasks)
+        if game_review is not None and hasattr(game_review, "shutdown_review_tasks"):
+            closers.insert(0, game_review.shutdown_review_tasks)
+        for closer in closers:
             try:
                 await closer()
             except Exception:
@@ -584,7 +627,12 @@ async def _lifespan(app: FastAPI):
 
 app = FastAPI(title="scidb-beta Runtime Adapter", version="0.1.0", lifespan=_lifespan)
 app.include_router(play_router, prefix="/api")
+if play_ai is not None and hasattr(play_ai, "router"):
+    app.include_router(play_ai.router)
+if game_review is not None and hasattr(game_review, "router"):
+    app.include_router(game_review.router)
 app.include_router(play_ws_router)
+_attach_phase1_play_services()
 
 _PUBLIC_API_PATHS = frozenset({
     "/api/health",
@@ -621,6 +669,8 @@ def _is_public_beta_allowed(method: str, path: str) -> bool:
             return True
         if path.startswith("/api/analysis/"):
             return True
+        if path.startswith("/api/play/"):
+            return True
         return False
     if m == "POST":
         if path in ("/api/explorer", "/api/explorer/elo", "/api/explorer/historical"):
@@ -628,6 +678,12 @@ def _is_public_beta_allowed(method: str, path: str) -> bool:
         if path in ("/api/opening-info", "/api/tree/query"):
             return True
         if path == "/api/analysis/start" or (path.startswith("/api/analysis/") and path.endswith("/stop")):
+            return True
+        if path.startswith("/api/play/") and not path.endswith("/archive"):
+            return True
+        return False
+    if m == "DELETE":
+        if path.startswith("/api/play/"):
             return True
         return False
     return False
@@ -2348,6 +2404,14 @@ async def post_opening_info(req: ExplorerRequest):
 async def _lookup_eco(play: str) -> dict[str, str] | None:
     if not play:
         return {"eco": "A00", "name": "Irregular Openings"}
+    if eco_lookup is not None and hasattr(eco_lookup, "lookup_eco"):
+        try:
+            code, name = eco_lookup.lookup_eco(play)
+            if code:
+                return {"eco": code, "name": name}
+            return None
+        except Exception:
+            pass
     moves = play.split(",")
     if moves[0] == "d2d4":
         return {"eco": "A45", "name": "Indian Game"}

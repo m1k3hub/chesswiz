@@ -21,6 +21,8 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import json
+import logging
 import os
 import re
 import secrets
@@ -33,23 +35,40 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 
 import config
+import jev_client
 import native_play
 from play_service import START_FEN, play_service
 
+log = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/play", tags=["play"])
 
-# Rate-limit bucket for all /api/play routes.
+# Rate-limit buckets for /api/play routes.
 _PLAY_RATE_KEY = "/api/play"
+_PLAY_CHAT_RATE_KEY = "/api/play/chat"
+_PLAY_POOL_RATE_KEY = "/api/play/pool"
+_PLAY_CHALLENGE_RATE_KEY = "/api/play/challenge"
 
 # Server-signed guest tokens (HMAC-SHA256).
 _PROCESS_GUEST_SECRET = secrets.token_bytes(32)
 _GUEST_ID_RE = re.compile(r"^guest-[A-Za-z0-9_-]{4,58}$")
+_SAFE_FILENAME_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 # Single-use short-lived WebSocket tickets (30s TTL).
 _WS_TICKET_TTL_SECONDS = 30.0
 _MAX_WS_TICKETS = 10_000
+_WS_TICKET_REDIS_PREFIX = "scidb:play:ws_ticket:"
 _ws_tickets: dict[str, dict[str, Any]] = {}
 _ws_tickets_lock = threading.Lock()
+_ws_ticket_redis_url: str = ""
+_ws_ticket_redis_client: Any = None
+_ws_ticket_redis_owned: bool = False
+
+_CONSUME_TICKET_LUA = (
+    "local v = redis.call('GET', KEYS[1]); "
+    "if v then redis.call('DEL', KEYS[1]) end; "
+    "return v"
+)
 
 
 def _guest_secret() -> bytes:
@@ -93,6 +112,58 @@ def mint_guest() -> dict[str, str]:
     }
 
 
+def configure_ws_ticket_store(*, redis_url: str = "", redis_client: Any = None) -> None:
+    """Attach a Redis client (or URL) for cross-worker WS tickets.
+
+    Falls back cleanly to in-memory `_ws_tickets` when neither is configured
+    or when Redis is unavailable.
+    """
+    global _ws_ticket_redis_url, _ws_ticket_redis_client, _ws_ticket_redis_owned
+    _ws_ticket_redis_url = (redis_url or "").strip()
+    if redis_client is not None:
+        _ws_ticket_redis_client = redis_client
+        _ws_ticket_redis_owned = False
+    else:
+        _ws_ticket_redis_client = None
+        _ws_ticket_redis_owned = False
+
+
+async def close_ws_ticket_store() -> None:
+    """Close any Redis client owned by the WS ticket store on shutdown."""
+    global _ws_ticket_redis_client, _ws_ticket_redis_owned
+    client = _ws_ticket_redis_client
+    owned = _ws_ticket_redis_owned
+    _ws_ticket_redis_client = None
+    _ws_ticket_redis_owned = False
+    if client is not None and owned:
+        try:
+            await client.aclose()
+        except AttributeError:
+            try:
+                await client.close()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+
+def _get_ws_ticket_redis() -> Any:
+    global _ws_ticket_redis_client, _ws_ticket_redis_owned
+    if _ws_ticket_redis_client is not None:
+        return _ws_ticket_redis_client
+    url = _ws_ticket_redis_url or os.environ.get("REDIS_URL", "").strip()
+    if not url:
+        return None
+    try:
+        import redis.asyncio as aioredis  # type: ignore
+        _ws_ticket_redis_client = aioredis.from_url(url, decode_responses=True)
+        _ws_ticket_redis_owned = True
+        return _ws_ticket_redis_client
+    except Exception as exc:
+        log.warning("WS ticket Redis init failed (%s); using in-memory fallback", exc)
+        return None
+
+
 def issue_ws_ticket(user: dict[str, Any], is_guest: bool) -> str:
     now = time.monotonic()
     ticket = secrets.token_urlsafe(32)
@@ -122,12 +193,71 @@ def consume_ws_ticket(ticket: str | None) -> tuple[dict[str, Any], bool] | None:
     return dict(entry["user"]), bool(entry["is_guest"])
 
 
+async def issue_ws_ticket_async(user: dict[str, Any], is_guest: bool) -> str:
+    """Issue a single-use WS ticket backed by Redis when configured, else memory."""
+    redis_client = _get_ws_ticket_redis()
+    if redis_client is not None:
+        ticket = secrets.token_urlsafe(32)
+        payload = json.dumps({"user": dict(user), "is_guest": bool(is_guest)}, separators=(",", ":"))
+        try:
+            await redis_client.set(
+                f"{_WS_TICKET_REDIS_PREFIX}{ticket}",
+                payload,
+                ex=max(1, int(_WS_TICKET_TTL_SECONDS)),
+            )
+            return ticket
+        except Exception as exc:
+            log.warning("Redis WS ticket write failed (%s); falling back to memory", exc)
+    return issue_ws_ticket(user, is_guest)
+
+
+async def consume_ws_ticket_async(ticket: str | None) -> tuple[dict[str, Any], bool] | None:
+    """Atomically consume a single-use WS ticket from Redis (falling back to memory)."""
+    if not ticket or not isinstance(ticket, str):
+        return None
+    redis_client = _get_ws_ticket_redis()
+    if redis_client is not None:
+        key = f"{_WS_TICKET_REDIS_PREFIX}{ticket}"
+        raw = None
+        try:
+            if hasattr(redis_client, "getdel"):
+                raw = await redis_client.getdel(key)
+            else:
+                raw = await redis_client.eval(_CONSUME_TICKET_LUA, 1, key)
+        except Exception as exc:
+            log.warning("Redis WS ticket consume failed (%s); checking in-memory fallback", exc)
+            raw = None
+        if raw is not None:
+            try:
+                doc = json.loads(raw)
+                if isinstance(doc, dict) and isinstance(doc.get("user"), dict):
+                    return dict(doc["user"]), bool(doc.get("is_guest", True))
+            except (TypeError, ValueError):
+                return None
+    return consume_ws_ticket(ticket)
+
+
 class SeekPayload(BaseModel):
     timeControl: dict[str, Any]
     variant: str = "standard"
     rated: bool = False
     color: str = "random"
     ratingRange: list[int] | None = None
+    startFen: str | None = None
+
+
+class PoolJoinPayload(BaseModel):
+    baseSeconds: int
+    incrementSeconds: int = 0
+    rated: bool = False
+    variant: str = "standard"
+
+
+class ChallengePayload(BaseModel):
+    timeControl: dict[str, Any]
+    variant: str = "standard"
+    color: str = "random"
+    rated: bool = False
     startFen: str | None = None
 
 
@@ -192,10 +322,10 @@ def _set_guest_header(
         response.headers["X-Play-Guest-Token"] = guest_token or sign_guest_id(user["id"])
 
 
-async def _rate_limit(request: Request) -> None:
+async def _rate_limit(request: Request, bucket: str = _PLAY_RATE_KEY) -> None:
     _, check, client_ip = _adapter()
     ip = client_ip(request)
-    if not await check(ip, _PLAY_RATE_KEY):
+    if not await check(ip, bucket):
         raise HTTPException(status_code=429, detail="rate limit exceeded")
 
 
@@ -228,7 +358,7 @@ async def create_ws_ticket(
     await _rate_limit(request)
     user, is_guest, guest_token = await _play_user(request, authorization)
     _set_guest_header(response, user, is_guest, guest_token)
-    ticket = issue_ws_ticket(user, is_guest)
+    ticket = await issue_ws_ticket_async(user, is_guest)
     return {
         "ticket": ticket,
         "userId": user["id"],
@@ -236,6 +366,170 @@ async def create_ws_ticket(
         "isGuest": is_guest,
         "expiresIn": int(_WS_TICKET_TTL_SECONDS),
     }
+
+
+@router.post("/pool/join")
+async def join_pool(
+    body: PoolJoinPayload,
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    await _rate_limit(request, _PLAY_POOL_RATE_KEY)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    if body.rated and is_guest:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
+        )
+    if body.variant not in ("standard", "chess960"):
+        raise HTTPException(status_code=400, detail="unsupported variant")
+    start_fen: str | None = None
+    if body.variant == "chess960":
+        try:
+            start_fen = await native_play.chess960_start()
+        except native_play.NativeRulesUnavailable as exc:
+            raise HTTPException(status_code=503, detail={"code": "native_unavailable", "message": str(exc)}) from exc
+    try:
+        return await asyncio.to_thread(
+            play_service.join_pool,
+            user,
+            base_seconds=body.baseSeconds,
+            increment_seconds=body.incrementSeconds,
+            rated=body.rated,
+            variant=body.variant,
+            is_guest=is_guest,
+            start_fen=start_fen,
+        )
+    except PermissionError:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/pool/leave")
+async def leave_pool(
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    await asyncio.to_thread(play_service.leave_pool, user["id"])
+    return {"ok": True}
+
+
+@router.post("/challenge")
+async def create_challenge(
+    body: ChallengePayload,
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    await _rate_limit(request, _PLAY_CHALLENGE_RATE_KEY)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    if body.rated and is_guest:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
+        )
+    if body.variant not in ("standard", "chess960"):
+        raise HTTPException(status_code=400, detail="unsupported variant")
+    payload = body.model_dump()
+    if body.rated and payload.get("startFen"):
+        if body.variant == "chess960" or payload["startFen"].strip() != START_FEN:
+            raise HTTPException(status_code=400, detail="custom startFen is not allowed for rated challenges")
+    if body.variant == "chess960" and not payload.get("startFen"):
+        try:
+            payload["startFen"] = await native_play.chess960_start()
+        except native_play.NativeRulesUnavailable as exc:
+            raise HTTPException(status_code=503, detail={"code": "native_unavailable", "message": str(exc)}) from exc
+    try:
+        return await asyncio.to_thread(play_service.create_challenge, user, payload, is_guest=is_guest)
+    except PermissionError:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/challenge/{challenge_id}")
+async def get_challenge(challenge_id: str) -> dict[str, Any]:
+    ch = await asyncio.to_thread(play_service.get_challenge, challenge_id)
+    if ch is None:
+        raise HTTPException(status_code=404, detail="challenge not found")
+    return ch
+
+
+@router.post("/challenge/{challenge_id}/accept")
+async def accept_challenge(
+    challenge_id: str,
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    try:
+        return await asyncio.to_thread(play_service.accept_challenge, user, challenge_id, is_guest=is_guest)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="challenge not found")
+    except PermissionError:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "rated_requires_auth", "message": "Rated games require sign-in"},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/challenge/{challenge_id}")
+async def cancel_challenge(
+    challenge_id: str,
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    try:
+        await asyncio.to_thread(play_service.cancel_challenge, user["id"], challenge_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="challenge not found")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="not your challenge")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True}
+
+
+@router.get("/live")
+async def list_live_games() -> dict[str, Any]:
+    import play_ws as _play_ws  # noqa: WPS433
+
+    counts = _play_ws.get_spectator_counts()
+    matches = await asyncio.to_thread(play_service.list_live_matches, counts)
+    return {"matches": matches, "count": len(matches)}
+
+
+@router.get("/tv")
+async def get_tv() -> dict[str, Any]:
+    import play_ws as _play_ws  # noqa: WPS433
+
+    counts = _play_ws.get_spectator_counts()
+    return await asyncio.to_thread(play_service.get_tv_match, counts)
 
 
 @router.post("/seek")
@@ -433,6 +727,7 @@ class OfferPayload(BaseModel):
 
 class OfferResponsePayload(BaseModel):
     accept: bool
+    kind: str | None = None
 
 
 class ChatPayload(BaseModel):
@@ -473,7 +768,7 @@ async def respond_offer(
     user, is_guest, guest_token = await _play_user(request, authorization)
     _set_guest_header(response, user, is_guest, guest_token)
     try:
-        await asyncio.to_thread(play_service.respond_offer, user, match_id, body.accept)
+        await asyncio.to_thread(play_service.respond_offer, user, match_id, body.accept, body.kind)
     except KeyError:
         raise HTTPException(status_code=404, detail="match not found")
     except PermissionError:
@@ -481,6 +776,39 @@ async def respond_offer(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True}
+
+
+@router.post("/match/{match_id}/add-time")
+async def add_time(
+    match_id: str,
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _rate_limit(request)
+    user, is_guest, guest_token = await _play_user(request, authorization)
+    _set_guest_header(response, user, is_guest, guest_token)
+    try:
+        return await asyncio.to_thread(play_service.add_time, user, match_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="match not found")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="not a participant")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/match/{match_id}/pgn")
+async def match_pgn(match_id: str) -> Response:
+    pgn = await asyncio.to_thread(play_service.match_to_pgn, match_id)
+    if pgn is None:
+        raise HTTPException(status_code=404, detail="match not found")
+    safe_id = _SAFE_FILENAME_ID_RE.sub("", match_id)[:48] or "match"
+    return Response(
+        content=pgn,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_id}.pgn"'},
+    )
 
 
 @router.post("/match/{match_id}/abort")
@@ -512,8 +840,25 @@ async def match_chat(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     await _rate_limit(request)
+    await _rate_limit(request, _PLAY_CHAT_RATE_KEY)
     user, is_guest, guest_token = await _play_user(request, authorization)
     _set_guest_header(response, user, is_guest, guest_token)
+    match = await asyncio.to_thread(play_service.get_match, match_id)
+    if match is None:
+        raise HTTPException(status_code=404, detail="match not found")
+    _participant_or_403(user, match)
+    if not body.text.strip():
+        raise HTTPException(status_code=400, detail="empty message")
+    moderation = await jev_client.moderate_chat(body.text)
+    if not moderation.get("allowed", True):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "chat_moderated",
+                "category": moderation.get("choice", "harassment_hate"),
+                "message": moderation.get("reason") or "Message blocked by chat moderation",
+            },
+        )
     try:
         return await asyncio.to_thread(play_service.chat, user, match_id, body.text)
     except KeyError:

@@ -19,6 +19,8 @@ async function renderToDiv(element: ReturnType<typeof createElement>): Promise<{
 
 describe('PlayCenter', () => {
   beforeEach(() => {
+    window.history.replaceState({}, '', '/');
+    useWorkspaceStore.getState().reset();
     useWorkspaceStore.getState().setPlayMode('analysis');
     useWorkspaceStore.getState().setActiveMatch(null);
     useWorkspaceStore.getState().setActiveMatchMoves([]);
@@ -54,7 +56,7 @@ describe('PlayCenter', () => {
     expect(useWorkspaceStore.getState().activePlayMode).toBe('analysis');
   });
 
-  it('renders a full board-centered workspace, not a modal, with read-only lobby preview board beside SeekLobby', async () => {
+  it('renders the Lichess-style Play Lobby with 12-tile Quick Pairing grid, preview board, action sidebar, and Lobby tab', async () => {
     const savedFen = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1';
     useWorkspaceStore.getState().setCurrentFen(savedFen);
 
@@ -65,10 +67,17 @@ describe('PlayCenter', () => {
     await act(async () => {});
     expect(container.querySelector('.modal')).toBeNull();
     expect(container.querySelector('.play-workspace')).toBeTruthy();
+
+    // 12-tile Quick Pairing grid is the default tab.
+    expect(container.querySelectorAll('.quick-pairing-grid .qp-tile')).toHaveLength(12);
+    expect(container.textContent).toContain('Create a game');
+    expect(container.textContent).toContain('Play with a friend');
+    expect(container.textContent).toContain('Play with the computer');
+
+    // Read-only lobby preview board renders without touching global analysis FEN.
     const board = container.querySelector('.play-board-side .scidb-board') as HTMLElement;
     expect(board).toBeTruthy();
     expect(board.dataset.readonly).toBe('true');
-    expect(container.querySelector('.play-board-aside .seek-lobby')).toBeTruthy();
 
     // Clicking squares on the lobby preview board must not make moves or overwrite global analysis FEN.
     const e2 = container.querySelector('[data-square="e2"]') as HTMLElement;
@@ -76,6 +85,17 @@ describe('PlayCenter', () => {
     await act(async () => { e2.click(); e4.click(); });
     expect(container.querySelectorAll('.move-cell')).toHaveLength(0);
     expect(useWorkspaceStore.getState().currentFen).toBe(savedFen);
+
+    // Switching to Lobby tab displays SeekLobby (lazy-loaded).
+    const lobbyTabBtn = Array.from(container.querySelectorAll('.lobby-tab')).find((b) =>
+      b.textContent?.includes('Lobby'),
+    ) as HTMLButtonElement;
+    expect(lobbyTabBtn).toBeTruthy();
+    await act(async () => { lobbyTabBtn.click(); });
+    for (let i = 0; i < 10 && !container.querySelector('.seek-lobby'); i++) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 15)); });
+    }
+    expect(container.querySelector('.seek-lobby')).toBeTruthy();
   });
 
   it('opens in play mode and the toolbar toggles the board-mode flag', async () => {

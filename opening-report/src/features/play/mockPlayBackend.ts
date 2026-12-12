@@ -25,7 +25,16 @@ import type {
   PlayVariant,
   PlayUser,
   PlayEvent,
+  PlayPoolJoinPayload,
+  PlayPoolJoinResponse,
+  PlayChallengePayload,
+  PlayChallenge,
+  PlayAiPayload,
+  PlayLiveGamesResponse,
+  PlayTvResponse,
+  GameReviewResult,
 } from '@/types';
+import { classifyTimeControlKind } from './playRouting';
 
 const CHANNEL = 'scidb-play-mock';
 
@@ -70,6 +79,10 @@ class MockPlayBackend {
   me: PlayUser;
   private seeks = new Map<string, PlaySeek>();
   private matches = new Map<string, MatchRecord>();
+  private challenges = new Map<string, PlayChallenge>();
+  private poolEntries = new Map<string, { entryId: string; user: PlayUser; payload: PlayPoolJoinPayload }>();
+  private reviews = new Map<string, GameReviewResult>();
+  private spectators = new Map<string, Set<string>>();
   private myGames: PlayMatch[] = [];
   private subscribers = new Set<(event: PlayEvent) => void>();
   private channel: BroadcastChannel | null = null;
@@ -354,36 +367,81 @@ class MockPlayBackend {
   offer(matchId: string, kind: 'draw' | 'rematch' | 'takeback'): void {
     const rec = this.matches.get(matchId);
     if (!rec) throw new Error('match not found');
-    if (kind === 'takeback') throw new Error('takeback not supported in v1');
     const color = rec.match.white.id === this.me.id ? 'w' : 'b';
     if (kind === 'rematch') {
       if (rec.match.status !== 'finished') throw new Error('rematch only after game over');
       rec.match.rematchOfferSide = color;
-    } else {
-      if (rec.match.status !== 'playing') throw new Error('match finished');
-      rec.match.drawOfferSide = color;
+      this.notify({ type: 'match.offer', matchId, offer: kind, side: color });
+      return;
     }
+    if (rec.match.status !== 'playing') throw new Error('match finished');
+    if (kind === 'takeback') {
+      if (rec.match.rated) throw new Error('takeback is only allowed in casual games');
+      if (rec.moves.length < 1) throw new Error('no moves to take back');
+      const opponent = color === 'w' ? rec.match.black : rec.match.white;
+      if (opponent.isAi) {
+        this._performTakeback(rec, color);
+        return;
+      }
+      rec.match.takebackOfferSide = color;
+      this.notify({ type: 'match.offer', matchId, offer: kind, side: color });
+      return;
+    }
+    rec.match.drawOfferSide = color;
     this.notify({ type: 'match.offer', matchId, offer: kind, side: color });
   }
 
-  respondOffer(matchId: string, accept: boolean): void {
+  private _performTakeback(rec: MatchRecord, offerSide: 'w' | 'b'): void {
+    const currentTurn = rec.chess.turn();
+    const pliesToPop = currentTurn === offerSide && rec.moves.length >= 2 ? 2 : 1;
+    for (let i = 0; i < pliesToPop && rec.moves.length > 0; i++) {
+      rec.moves.pop();
+      rec.chess.undo();
+    }
+    rec.match.ply = rec.moves.length;
+    rec.match.takebackOfferSide = null;
+    rec.match.clockUpdatedAt = nowMs();
+    this.notify({
+      type: 'match.takeback',
+      matchId: rec.match.id,
+      match: { ...rec.match },
+      moves: [...rec.moves],
+    });
+  }
+
+  respondOffer(matchId: string, accept: boolean, kind?: 'draw' | 'rematch' | 'takeback'): void {
     const rec = this.matches.get(matchId);
     if (!rec) throw new Error('match not found');
     const color = rec.match.white.id === this.me.id ? 'w' : 'b';
-    const pending = rec.match.drawOfferSide
-      ? (rec.match.drawOfferSide !== color ? 'draw' : null)
-      : rec.match.rematchOfferSide
-        ? (rec.match.rematchOfferSide !== color ? 'rematch' : null)
-        : null;
+    let pending: 'draw' | 'rematch' | 'takeback' | null = null;
+    if (kind === 'takeback' && rec.match.takebackOfferSide && rec.match.takebackOfferSide !== color) {
+      pending = 'takeback';
+    } else if (kind === 'draw' && rec.match.drawOfferSide && rec.match.drawOfferSide !== color) {
+      pending = 'draw';
+    } else if (kind === 'rematch' && rec.match.rematchOfferSide && rec.match.rematchOfferSide !== color) {
+      pending = 'rematch';
+    } else if (!kind) {
+      pending = rec.match.takebackOfferSide && rec.match.takebackOfferSide !== color
+        ? 'takeback'
+        : rec.match.drawOfferSide && rec.match.drawOfferSide !== color
+          ? 'draw'
+          : rec.match.rematchOfferSide && rec.match.rematchOfferSide !== color
+            ? 'rematch'
+            : null;
+    }
     if (!pending) throw new Error('no pending offer');
     if (!accept) {
       if (pending === 'draw') rec.match.drawOfferSide = null;
+      else if (pending === 'takeback') rec.match.takebackOfferSide = null;
       else rec.match.rematchOfferSide = null;
       this.notify({ type: 'match.offer.response', matchId, offer: pending, accepted: false, side: color });
       return;
     }
     this.notify({ type: 'match.offer.response', matchId, offer: pending, accepted: true, side: color });
-    if (pending === 'draw') {
+    if (pending === 'takeback') {
+      const offerer = rec.match.takebackOfferSide!;
+      this._performTakeback(rec, offerer);
+    } else if (pending === 'draw') {
       rec.match.status = 'finished';
       rec.match.result = { kind: 'draw', reason: 'agreement' };
       rec.match.drawOfferSide = null;
@@ -408,10 +466,308 @@ class MockPlayBackend {
         clockUpdatedAt: nowMs(),
         drawOfferSide: null,
         rematchOfferSide: null,
+        takebackOfferSide: null,
       };
       this.matches.set(newMatch.id, { match: newMatch, moves: [], chess: new Chess(newMatch.startFen), arbiterId: newMatch.white.id });
       this.notify({ type: 'match.paired', match: newMatch });
     }
+  }
+
+  addTime(matchId: string): { clocks: PlayMatch['clocks']; addedMs: number } {
+    const rec = this.matches.get(matchId);
+    if (!rec) throw new Error('match not found');
+    if (rec.match.status !== 'playing') throw new Error('match finished');
+    if (rec.match.timeControl.baseSeconds <= 0) throw new Error('cannot add time in unlimited games');
+    const color = rec.match.white.id === this.me.id ? 'w' : 'b';
+    const addedMs = 15_000;
+    if (color === 'w') rec.match.clocks.blackMs += addedMs;
+    else rec.match.clocks.whiteMs += addedMs;
+    rec.match.clockUpdatedAt = nowMs();
+    this.notify({
+      type: 'match.clock',
+      matchId,
+      clocks: { ...rec.match.clocks },
+      clockUpdatedAt: rec.match.clockUpdatedAt,
+      addedBy: color,
+      addedMs,
+    });
+    return { clocks: { ...rec.match.clocks }, addedMs };
+  }
+
+  joinPool(payload: PlayPoolJoinPayload): PlayPoolJoinResponse {
+    const poolKey = `${payload.baseSeconds}+${payload.incrementSeconds}:${payload.variant}:${payload.rated ? 'rated' : 'casual'}`;
+    const existing = this.poolEntries.get(poolKey);
+    if (existing && existing.user.id !== this.me.id) {
+      this.poolEntries.delete(poolKey);
+      const tc: PlayTimeControl = {
+        kind: classifyTimeControlKind(payload.baseSeconds, payload.incrementSeconds),
+        baseSeconds: payload.baseSeconds,
+        incrementSeconds: payload.incrementSeconds,
+      };
+      const baseMs = tc.baseSeconds * 1000;
+      const sf = startFenFor();
+      const match: PlayMatch = {
+        id: 'match-' + Math.random().toString(36).slice(2, 10),
+        variant: payload.variant,
+        timeControl: tc,
+        rated: payload.rated,
+        white: existing.user,
+        black: this.me,
+        startFen: sf,
+        ply: 0,
+        status: 'playing',
+        result: null,
+        clocks: { whiteMs: baseMs, blackMs: baseMs },
+        clockUpdatedAt: nowMs(),
+        drawOfferSide: null,
+        rematchOfferSide: null,
+        takebackOfferSide: null,
+        arbiterId: existing.user.id,
+      };
+      this.matches.set(match.id, { match, moves: [], chess: new Chess(sf), arbiterId: existing.user.id });
+      this.notify({ type: 'match.paired', match });
+      return { status: 'paired', match };
+    }
+    const entryId = 'pool-' + Math.random().toString(36).slice(2, 10);
+    this.poolEntries.set(poolKey, { entryId, user: this.me, payload });
+    return { status: 'waiting', poolKey, entryId };
+  }
+
+  leavePool(): { ok: boolean } {
+    for (const [key, entry] of this.poolEntries.entries()) {
+      if (entry.user.id === this.me.id) {
+        this.poolEntries.delete(key);
+      }
+    }
+    return { ok: true };
+  }
+
+  createChallenge(payload: PlayChallengePayload): PlayChallenge {
+    const id = 'ch-' + Math.random().toString(36).slice(2, 10);
+    const now = nowMs();
+    const challenge: PlayChallenge = {
+      id,
+      url: `/challenge/${id}`,
+      challenger: this.me,
+      timeControl: payload.timeControl,
+      variant: payload.variant,
+      color: payload.color,
+      rated: payload.rated,
+      status: 'open',
+      matchId: null,
+      startFen: payload.startFen ?? null,
+      createdAt: now,
+      expiresAt: now + 15 * 60_000,
+    };
+    this.challenges.set(id, challenge);
+    return challenge;
+  }
+
+  getChallenge(id: string): PlayChallenge {
+    const ch = this.challenges.get(id);
+    if (!ch) throw new Error('challenge not found');
+    return { ...ch };
+  }
+
+  acceptChallenge(id: string): PlayMatch {
+    const ch = this.challenges.get(id);
+    if (!ch) throw new Error('challenge not found');
+    if (ch.status !== 'open') throw new Error(`challenge is ${ch.status}`);
+    if (ch.challenger.id === this.me.id) throw new Error('cannot accept your own challenge');
+    let white = ch.challenger;
+    let black = this.me;
+    if (ch.color === 'black' || (ch.color === 'random' && Math.random() < 0.5)) {
+      white = this.me;
+      black = ch.challenger;
+    }
+    const sf = ch.startFen || startFenFor();
+    const baseMs = ch.timeControl.baseSeconds * 1000;
+    const match: PlayMatch = {
+      id: 'match-' + Math.random().toString(36).slice(2, 10),
+      variant: ch.variant,
+      timeControl: ch.timeControl,
+      rated: ch.rated,
+      white,
+      black,
+      startFen: sf,
+      ply: 0,
+      status: 'playing',
+      result: null,
+      clocks: { whiteMs: baseMs, blackMs: baseMs },
+      clockUpdatedAt: nowMs(),
+      drawOfferSide: null,
+      rematchOfferSide: null,
+      takebackOfferSide: null,
+      arbiterId: white.id,
+    };
+    ch.status = 'accepted';
+    ch.matchId = match.id;
+    this.matches.set(match.id, { match, moves: [], chess: new Chess(sf), arbiterId: white.id });
+    this.notify({ type: 'match.paired', match });
+    return match;
+  }
+
+  cancelChallenge(id: string): { ok: boolean } {
+    const ch = this.challenges.get(id);
+    if (!ch) throw new Error('challenge not found');
+    if (ch.challenger.id !== this.me.id) throw new Error('not your challenge');
+    ch.status = 'cancelled';
+    return { ok: true };
+  }
+
+  createAiMatch(payload: PlayAiPayload): PlayMatch {
+    const level = Math.max(1, Math.min(8, Math.round(payload.level)));
+    const ratings = [800, 1100, 1400, 1700, 2000, 2300, 2600, 3000];
+    const aiUser: PlayUser = {
+      id: `ai-stockfish-L${level}`,
+      name: `Stockfish Level ${level}`,
+      rating: ratings[level - 1],
+      isGuest: false,
+      isAi: true,
+      aiLevel: level,
+    };
+    let white = this.me;
+    let black = aiUser;
+    if (payload.color === 'black' || (payload.color === 'random' && Math.random() < 0.5)) {
+      white = aiUser;
+      black = this.me;
+    }
+    const sf = payload.startFen || startFenFor();
+    const baseMs = payload.timeControl.baseSeconds * 1000;
+    const match: PlayMatch = {
+      id: 'match-' + Math.random().toString(36).slice(2, 10),
+      variant: payload.variant,
+      timeControl: payload.timeControl,
+      rated: false,
+      white,
+      black,
+      startFen: sf,
+      ply: 0,
+      status: 'playing',
+      result: null,
+      clocks: { whiteMs: baseMs, blackMs: baseMs },
+      clockUpdatedAt: nowMs(),
+      drawOfferSide: null,
+      rematchOfferSide: null,
+      takebackOfferSide: null,
+      arbiterId: this.me.id,
+    };
+    this.matches.set(match.id, { match, moves: [], chess: new Chess(sf), arbiterId: this.me.id });
+    this.notify({ type: 'match.paired', match });
+    return match;
+  }
+
+  listLiveGames(): PlayLiveGamesResponse {
+    const playing = [...this.matches.values()]
+      .filter((r) => r.match.status === 'playing')
+      .map((r) => ({
+        id: r.match.id,
+        variant: r.match.variant,
+        timeControl: r.match.timeControl,
+        rated: r.match.rated,
+        white: r.match.white,
+        black: r.match.black,
+        status: r.match.status,
+        ply: r.match.ply,
+        movesCount: r.moves.length,
+        spectators: this.spectators.get(r.match.id)?.size ?? 0,
+        clocks: r.match.clocks,
+        clockUpdatedAt: r.match.clockUpdatedAt,
+        startFen: r.match.startFen,
+      }));
+    return { matches: playing, count: playing.length };
+  }
+
+  getTvGame(): PlayTvResponse {
+    const playing = [...this.matches.values()].find((r) => r.match.status === 'playing');
+    if (!playing) return { match: null, moves: [], spectators: 0 };
+    return {
+      match: { ...playing.match },
+      moves: [...playing.moves],
+      spectators: this.spectators.get(playing.match.id)?.size ?? 0,
+    };
+  }
+
+  watchMatch(matchId: string): void {
+    let set = this.spectators.get(matchId);
+    if (!set) {
+      set = new Set();
+      this.spectators.set(matchId, set);
+    }
+    set.add(this.me.id);
+    const count = set.size;
+    const rec = this.matches.get(matchId);
+    if (rec) {
+      this.notify({
+        type: 'match.resync',
+        match: { ...rec.match, spectators: count },
+        moves: [...rec.moves],
+        spectators: count,
+      });
+    }
+    this.notify({ type: 'match.spectators', matchId, count });
+  }
+
+  unwatchMatch(matchId: string): void {
+    const set = this.spectators.get(matchId);
+    if (!set) return;
+    set.delete(this.me.id);
+    this.notify({ type: 'match.spectators', matchId, count: set.size });
+  }
+
+  getMatchPgn(matchId: string): string {
+    const rec = this.matches.get(matchId);
+    if (!rec) throw new Error('match not found');
+    const headers = [
+      `[Event "Chesswiz Online ${rec.match.rated ? 'Rated' : 'Casual'}"]`,
+      `[White "${rec.match.white.name}"]`,
+      `[Black "${rec.match.black.name}"]`,
+      `[Variant "${rec.match.variant === 'chess960' ? 'Chess960' : 'Standard'}"]`,
+    ];
+    const movetext = rec.moves
+      .map((m, i) => (i % 2 === 0 ? `${Math.floor(i / 2) + 1}. ${m.san}` : m.san))
+      .join(' ');
+    return `${headers.join('\n')}\n\n${movetext || '*'} *`;
+  }
+
+  startGameReview(matchId: string): GameReviewResult {
+    const rec = this.matches.get(matchId);
+    if (!rec) throw new Error('match not found');
+    if (rec.match.status !== 'finished') throw new Error('match must be finished to review');
+    const review: GameReviewResult = {
+      status: 'complete',
+      matchId,
+      completed: rec.moves.length,
+      total: rec.moves.length,
+      whiteAccuracy: 88.5,
+      blackAccuracy: 84.2,
+      whiteAcpl: 24,
+      blackAcpl: 38,
+      summary: {
+        white: { inaccuracies: 1, mistakes: 0, blunders: 0 },
+        black: { inaccuracies: 1, mistakes: 1, blunders: 0 },
+      },
+      plies: rec.moves.map((m, idx) => ({
+        ply: m.ply,
+        san: m.san,
+        uci: m.uci,
+        fenBefore: idx === 0 ? rec.match.startFen : rec.moves[idx - 1].fen,
+        evalCp: (idx % 2 === 0 ? 15 : -10),
+        mate: null,
+        winPct: 51.0,
+        bestMove: m.uci,
+        classification: 'good',
+        cpLoss: 10,
+      })),
+      keyMoments: [],
+    };
+    this.reviews.set(matchId, review);
+    this.notify({ type: 'match.review.done', matchId, review });
+    return review;
+  }
+
+  getGameReview(matchId: string): GameReviewResult {
+    return this.reviews.get(matchId) ?? { status: 'none', matchId };
   }
 
   abort(matchId: string): PlayResult {
@@ -427,14 +783,15 @@ class MockPlayBackend {
     return result;
   }
 
-  chat(matchId: string, text: string): { side: 'w' | 'b'; text: string } {
+  chat(matchId: string, text: string): { side: 'w' | 'b'; name: string; from: string; text: string; ts: number } {
     const rec = this.matches.get(matchId);
     if (!rec) throw new Error('match not found');
     const clean = this._sanitizeChat(text);
     if (!clean.trim()) throw new Error('empty message');
     const side = rec.match.white.id === this.me.id ? 'w' : 'b';
-    this.notify({ type: 'match.chat', matchId, side, text: clean });
-    return { side, text: clean };
+    const ts = nowMs();
+    this.notify({ type: 'match.chat', matchId, side, from: this.me.id, name: this.me.name, text: clean, ts });
+    return { side, from: this.me.id, name: this.me.name, text: clean, ts };
   }
 
 
@@ -482,6 +839,10 @@ class MockPlayBackend {
   reset() {
     this.seeks.clear();
     this.matches.clear();
+    this.challenges.clear();
+    this.poolEntries.clear();
+    this.reviews.clear();
+    this.spectators.clear();
     this.myGames = [];
     this.subscribers.clear();
     // Re-derive the local identity from the shared session id so repeated

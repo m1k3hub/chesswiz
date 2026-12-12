@@ -94,9 +94,18 @@ class TclBridge:
         self.database = os.environ.get("SCIDB_DATABASE", "")
         self.timeout = timeout
         self._proc: Optional[asyncio.subprocess.Process] = None
+        self._proc_loop: Optional[asyncio.AbstractEventLoop] = None
         self._stderr_task: Optional[asyncio.Task] = None
-        self._lock = asyncio.Lock()
+        self._lock: Optional[asyncio.Lock] = None
+        self._lock_loop: Optional[asyncio.AbstractEventLoop] = None
         self._pgid_box: list[Optional[int]] = [None]
+
+    def _get_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._lock is None or self._lock_loop is not loop:
+            self._lock = asyncio.Lock()
+            self._lock_loop = loop
+        return self._lock
 
     # -- lifecycle --------------------------------------------------------
 
@@ -126,11 +135,21 @@ class TclBridge:
 
     async def _ensure_proc(self) -> bool:
         """Start the persistent interpreter and perform the handshake."""
-        async with self._lock:
+        async with self._get_lock():
             return await self._ensure_proc_locked()
 
     async def _ensure_proc_locked(self) -> bool:
         """Start the persistent interpreter while ``self._lock`` is held."""
+        loop = asyncio.get_running_loop()
+        if self._proc is not None and self._proc_loop is not loop:
+            # Event loop changed (e.g. across TestClient portals); discard stale handle safely.
+            pid = self._pgid_box[0]
+            self._pgid_box[0] = None
+            if pid is not None:
+                self._signal_pgid(pid, signal.SIGTERM)
+            self._proc = None
+            self._proc_loop = None
+            self._stderr_task = None
         if self._proc is not None and self._proc.returncode is None:
             return True
 
@@ -155,6 +174,7 @@ class TclBridge:
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,
             )
+            self._proc_loop = loop
             self._pgid_box[0] = self._proc.pid
         except OSError as exc:
             print(f"[tcl_bridge] failed to start interpreter: {exc}")
@@ -248,6 +268,7 @@ class TclBridge:
     async def _close_proc(self) -> None:
         proc = self._proc
         self._proc = None
+        self._proc_loop = None
         self._pgid_box[0] = None
         if proc is not None:
             try:
@@ -264,7 +285,7 @@ class TclBridge:
 
     async def aclose(self) -> None:
         """Asynchronously terminate the persistent interpreter process group."""
-        async with self._lock:
+        async with self._get_lock():
             await self._close_proc()
 
     def close(self) -> None:
@@ -325,7 +346,7 @@ class TclBridge:
 
     async def _call_persistent(self, method: str, endpoint: str, body: Optional[dict]) -> Any:
         """Serialized JSON-line RPC to the persistent interpreter."""
-        async with self._lock:
+        async with self._get_lock():
             if not await self._ensure_proc_locked():
                 return None
 
@@ -373,6 +394,15 @@ class TclBridge:
     async def get_game(self, game_id: str) -> Optional[dict]:
         """GET /api/games/:id → GameDetail dict."""
         return await self._call("GET", f"/api/games/{game_id}")
+
+    async def get_game_pgn(self, game_id: str) -> Optional[str]:
+        """GET /api/games/:id/pgn → raw PGN string, or None when unsupported."""
+        data = await self._call("GET", f"/api/games/{game_id}/pgn")
+        if isinstance(data, str):
+            return data
+        if isinstance(data, dict) and isinstance(data.get("pgn"), str):
+            return data["pgn"]
+        return None
 
     async def search(self, payload: dict) -> Optional[dict]:
         """POST /api/searches → search job reference dict."""

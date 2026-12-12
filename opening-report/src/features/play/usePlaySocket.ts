@@ -1,11 +1,12 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import { useWorkspaceStore } from '@/state/workspace';
 import { useAuth } from '@/features/auth/AuthProvider';
 import { createApiClient } from '@/api/client';
 import { mockPlay } from './mockPlayBackend';
-import { acquireSharedPlaySocket, closeSharedPlaySocket } from './playSocket';
+import { acquireSharedPlaySocket, closeSharedPlaySocket, getSharedPlaySocket } from './playSocket';
 import { isLocalPlayer } from './playIdentity';
-import type { PlayMove } from '@/types';
+import { navigateToRoute } from './playRouting';
+import type { PlayChatMessage, PlayMatch, PlayMove } from '@/types';
 
 const api = createApiClient();
 
@@ -16,14 +17,55 @@ function mergeMovesByPly(existing: PlayMove[], incoming: PlayMove[]): PlayMove[]
   return [...byPly.values()].sort((a, b) => a.ply - b.ply);
 }
 
+function resolveChatSenderName(
+  match: PlayMatch | null,
+  event: { from?: string; side?: 'w' | 'b'; name?: string },
+): string {
+  if (event.name && event.name.trim()) return event.name.trim();
+  if (match) {
+    if (event.side === 'w' || (event.from && event.from === match.white.id)) return match.white.name;
+    if (event.side === 'b' || (event.from && event.from === match.black.id)) return match.black.name;
+  }
+  if (event.side === 'w') return 'White';
+  if (event.side === 'b') return 'Black';
+  return 'Spectator';
+}
+
+export function watchPlayMatch(matchId: string): void {
+  if (!matchId) return;
+  useWorkspaceStore.getState().setWatchedMatchId(matchId);
+  getSharedPlaySocket().watchMatch(matchId);
+}
+
+export function unwatchPlayMatch(matchId: string): void {
+  if (!matchId) return;
+  const store = useWorkspaceStore.getState();
+  if (store.watchedMatchId === matchId) {
+    store.setWatchedMatchId(null);
+  }
+  getSharedPlaySocket().unwatchMatch(matchId);
+}
+
 /**
  * usePlaySocket — subscribes to the active PlaySocket (real ticket-auth WS or
  * in-process mock) and mirrors seeks, active match state, moves, offers,
- * resyncs, and real connection status into the workspace store.
+ * takebacks, +15s clock grants, spectators, live chat, game review progress,
+ * resyncs, and connection status into the workspace store.
  */
-export function usePlaySocket(): void {
+export function usePlaySocket(): {
+  watchMatch: (matchId: string) => void;
+  unwatchMatch: (matchId: string) => void;
+} {
   const { isAuthenticated, user } = useAuth();
   const authKey = isAuthenticated ? (user?.profile?.sub || 'auth') : 'guest';
+
+  const watchMatch = useCallback((matchId: string) => {
+    watchPlayMatch(matchId);
+  }, []);
+
+  const unwatchMatch = useCallback((matchId: string) => {
+    unwatchPlayMatch(matchId);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -52,10 +94,15 @@ export function usePlaySocket(): void {
         case 'match.paired': {
           const m = event.match;
           if (m && (isLocalPlayer(m.white.id) || isLocalPlayer(m.black.id))) {
+            store.setPoolSearch(null);
+            store.setActiveChallenge(null);
             if (store.activeMatchId !== m.id) {
               store.setActiveMatch(m);
             } else {
               store.patchMatch(m);
+            }
+            if (store.activePlayMode === 'play') {
+              navigateToRoute({ kind: 'game', matchId: m.id });
             }
             const targetMatchId = m.id;
             api.getMatchMoves(targetMatchId).then((moves) => {
@@ -69,12 +116,24 @@ export function usePlaySocket(): void {
         }
         case 'match.resync': {
           const m = event.match;
-          if (m && (isLocalPlayer(m.white.id) || isLocalPlayer(m.black.id))) {
+          const isParticipant = Boolean(m && (isLocalPlayer(m.white.id) || isLocalPlayer(m.black.id)));
+          const isWatched = Boolean(m && (store.watchedMatchId === m.id || store.activeMatchId === m.id));
+          if (m && (isParticipant || isWatched)) {
             const moves = Array.isArray(event.moves)
               ? [...event.moves].sort((a, b) => a.ply - b.ply)
               : [];
-            store.setActiveMatch(m);
+            const matchWithSpecs = typeof event.spectators === 'number'
+              ? { ...m, spectators: event.spectators }
+              : m;
+            if (store.activeMatchId !== m.id) {
+              store.setActiveMatch(matchWithSpecs);
+            } else {
+              store.patchMatch(matchWithSpecs);
+            }
             store.setActiveMatchMoves(moves);
+            if (typeof event.spectators === 'number') {
+              store.setMatchSpectators(m.id, event.spectators);
+            }
           }
           break;
         }
@@ -90,8 +149,37 @@ export function usePlaySocket(): void {
               ply: Math.max(event.move.ply, totalMoves),
               clocks: event.clocks,
               clockUpdatedAt: event.clockUpdatedAt,
+              takebackOfferSide: null,
             });
           }
+          break;
+        }
+        case 'match.clock': {
+          const current = useWorkspaceStore.getState();
+          if (event.matchId === current.activeMatchId) {
+            current.patchMatch({
+              clocks: event.clocks,
+              clockUpdatedAt: event.clockUpdatedAt ?? Date.now(),
+            });
+            if (event.addedMs && event.addedBy) {
+              const recipient = event.addedBy === 'w' ? 'Black' : 'White';
+              const secs = Math.round(event.addedMs / 1000);
+              window.ScidbWorkspace?.toast?.(`+${secs}s added to ${recipient}'s clock`, 'accent');
+            }
+          }
+          break;
+        }
+        case 'match.takeback': {
+          const current = useWorkspaceStore.getState();
+          if (event.matchId === current.activeMatchId && event.match) {
+            const moves = Array.isArray(event.moves) ? event.moves : [];
+            current.applyMatchTakeback(event.match, moves);
+            window.ScidbWorkspace?.toast?.('Takeback accepted', 'accent');
+          }
+          break;
+        }
+        case 'match.spectators': {
+          useWorkspaceStore.getState().setMatchSpectators(event.matchId, event.count);
           break;
         }
         case 'match.finish': {
@@ -101,6 +189,7 @@ export function usePlaySocket(): void {
               result: event.result,
               clocks: event.clocks,
               drawOfferSide: null,
+              takebackOfferSide: null,
             });
           }
           break;
@@ -111,16 +200,61 @@ export function usePlaySocket(): void {
               ? { drawOfferSide: event.side }
               : event.offer === 'rematch'
                 ? { rematchOfferSide: event.side }
-                : {};
+                : event.offer === 'takeback'
+                  ? { takebackOfferSide: event.side }
+                  : {};
             useWorkspaceStore.getState().patchMatch(patch);
           }
           break;
         }
         case 'match.offer.response': {
-          if (event.matchId === useWorkspaceStore.getState().activeMatchId && !event.accepted) {
-            useWorkspaceStore.getState().patchMatch(
-              event.offer === 'draw' ? { drawOfferSide: null } : { rematchOfferSide: null },
-            );
+          if (event.matchId === useWorkspaceStore.getState().activeMatchId) {
+            if (!event.accepted) {
+              const patch = event.offer === 'draw'
+                ? { drawOfferSide: null }
+                : event.offer === 'takeback'
+                  ? { takebackOfferSide: null }
+                  : { rematchOfferSide: null };
+              useWorkspaceStore.getState().patchMatch(patch);
+            } else if (event.offer === 'takeback') {
+              useWorkspaceStore.getState().patchMatch({ takebackOfferSide: null });
+            }
+          }
+          break;
+        }
+        case 'match.chat': {
+          const current = useWorkspaceStore.getState();
+          if (!event.text) break;
+          const matchForName = current.activeMatchId === event.matchId ? current.activeMatch : null;
+          const ts = event.ts ?? Date.now();
+          const msg: PlayChatMessage = {
+            id: `${event.matchId}-${ts}-${event.from ?? event.side ?? 'u'}-${event.text.slice(0, 16)}`,
+            matchId: event.matchId,
+            from: event.from,
+            side: event.side,
+            name: resolveChatSenderName(matchForName, event),
+            text: event.text,
+            ts,
+          };
+          current.appendMatchChat(event.matchId, msg);
+          break;
+        }
+        case 'match.review.progress': {
+          const current = useWorkspaceStore.getState();
+          const prev = current.gameReviews[event.matchId];
+          if (prev?.status === 'complete') break;
+          current.setGameReview(event.matchId, {
+            ...(prev ?? { matchId: event.matchId }),
+            status: 'running',
+            matchId: event.matchId,
+            completed: event.completed,
+            total: event.total,
+          });
+          break;
+        }
+        case 'match.review.done': {
+          if (event.review) {
+            useWorkspaceStore.getState().setGameReview(event.matchId, event.review);
           }
           break;
         }
@@ -128,9 +262,6 @@ export function usePlaySocket(): void {
           window.ScidbWorkspace?.toast?.(event.message || event.code || 'Match error', 'warning');
           break;
         }
-        case 'match.chat':
-          // Chat UI is deferred; ignored when received.
-          break;
         default:
           break;
       }
@@ -158,4 +289,6 @@ export function usePlaySocket(): void {
       useWorkspaceStore.getState().setPlayConnected(false);
     };
   }, [authKey]);
+
+  return { watchMatch, unwatchMatch };
 }

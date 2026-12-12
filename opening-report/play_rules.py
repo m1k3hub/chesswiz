@@ -400,14 +400,18 @@ class MoveResult:
 
 
 def _insufficient_material(pos: Position) -> bool:
-    pieces = list(pos.board.values())
-    # K vs K, K+minor vs K
-    non_king = [p for p in pieces if p.lower() != "k"]
+    non_king = [(sq_pos, p) for sq_pos, p in pos.board.items() if p.lower() != "k"]
+    # K vs K
     if len(non_king) == 0:
         return True
-    if len(non_king) == 1 and non_king[0].lower() in ("b", "n"):
+    # K+minor vs K
+    if len(non_king) == 1 and non_king[0][1].lower() in ("b", "n"):
         return True
-    # K+B vs K+B with same-color bishops — skip (rare); keep simple.
+    # K+B vs K+B (or any bishop-only material) where all bishops share one square color
+    if all(p.lower() == "b" for _, p in non_king):
+        square_colors = {(f + r) % 2 for (f, r), _ in non_king}
+        if len(square_colors) == 1:
+            return True
     return False
 
 

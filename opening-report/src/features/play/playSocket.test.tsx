@@ -17,12 +17,16 @@ class StubWebSocket {
   onmessage: ((ev: { data: string }) => void) | null = null;
   closed = false;
   url: string;
+  sent: string[] = [];
   constructor(url: string) {
     this.url = url;
     StubWebSocket.instances.push(this);
     queueMicrotask(() => {
       if (!this.closed) this.onopen?.();
     });
+  }
+  send(data: string) {
+    this.sent.push(data);
   }
   close() {
     this.closed = true;
@@ -186,5 +190,48 @@ describe('playSocket — ticket-authenticated WS transport', () => {
 
     (window as unknown as { SCIDB_API_BASE: string }).SCIDB_API_BASE = '/nested/api';
     expect(wsBase()).toMatch(/^wss?:\/\/.+\/nested$/);
+  });
+
+  it('forwards Phase 1 match.clock, match.takeback, match.spectators, match.review.progress, match.review.done, match.chat and replays match.watch on reconnect', async () => {
+    vi.useFakeTimers();
+    const requestTicket = vi.fn().mockResolvedValue(makeTicket());
+    const socket = createPlaySocket({ requestTicket, baseReconnectMs: 200, maxReconnectAttempts: 3 });
+    const events: PlayEvent[] = [];
+    socket.subscribe((e) => events.push(e));
+
+    // Watch BEFORE open -> queued and sent automatically on open!
+    socket.watchMatch('m-live');
+    await flushMicrotasks();
+
+    const ws1 = StubWebSocket.last!;
+    expect(ws1.sent).toContain(JSON.stringify({ type: 'match.watch', matchId: 'm-live' }));
+
+    ws1.emit({ type: 'match.clock', matchId: 'm-live', clocks: { whiteMs: 195_000, blackMs: 180_000 }, addedBy: 'b', addedMs: 15_000 });
+    ws1.emit({ type: 'match.spectators', matchId: 'm-live', count: 4 });
+    ws1.emit({ type: 'match.takeback', matchId: 'm-live', match: { id: 'm-live' }, moves: [] });
+    ws1.emit({ type: 'match.chat', matchId: 'm-live', from: 'u1', name: 'Alice', text: 'gl', ts: 123 });
+    ws1.emit({ type: 'match.review.progress', matchId: 'm-live', completed: 5, total: 20 });
+    ws1.emit({ type: 'match.review.done', matchId: 'm-live', review: { status: 'complete', matchId: 'm-live' } });
+
+    expect(events.map((e) => e.type)).toEqual([
+      'match.clock',
+      'match.spectators',
+      'match.takeback',
+      'match.chat',
+      'match.review.progress',
+      'match.review.done',
+    ]);
+
+    // Disconnect and reconnect -> match.watch should replay automatically.
+    ws1.close();
+    await vi.advanceTimersByTimeAsync(200);
+    await flushMicrotasks();
+    const ws2 = StubWebSocket.last!;
+    expect(ws2).not.toBe(ws1);
+    expect(ws2.sent).toContain(JSON.stringify({ type: 'match.watch', matchId: 'm-live' }));
+
+    socket.unwatchMatch('m-live');
+    expect(ws2.sent).toContain(JSON.stringify({ type: 'match.unwatch', matchId: 'm-live' }));
+    socket.close();
   });
 });

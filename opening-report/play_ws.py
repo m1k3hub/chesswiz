@@ -27,6 +27,7 @@ from typing import Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 import config
+import jev_client
 import native_play
 import play_routes
 import security
@@ -36,9 +37,37 @@ router = APIRouter()
 
 # matchId -> set of connected sockets; userId -> set of sockets (for seeks).
 _match_sockets: dict[str, set[WebSocket]] = {}
+_spectator_sockets: dict[str, set[WebSocket]] = {}
 _user_sockets: dict[str, set[WebSocket]] = {}
 _ip_connections: dict[str, int] = {}
 _total_connections = 0
+
+
+def get_spectator_count(match_id: str) -> int:
+    return len(_spectator_sockets.get(match_id, ()))
+
+
+def get_spectator_counts() -> dict[str, int]:
+    return {mid: len(socks) for mid, socks in _spectator_sockets.items() if socks}
+
+
+def _add_spectator(match_id: str, websocket: WebSocket) -> int | None:
+    room = _spectator_sockets.setdefault(match_id, set())
+    if websocket in room:
+        return None
+    room.add(websocket)
+    return len(room)
+
+
+def _remove_spectator(match_id: str, websocket: WebSocket) -> int | None:
+    room = _spectator_sockets.get(match_id)
+    if room is None or websocket not in room:
+        return None
+    room.discard(websocket)
+    count = len(room)
+    if count == 0:
+        _spectator_sockets.pop(match_id, None)
+    return count
 
 _MAX_WS_PER_IP = 50
 _MAX_WS_TOTAL = 2000
@@ -86,7 +115,7 @@ async def _resolve_query_user(
 ) -> tuple[dict[str, Any] | None, bool]:
     """Resolve user from query params. Returns (user, rejected)."""
     if ticket is not None:
-        consumed = play_routes.consume_ws_ticket(ticket)
+        consumed = await play_routes.consume_ws_ticket_async(ticket)
         if consumed is None:
             return None, True
         return consumed[0], False
@@ -161,13 +190,21 @@ async def stop_clock_loop() -> None:
 _ensure_clock_loop = start_clock_loop
 
 
-_MATCH_EVENT_TYPES = frozenset({
+_PUBLIC_MATCH_EVENT_TYPES = frozenset({
     "match.move",
     "match.finish",
+    "match.clock",
+    "match.takeback",
+    "match.chat",
+    "match.spectators",
+    "match.review.progress",
+    "match.review.done",
+})
+_PARTICIPANT_MATCH_EVENT_TYPES = frozenset({
     "match.offer",
     "match.offer.response",
-    "match.chat",
 })
+_MATCH_EVENT_TYPES = _PUBLIC_MATCH_EVENT_TYPES | _PARTICIPANT_MATCH_EVENT_TYPES
 
 
 def _bind_match_socket(active: dict[str, Any], new_match_id: str | None, websocket: WebSocket) -> None:
@@ -207,7 +244,11 @@ def _dispatch_play_event(
         if isinstance(m, dict) and uid in (m["white"]["id"], m["black"]["id"]):
             _bind_match_socket(active, m["id"], websocket)
             _schedule_send(loop, websocket, event)
-    elif etype in _MATCH_EVENT_TYPES and event.get("matchId") == active["id"]:
+    elif etype in _PUBLIC_MATCH_EVENT_TYPES:
+        mid = event.get("matchId")
+        if mid and (mid == active["id"] or mid in active["watched"]):
+            _schedule_send(loop, websocket, event)
+    elif etype in _PARTICIPANT_MATCH_EVENT_TYPES and event.get("matchId") == active["id"]:
         _schedule_send(loop, websocket, event)
 
 
@@ -240,7 +281,7 @@ async def ws_play(
 
     unsub = None
     uid: str | None = None
-    active: dict[str, Any] = {"id": None, "closed": False}
+    active: dict[str, Any] = {"id": None, "watched": set(), "closed": False}
 
     try:
         # Support first-message ticket auth when no query parameter was passed.
@@ -261,7 +302,7 @@ async def ws_play(
             if not isinstance(auth_msg, dict) or auth_msg.get("type") != "auth":
                 await websocket.close(code=4401)
                 return
-            consumed = play_routes.consume_ws_ticket(auth_msg.get("ticket"))
+            consumed = await play_routes.consume_ws_ticket_async(auth_msg.get("ticket"))
             if consumed is None:
                 await websocket.close(code=4401)
                 return
@@ -312,7 +353,12 @@ async def ws_play(
             match = await asyncio.to_thread(play_service.get_match, active["id"])
             moves = await asyncio.to_thread(play_service.get_match_moves, active["id"])
             if match:
-                await _send(websocket, {"type": "match.resync", "match": match, "moves": moves})
+                await _send(websocket, {
+                    "type": "match.resync",
+                    "match": match,
+                    "moves": moves,
+                    "spectators": get_spectator_count(active["id"]),
+                })
 
         msg_times: deque[float] = deque()
         while True:
@@ -386,10 +432,67 @@ async def ws_play(
                 if not isinstance(match_id, str):
                     await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "matchId is required"})
                     continue
+                kind = msg.get("kind")
+                if kind is not None and not isinstance(kind, str):
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "kind must be a string"})
+                    continue
                 try:
-                    await asyncio.to_thread(play_service.respond_offer, user, match_id, bool(msg.get("accept")))
+                    await asyncio.to_thread(play_service.respond_offer, user, match_id, bool(msg.get("accept")), kind)
                 except Exception as exc:
                     await _send(websocket, {"type": "match.error", "code": _err_code(exc), "message": str(exc)})
+            elif mtype in ("add_time", "add-time"):
+                match_id = msg.get("matchId")
+                if not isinstance(match_id, str):
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "matchId is required"})
+                    continue
+                try:
+                    await asyncio.to_thread(play_service.add_time, user, match_id)
+                except Exception as exc:
+                    await _send(websocket, {"type": "match.error", "code": _err_code(exc), "message": str(exc)})
+            elif mtype == "match.watch":
+                match_id = msg.get("matchId")
+                if not isinstance(match_id, str) or not match_id:
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "matchId is required"})
+                    continue
+                match = await asyncio.to_thread(play_service.get_match, match_id)
+                if match is None:
+                    await _send(websocket, {"type": "match.error", "code": "not_found", "message": "match not found"})
+                    continue
+                moves = await asyncio.to_thread(play_service.get_match_moves, match_id)
+                active["watched"].add(match_id)
+                is_participant = uid in (match["white"]["id"], match["black"]["id"])
+                added_count: int | None = None
+                if is_participant:
+                    if active["id"] != match_id and match["status"] == "playing":
+                        _bind_match_socket(active, match_id, websocket)
+                else:
+                    added_count = _add_spectator(match_id, websocket)
+                spec_count = get_spectator_count(match_id)
+                await _send(websocket, {
+                    "type": "match.resync",
+                    "match": match,
+                    "moves": moves,
+                    "spectators": spec_count,
+                })
+                if added_count is not None:
+                    play_service.emit_external_event({
+                        "type": "match.spectators",
+                        "matchId": match_id,
+                        "count": added_count,
+                    })
+            elif mtype == "match.unwatch":
+                match_id = msg.get("matchId")
+                if not isinstance(match_id, str) or not match_id:
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "matchId is required"})
+                    continue
+                active["watched"].discard(match_id)
+                removed_count = _remove_spectator(match_id, websocket)
+                if removed_count is not None:
+                    play_service.emit_external_event({
+                        "type": "match.spectators",
+                        "matchId": match_id,
+                        "count": removed_count,
+                    })
             elif mtype == "abort":
                 match_id = msg.get("matchId")
                 if not isinstance(match_id, str):
@@ -404,6 +507,24 @@ async def ws_play(
                 text = msg.get("text", "")
                 if not isinstance(match_id, str) or not isinstance(text, str):
                     await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "matchId and text are required"})
+                    continue
+                match = await asyncio.to_thread(play_service.get_match, match_id)
+                if match is None:
+                    await _send(websocket, {"type": "match.error", "code": "not_found", "message": "match not found"})
+                    continue
+                if uid not in (match["white"]["id"], match["black"]["id"]):
+                    await _send(websocket, {"type": "match.error", "code": "not_participant", "message": "not a participant"})
+                    continue
+                if not text.strip():
+                    await _send(websocket, {"type": "match.error", "code": "error", "message": "empty message"})
+                    continue
+                moderation = await jev_client.moderate_chat(text)
+                if not moderation.get("allowed", True):
+                    await _send(websocket, {
+                        "type": "match.error",
+                        "code": "chat_moderated",
+                        "message": moderation.get("reason") or "Message blocked by chat moderation",
+                    })
                     continue
                 try:
                     await asyncio.to_thread(play_service.chat, user, match_id, text)
@@ -422,6 +543,15 @@ async def ws_play(
         active["closed"] = True
         if unsub is not None:
             unsub()
+        for watched_mid in list(active.get("watched") or ()):
+            removed_count = _remove_spectator(watched_mid, websocket)
+            if removed_count is not None:
+                play_service.emit_external_event({
+                    "type": "match.spectators",
+                    "matchId": watched_mid,
+                    "count": removed_count,
+                })
+        active["watched"].clear()
         if uid is not None:
             _user_sockets.get(uid, set()).discard(websocket)
             if not _user_sockets.get(uid):

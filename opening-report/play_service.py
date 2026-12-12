@@ -16,6 +16,9 @@ or ephemeral guest. Rated games require authentication (enforced in play_routes)
 
 from __future__ import annotations
 
+import inspect
+import logging
+import random
 import re
 import threading
 import time
@@ -26,6 +29,8 @@ import play_rules
 import rating
 import metrics
 from db.play_state import DEFAULT_MAX_FINISHED_CACHE, PlayStateStore
+
+log = logging.getLogger(__name__)
 
 START_FEN = play_rules.START_FEN
 
@@ -39,12 +44,94 @@ _BLUR_FLAG_COUNT = 3
 _MAX_BASE_SECONDS = 86400
 _MAX_INCREMENT_SECONDS = 300
 _MAX_CHAT_MESSAGES = 100
+_CHALLENGE_TTL_MS = 15 * 60 * 1000  # 15 minutes
+_ADD_TIME_MS = 15_000
+_MAX_ADD_TIME_GRANTS = 10
+_AI_RATINGS = (800, 1100, 1400, 1700, 2000, 2300, 2600, 3000)
 _VALID_VARIANTS = frozenset({"standard", "chess960"})
-_VALID_COLORS = frozenset({"w", "b", "random"})
+_VALID_COLORS = frozenset({"w", "b", "white", "black", "random"})
 _FEN_TURN_RE = re.compile(r"^[wb]$")
 _FEN_STD_CASTLING_RE = re.compile(r"^(K?Q?k?q?|-)$")
 _FEN_960_CASTLING_RE = re.compile(r"^([A-HKQ]{1,2}[a-hkq]{0,2}|[a-hkq]{1,2}|-)$")
 _FEN_EP_RE = re.compile(r"^([a-h][36]|-)$")
+
+
+def _infer_tc_kind(base_seconds: int, inc_seconds: int) -> str:
+    if base_seconds <= 0:
+        return "unlimited"
+    estimated = base_seconds + 40 * inc_seconds
+    if estimated < 180:
+        return "bullet"
+    if estimated < 480:
+        return "blitz"
+    if estimated < 1500:
+        return "rapid"
+    return "classical"
+
+
+def _normalize_color(raw: Any) -> str:
+    val = str(raw if raw is not None else "random").strip().lower()
+    if val in ("w", "white"):
+        return "white"
+    if val in ("b", "black"):
+        return "black"
+    if val == "random":
+        return "random"
+    raise ValueError("invalid color")
+
+
+def _is_ai_player(player: Any) -> bool:
+    return isinstance(player, dict) and bool(player.get("isAi"))
+
+
+def _is_ai_match(match: dict[str, Any]) -> bool:
+    return bool(match.get("isAi")) or _is_ai_player(match.get("white")) or _is_ai_player(match.get("black"))
+
+
+def _build_match_record(
+    *,
+    variant: str,
+    time_control: dict[str, Any],
+    rated: bool,
+    white: dict[str, Any],
+    black: dict[str, Any],
+    start_fen: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    base_ms = int(time_control["baseSeconds"]) * 1000
+    is_ai = _is_ai_player(white) or _is_ai_player(black)
+    ai_level = white.get("aiLevel") if _is_ai_player(white) else (black.get("aiLevel") if _is_ai_player(black) else None)
+    match: dict[str, Any] = {
+        "id": _gen_id("match"),
+        "variant": variant,
+        "timeControl": dict(time_control),
+        "rated": False if is_ai else bool(rated),
+        "white": dict(white),
+        "black": dict(black),
+        "startFen": start_fen,
+        "ply": 0,
+        "status": "playing",
+        "result": None,
+        "clocks": {"whiteMs": base_ms, "blackMs": base_ms},
+        "clockUpdatedAt": _now_ms(),
+        "drawOfferSide": None,
+        "rematchOfferSide": None,
+        "takebackOfferSide": None,
+        "arbiterId": white["id"],
+    }
+    if is_ai:
+        match["isAi"] = True
+        if ai_level is not None:
+            match["aiLevel"] = int(ai_level)
+    rec: dict[str, Any] = {
+        "match": match,
+        "fen": start_fen,
+        "moves": [],
+        "pos_keys": [_position_key(start_fen)],
+        "chat": [],
+        "addTimeCount": 0,
+        "anticheat": {"w": {"times": [], "instant": 0}, "b": {"times": [], "instant": 0}, "blur": {"w": 0, "b": 0}},
+    }
+    return match, rec
 
 
 def _now_ms() -> int:
@@ -142,8 +229,11 @@ class PlayService:
         self._records: dict[str, dict[str, Any]] = {}  # matchId -> record
         self._finished_order: list[str] = []  # oldest -> newest cached finished matchIds
         self._my_games: dict[str, list[dict[str, Any]]] = {}  # userId -> finished
+        self._pool: dict[tuple[int, int, bool, str], list[dict[str, Any]]] = {}
+        self._challenges: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._subscribers: list[Callable[[dict[str, Any]], None]] = []
+        self._ai_hooks: list[Callable[..., Any]] = []
         self._review_queue: list[dict[str, Any]] = []
         self._restore_from_store()
 
@@ -152,10 +242,13 @@ class PlayService:
         self._seeks = data["seeks"]
         self._records = data["records"]
         self._review_queue = data["review_queue"]
+        self._challenges = dict(data.get("challenges") or {})
         self._my_games = {}
         self._finished_order = []
         for mid, rec in self._records.items():
             match = rec["match"]
+            match.setdefault("takebackOfferSide", None)
+            rec.setdefault("addTimeCount", 0)
             if match["status"] == "finished":
                 self._record_my_game(match)
                 self._finished_order.append(mid)
@@ -206,6 +299,426 @@ class PlayService:
                 cb(event)
             except Exception:
                 pass
+
+    def emit_external_event(self, event: dict[str, Any]) -> None:
+        """Publish an external match event (e.g. game review progress/done) to WS subscribers."""
+        self._emit(event)
+
+    def register_ai_hook(self, callback: Callable[..., Any]) -> Callable[[], None]:
+        """Register a callback invoked when an AI player is on move.
+
+        Hooks survive `reset()` so startup wiring remains intact across tests;
+        call the returned unsubscriber to remove a hook explicitly.
+        """
+        with self._lock:
+            if callback not in self._ai_hooks:
+                self._ai_hooks.append(callback)
+
+        def unsub() -> None:
+            with self._lock:
+                if callback in self._ai_hooks:
+                    self._ai_hooks.remove(callback)
+
+        return unsub
+
+    def _trigger_ai_hooks(self, match_id: str, record_snapshot: dict[str, Any]) -> None:
+        with self._lock:
+            hooks = list(self._ai_hooks)
+        for cb in hooks:
+            try:
+                sig = inspect.signature(cb)
+                params = [
+                    p for p in sig.parameters.values()
+                    if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                ]
+                has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+                if has_varargs or len(params) >= 2:
+                    cb(match_id, record_snapshot)
+                else:
+                    cb(match_id)
+            except Exception as exc:
+                log.warning("AI hook error for match %s: %s", match_id, exc)
+
+    # ---- quick pairing pool ----
+
+    def join_pool(
+        self,
+        user: dict[str, Any],
+        *,
+        base_seconds: int,
+        increment_seconds: int,
+        rated: bool = False,
+        variant: str = "standard",
+        is_guest: bool = False,
+        start_fen: str | None = None,
+    ) -> dict[str, Any]:
+        base_s = _parse_int_bound(base_seconds, "baseSeconds", 0, _MAX_BASE_SECONDS)
+        inc_s = _parse_int_bound(increment_seconds, "incrementSeconds", 0, _MAX_INCREMENT_SECONDS)
+        if variant not in _VALID_VARIANTS:
+            raise ValueError("unsupported variant")
+        rated_flag = bool(rated)
+        if rated_flag and (is_guest or str(user["id"]).startswith("guest-")):
+            raise PermissionError("rated_requires_auth")
+        if start_fen is not None:
+            validated_fen: str | None = _validate_start_fen(start_fen, variant)
+        else:
+            validated_fen = START_FEN if variant == "standard" else None
+
+        bucket_key = (base_s, inc_s, rated_flag, variant)
+        pool_key = f"{base_s}+{inc_s}:{'rated' if rated_flag else 'casual'}:{variant}"
+        tc = {
+            "kind": _infer_tc_kind(base_s, inc_s),
+            "baseSeconds": base_s,
+            "incrementSeconds": inc_s,
+        }
+
+        paired_match: dict[str, Any] | None = None
+        with self._lock:
+            # A player may wait in at most one quick-pairing bucket at a time.
+            self._remove_from_pool_locked(user["id"])
+            queue = self._pool.get(bucket_key, [])
+            opponent_idx = next(
+                (i for i, e in enumerate(queue) if e["user"]["id"] != user["id"]),
+                None,
+            )
+            if opponent_idx is not None:
+                opponent_entry = queue.pop(opponent_idx)
+                if not queue:
+                    self._pool.pop(bucket_key, None)
+                match_start_fen = validated_fen or opponent_entry.get("startFen")
+                if not match_start_fen:
+                    if variant != "standard":
+                        raise RuntimeError(f"native start position required for {variant}")
+                    match_start_fen = START_FEN
+                opponent_user = opponent_entry["user"]
+                if random.random() < 0.5:
+                    white, black = user, opponent_user
+                else:
+                    white, black = opponent_user, user
+                match, rec = _build_match_record(
+                    variant=variant,
+                    time_control=tc,
+                    rated=rated_flag,
+                    white=white,
+                    black=black,
+                    start_fen=match_start_fen,
+                )
+                self._records[match["id"]] = rec
+                self._commit(matches={match["id"]: rec})
+                paired_match = dict(match)
+            else:
+                entry = {
+                    "entryId": _gen_id("pool"),
+                    "poolKey": pool_key,
+                    "user": dict(user),
+                    "isGuest": is_guest,
+                    "startFen": validated_fen,
+                    "joinedAt": _now_ms(),
+                }
+                self._pool.setdefault(bucket_key, []).append(entry)
+                return {
+                    "status": "waiting",
+                    "poolKey": pool_key,
+                    "entryId": entry["entryId"],
+                }
+
+        metrics.play_match_started()
+        self._emit({"type": "match.paired", "match": paired_match})
+        return {"status": "paired", "match": paired_match}
+
+    def _remove_from_pool_locked(self, user_id: str) -> bool:
+        removed = False
+        empty_keys: list[tuple[int, int, bool, str]] = []
+        for k, queue in self._pool.items():
+            before = len(queue)
+            queue[:] = [e for e in queue if e["user"]["id"] != user_id]
+            if len(queue) != before:
+                removed = True
+            if not queue:
+                empty_keys.append(k)
+        for k in empty_keys:
+            self._pool.pop(k, None)
+        return removed
+
+    def leave_pool(self, user_id: str) -> bool:
+        with self._lock:
+            return self._remove_from_pool_locked(user_id)
+
+    # ---- friend challenge links ----
+
+    def _challenge_view(self, ch: dict[str, Any], now: int | None = None) -> dict[str, Any]:
+        ts = _now_ms() if now is None else now
+        status = ch["status"]
+        if status == "open" and ts >= ch["expiresAt"]:
+            status = "expired"
+        return {
+            "id": ch["id"],
+            "url": f"/challenge/{ch['id']}",
+            "challenger": dict(ch["challenger"]),
+            "timeControl": dict(ch["timeControl"]),
+            "variant": ch["variant"],
+            "color": ch["color"],
+            "rated": bool(ch["rated"]),
+            "startFen": ch["startFen"],
+            "status": status,
+            "matchId": ch.get("matchId"),
+            "createdAt": ch["createdAt"],
+            "expiresAt": ch["expiresAt"],
+        }
+
+    def create_challenge(
+        self,
+        user: dict[str, Any],
+        payload: dict[str, Any],
+        *,
+        is_guest: bool = False,
+    ) -> dict[str, Any]:
+        tc = payload.get("timeControl") or {}
+        if not isinstance(tc, dict):
+            raise ValueError("invalid timeControl")
+        variant = payload.get("variant", "standard")
+        if variant not in _VALID_VARIANTS:
+            raise ValueError("unsupported variant")
+        rated = bool(payload.get("rated", False))
+        if rated and (is_guest or str(user["id"]).startswith("guest-")):
+            raise PermissionError("rated_requires_auth")
+        color = _normalize_color(payload.get("color", "random"))
+        base_seconds = _parse_int_bound(tc.get("baseSeconds", 300), "baseSeconds", 0, _MAX_BASE_SECONDS)
+        inc_seconds = _parse_int_bound(tc.get("incrementSeconds", 0), "incrementSeconds", 0, _MAX_INCREMENT_SECONDS)
+        tc_kind = str(tc.get("kind") or _infer_tc_kind(base_seconds, inc_seconds)).strip()[:24] or _infer_tc_kind(base_seconds, inc_seconds)
+
+        raw_start_fen = payload.get("startFen")
+        if variant != "standard" and not raw_start_fen:
+            raise RuntimeError(f"native start position required for {variant}")
+        if raw_start_fen:
+            start_fen = _validate_start_fen(raw_start_fen, variant)
+            if rated and variant == "standard" and start_fen != START_FEN:
+                raise ValueError("custom startFen is not allowed for rated challenges")
+        else:
+            start_fen = START_FEN
+
+        now = _now_ms()
+        challenge = {
+            "id": _gen_id("chal"),
+            "challenger": dict(user),
+            "timeControl": {
+                "kind": tc_kind,
+                "baseSeconds": base_seconds,
+                "incrementSeconds": inc_seconds,
+            },
+            "variant": variant,
+            "color": color,
+            "rated": rated,
+            "startFen": start_fen,
+            "status": "open",
+            "matchId": None,
+            "createdAt": now,
+            "expiresAt": now + _CHALLENGE_TTL_MS,
+        }
+        with self._lock:
+            self._challenges[challenge["id"]] = challenge
+            self._commit(challenges={challenge["id"]: challenge})
+        return self._challenge_view(challenge, now)
+
+    def get_challenge(self, challenge_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            ch = self._challenges.get(challenge_id)
+            if ch is None:
+                return None
+            now = _now_ms()
+            if ch["status"] == "open" and now >= ch["expiresAt"]:
+                ch["status"] = "expired"
+                self._commit(challenges={challenge_id: ch})
+            return self._challenge_view(ch, now)
+
+    def accept_challenge(
+        self,
+        user: dict[str, Any],
+        challenge_id: str,
+        *,
+        is_guest: bool = False,
+    ) -> dict[str, Any]:
+        with self._lock:
+            ch = self._challenges.get(challenge_id)
+            if ch is None:
+                raise KeyError("challenge not found")
+            now = _now_ms()
+            if ch["status"] == "open" and now >= ch["expiresAt"]:
+                ch["status"] = "expired"
+                self._commit(challenges={challenge_id: ch})
+                raise ValueError("challenge expired")
+            if ch["status"] != "open":
+                raise ValueError(f"challenge is {ch['status']}")
+            if ch["challenger"]["id"] == user["id"]:
+                raise ValueError("cannot accept own challenge")
+            if ch.get("rated") and (is_guest or str(user["id"]).startswith("guest-")):
+                raise PermissionError("rated_requires_auth")
+
+            challenger = ch["challenger"]
+            if ch["color"] == "white":
+                white, black = challenger, user
+            elif ch["color"] == "black":
+                white, black = user, challenger
+            else:
+                if random.random() < 0.5:
+                    white, black = challenger, user
+                else:
+                    white, black = user, challenger
+
+            match, rec = _build_match_record(
+                variant=ch["variant"],
+                time_control=ch["timeControl"],
+                rated=bool(ch["rated"]),
+                white=white,
+                black=black,
+                start_fen=ch["startFen"],
+            )
+            ch["status"] = "accepted"
+            ch["matchId"] = match["id"]
+            self._records[match["id"]] = rec
+            self._commit(matches={match["id"]: rec}, challenges={challenge_id: ch})
+            match_copy = dict(match)
+
+        metrics.play_match_started()
+        self._emit({"type": "match.paired", "match": match_copy})
+        return match_copy
+
+    def cancel_challenge(self, user_id: str, challenge_id: str) -> None:
+        with self._lock:
+            ch = self._challenges.get(challenge_id)
+            if ch is None:
+                raise KeyError("challenge not found")
+            if ch["challenger"]["id"] != user_id:
+                raise PermissionError("not your challenge")
+            if ch["status"] != "open":
+                raise ValueError(f"challenge is {ch['status']}")
+            ch["status"] = "cancelled"
+            self._commit(challenges={challenge_id: ch})
+
+    # ---- AI matches ----
+
+    def create_ai_match(
+        self,
+        user: dict[str, Any],
+        *,
+        level: int,
+        color: str = "random",
+        variant: str = "standard",
+        time_control: dict[str, Any] | None = None,
+        start_fen: str | None = None,
+    ) -> dict[str, Any]:
+        lvl = _parse_int_bound(level, "level", 1, 8)
+        if variant not in _VALID_VARIANTS:
+            raise ValueError("unsupported variant")
+        norm_color = _normalize_color(color)
+        tc_raw = time_control if isinstance(time_control, dict) else {"kind": "unlimited", "baseSeconds": 0, "incrementSeconds": 0}
+        base_seconds = _parse_int_bound(tc_raw.get("baseSeconds", 0), "baseSeconds", 0, _MAX_BASE_SECONDS)
+        inc_seconds = _parse_int_bound(tc_raw.get("incrementSeconds", 0), "incrementSeconds", 0, _MAX_INCREMENT_SECONDS)
+        tc_kind = str(tc_raw.get("kind") or _infer_tc_kind(base_seconds, inc_seconds)).strip()[:24] or _infer_tc_kind(base_seconds, inc_seconds)
+        tc = {"kind": tc_kind, "baseSeconds": base_seconds, "incrementSeconds": inc_seconds}
+
+        if variant != "standard" and not start_fen:
+            raise RuntimeError(f"native start position required for {variant}")
+        if start_fen:
+            validated_fen = _validate_start_fen(start_fen, variant)
+        else:
+            validated_fen = START_FEN
+
+        ai_player = {
+            "id": f"ai-stockfish-L{lvl}",
+            "name": f"Stockfish Level {lvl}",
+            "rating": _AI_RATINGS[lvl - 1],
+            "isGuest": False,
+            "isAi": True,
+            "aiLevel": lvl,
+        }
+        if norm_color == "white":
+            white, black = user, ai_player
+        elif norm_color == "black":
+            white, black = ai_player, user
+        else:
+            if random.random() < 0.5:
+                white, black = user, ai_player
+            else:
+                white, black = ai_player, user
+
+        match, rec = _build_match_record(
+            variant=variant,
+            time_control=tc,
+            rated=False,
+            white=white,
+            black=black,
+            start_fen=validated_fen,
+        )
+        with self._lock:
+            self._records[match["id"]] = rec
+            self._commit(matches={match["id"]: rec})
+            match_copy = dict(match)
+            rec_snapshot = self._snapshot_record_locked(rec)
+
+        metrics.play_match_started()
+        self._emit({"type": "match.paired", "match": match_copy})
+
+        parts = validated_fen.split()
+        side_to_move = "w" if (len(parts) > 1 and parts[1] == "w") else "b"
+        mover = match_copy["white"] if side_to_move == "w" else match_copy["black"]
+        if _is_ai_player(mover):
+            self._trigger_ai_hooks(match_copy["id"], rec_snapshot)
+        return match_copy
+
+    def _snapshot_record_locked(self, rec: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "match": dict(rec["match"]),
+            "fen": rec["fen"],
+            "moves": [dict(m) for m in rec["moves"]],
+            "pos_keys": list(rec.get("pos_keys", [])),
+            "addTimeCount": int(rec.get("addTimeCount", 0)),
+        }
+
+    def get_match_record(self, match_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            rec = self._get_record_locked(match_id)
+            return self._snapshot_record_locked(rec) if rec else None
+
+    # ---- live games & TV ----
+
+    def list_live_matches(
+        self,
+        spectator_counts: dict[str, int] | None = None,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        counts = spectator_counts or {}
+        with self._lock:
+            items: list[tuple[float, int, dict[str, Any]]] = []
+            for mid, rec in self._records.items():
+                m = rec["match"]
+                if m["status"] != "playing":
+                    continue
+                w_rating = int(m["white"].get("rating") or 1500)
+                b_rating = int(m["black"].get("rating") or 1500)
+                avg_rating = (w_rating + b_rating) / 2.0
+                updated = int(m.get("clockUpdatedAt") or 0)
+                summary = {
+                    **dict(m),
+                    "movesCount": len(rec["moves"]),
+                    "spectators": int(counts.get(mid, 0)),
+                }
+                items.append((avg_rating, updated, summary))
+        items.sort(key=lambda t: (-t[0], -t[1]))
+        return [t[2] for t in items[: max(1, limit)]]
+
+    def get_tv_match(self, spectator_counts: dict[str, int] | None = None) -> dict[str, Any]:
+        live = self.list_live_matches(spectator_counts, limit=1)
+        if not live:
+            return {"match": None, "moves": [], "spectators": 0}
+        featured = live[0]
+        moves = self.get_match_moves(featured["id"])
+        return {
+            "match": featured,
+            "moves": moves,
+            "spectators": int(featured.get("spectators", 0)),
+        }
 
     # ---- seeks ----
 
@@ -301,8 +814,6 @@ class PlayService:
     # ---- pairing ----
 
     def accept_seek(self, user: dict[str, Any], seek_id: str, *, is_guest: bool = False) -> dict[str, Any]:
-        import random
-
         with self._lock:
             s = self._seeks.get(seek_id)
             if s is None:
@@ -321,41 +832,26 @@ class PlayService:
                 if accepter_rating < rating_range[0] or accepter_rating > rating_range[1]:
                     raise ValueError("rating outside seek range")
             owner = s["owner"]
-            if s["color"] == "b":
+            if s["color"] in ("b", "black"):
                 white, black = user, owner
-            elif s["color"] == "w":
+            elif s["color"] in ("w", "white"):
                 white, black = owner, user
             else:
                 if random.random() < 0.5:
                     white, black = user, owner
                 else:
                     white, black = owner, user
-            base_ms = s["timeControl"]["baseSeconds"] * 1000
-            match = {
-                "id": _gen_id("match"),
-                "variant": s["variant"],
-                "timeControl": s["timeControl"],
-                "rated": s["rated"],
-                "white": white,
-                "black": black,
-                "startFen": s["startFen"],
-                "ply": 0,
-                "status": "playing",
-                "result": None,
-                "clocks": {"whiteMs": base_ms, "blackMs": base_ms},
-                "clockUpdatedAt": _now_ms(),
-                "drawOfferSide": None,
-                "rematchOfferSide": None,
-                "arbiterId": white["id"],
-            }
-            self._records[match["id"]] = {
-                "match": match,
-                "fen": s["startFen"],
-                "moves": [],
-                "pos_keys": [_position_key(s["startFen"])],
-                "chat": [],
-                "anticheat": {"w": {"times": [], "instant": 0}, "b": {"times": [], "instant": 0}, "blur": {"w": 0, "b": 0}},
-            }
+            match, rec = _build_match_record(
+                variant=s["variant"],
+                time_control=s["timeControl"],
+                rated=bool(s["rated"]),
+                white=white,
+                black=black,
+                start_fen=s["startFen"],
+            )
+            self._records[match["id"]] = rec
+            self._remove_from_pool_locked(user["id"])
+            self._remove_from_pool_locked(owner["id"])
             s["accepted"] = True
             del self._seeks[seek_id]
             self._commit(matches={match["id"]: self._records[match["id"]]}, delete_seeks=[seek_id])
@@ -411,6 +907,7 @@ class PlayService:
         match["status"] = "finished"
         match["result"] = result
         match["drawOfferSide"] = None
+        match["takebackOfferSide"] = None
         if side == "w":
             match["clocks"]["whiteMs"] = 0
         else:
@@ -463,6 +960,9 @@ class PlayService:
         validated=None,
         expected_fen: str | None = None,
     ) -> dict[str, Any]:
+        # Defensive support if an external caller passes (match_id, user, uci).
+        if isinstance(user, str) and isinstance(match_id, dict):
+            user, match_id = match_id, user  # type: ignore[assignment]
         with self._lock:
             rec = self._records.get(match_id)
             if rec is None:
@@ -492,6 +992,7 @@ class PlayService:
             raise ValueError("illegal move")
 
         timeout_emit: tuple[dict[str, Any], dict[str, int]] | None = None
+        ai_trigger_snapshot: dict[str, Any] | None = None
         with self._lock:
             rec = self._records.get(match_id)
             if rec is None or rec["match"]["status"] != "playing":
@@ -505,6 +1006,8 @@ class PlayService:
             now = _now_ms()
             timeout_emit = self._expire_if_flagged_locked(rec, side, now)
             if timeout_emit is None:
+                white_ms_before = int(match["clocks"]["whiteMs"])
+                black_ms_before = int(match["clocks"]["blackMs"])
                 elapsed = max(0, now - match["clockUpdatedAt"])
                 if match["timeControl"]["baseSeconds"] > 0:
                     if side == "w":
@@ -512,11 +1015,15 @@ class PlayService:
                     else:
                         match["clocks"]["blackMs"] = max(0, match["clocks"]["blackMs"] - elapsed + match["timeControl"]["incrementSeconds"] * 1000)
                 match["clockUpdatedAt"] = now
+                match["takebackOfferSide"] = None
                 move = {
                     "ply": len(rec["moves"]) + 1,
                     "san": result.san,
                     "uci": uci,
                     "fen": result.fen,
+                    "fenBefore": fen,
+                    "whiteMsBefore": white_ms_before,
+                    "blackMsBefore": black_ms_before,
                     "clockMsAfter": match["clocks"]["whiteMs"] if side == "w" else match["clocks"]["blackMs"],
                     "latencyMs": elapsed,
                 }
@@ -540,6 +1047,7 @@ class PlayService:
                     match["status"] = "finished"
                     match["result"] = finish
                     match["drawOfferSide"] = None
+                    match["takebackOfferSide"] = None
                     self._track_finished_locked(match)
                 rating_changes = self._apply_rating(match, finish) if finish else {}
                 self._commit(matches={match_id: rec}, ratings=rating_changes)
@@ -547,6 +1055,12 @@ class PlayService:
                 move_copy = dict(move)
                 clocks_copy = dict(match["clocks"])
                 finish_copy = dict(finish) if finish else None
+                if finish is None:
+                    next_side = "w" if result.fen.split()[1] == "w" else "b"
+                    mover_player = match["white"] if side == "w" else match["black"]
+                    next_player = match["white"] if next_side == "w" else match["black"]
+                    if not _is_ai_player(mover_player) and _is_ai_player(next_player):
+                        ai_trigger_snapshot = self._snapshot_record_locked(rec)
 
         if timeout_emit is not None:
             result_copy, clocks_copy = timeout_emit
@@ -574,6 +1088,8 @@ class PlayService:
                 "result": finish_copy,
                 "clocks": clocks_copy,
             })
+        elif ai_trigger_snapshot is not None:
+            self._trigger_ai_hooks(match_id, ai_trigger_snapshot)
         return {"move": move_copy, "match": match_copy, "result": finish_copy}
 
     def resign(self, user: dict[str, Any], match_id: str) -> dict[str, Any]:
@@ -591,6 +1107,7 @@ class PlayService:
             match["status"] = "finished"
             match["result"] = result
             match["drawOfferSide"] = None
+            match["takebackOfferSide"] = None
             self._track_finished_locked(match)
             rating_changes = self._apply_rating(match, result)
             self._commit(matches={match_id: rec}, ratings=rating_changes)
@@ -630,6 +1147,7 @@ class PlayService:
                     match["status"] = "finished"
                     match["result"] = result
                     match["drawOfferSide"] = None
+                    match["takebackOfferSide"] = None
                     if side == "w":
                         match["clocks"]["whiteMs"] = 0
                     else:
@@ -754,6 +1272,17 @@ class PlayService:
         if match.get("startFen") and match["startFen"] != START_FEN:
             headers.append('[SetUp "1"]')
             headers.append(f'[FEN "{_pgn_escape(match["startFen"])}"]')
+        elif match["variant"] == "standard" and moves:
+            try:
+                import eco_lookup  # noqa: WPS433
+                sans = [str(mv.get("san", "")) for mv in moves if mv.get("san")]
+                eco_code, opening_name = eco_lookup.lookup_eco(sans)
+                if eco_code:
+                    headers.append(f'[ECO "{_pgn_escape(eco_code)}"]')
+                if opening_name:
+                    headers.append(f'[Opening "{_pgn_escape(opening_name)}"]')
+            except Exception:
+                pass
         movetext_parts = []
         for i, mv in enumerate(moves):
             if i % 2 == 0:
@@ -779,6 +1308,8 @@ class PlayService:
             self._records.clear()
             self._finished_order.clear()
             self._my_games.clear()
+            self._pool.clear()
+            self._challenges.clear()
             self._subscribers.clear()
             self._review_queue.clear()
             self.store.reset()
@@ -804,39 +1335,55 @@ class PlayServiceOffersMixin:
 
 def _build_rematch_record(old: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build a rematch match + record with swapped colours from finished `old`."""
-    base_ms = old["timeControl"]["baseSeconds"] * 1000
     white, black = old["black"], old["white"]  # swap
-    match = {
-        "id": _gen_id("match"),
-        "variant": old["variant"],
-        "timeControl": old["timeControl"],
-        "rated": old["rated"],
-        "white": white,
-        "black": black,
-        "startFen": old["startFen"],
-        "ply": 0,
-        "status": "playing",
-        "result": None,
-        "clocks": {"whiteMs": base_ms, "blackMs": base_ms},
-        "clockUpdatedAt": _now_ms(),
-        "drawOfferSide": None,
-        "rematchOfferSide": None,
-        "arbiterId": white["id"],
-    }
-    rec = {
-        "match": match,
-        "fen": old["startFen"],
-        "moves": [],
-        "pos_keys": [_position_key(old["startFen"])],
-        "chat": [],
-        "anticheat": {"w": {"times": [], "instant": 0}, "b": {"times": [], "instant": 0}, "blur": {"w": 0, "b": 0}},
-    }
-    return match, rec
+    return _build_match_record(
+        variant=old["variant"],
+        time_control=old["timeControl"],
+        rated=bool(old["rated"]),
+        white=white,
+        black=black,
+        start_fen=old["startFen"],
+    )
+
+
+def _apply_takeback_locked(rec: dict[str, Any], plies: int) -> None:
+    """Roll back `plies` moves on `rec`, restoring FEN, pos_keys, and clocks."""
+    moves = rec["moves"]
+    if plies < 1 or len(moves) < plies:
+        raise ValueError("not enough moves to take back")
+    popped = moves[-plies:]
+    del moves[-plies:]
+    pos_keys = rec.setdefault("pos_keys", [])
+    if len(pos_keys) > plies:
+        del pos_keys[-plies:]
+    else:
+        rec["pos_keys"] = [_position_key(rec["match"]["startFen"])] + [
+            _position_key(m["fen"]) for m in moves
+        ]
+    oldest = popped[0]
+    if oldest.get("fenBefore"):
+        restored_fen = oldest["fenBefore"]
+    elif moves:
+        restored_fen = moves[-1]["fen"]
+    else:
+        restored_fen = rec["match"]["startFen"]
+    rec["fen"] = restored_fen
+    match = rec["match"]
+    if "whiteMsBefore" in oldest:
+        match["clocks"]["whiteMs"] = int(oldest["whiteMsBefore"])
+    if "blackMsBefore" in oldest:
+        match["clocks"]["blackMs"] = int(oldest["blackMsBefore"])
+    match["clockUpdatedAt"] = _now_ms()
+    match["ply"] = len(moves)
+    match["takebackOfferSide"] = None
+    match["drawOfferSide"] = None
 
 
 def offer(self: "PlayService", user: dict[str, Any], match_id: str, kind: str) -> None:
     if kind not in ("draw", "rematch", "takeback"):
         raise ValueError("unknown offer")
+    auto_takeback_payload: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
+    auto_rematch_payload: tuple[dict[str, Any], dict[str, Any] | None] | None = None
     with self._lock:
         rec = self._records.get(match_id)
         if rec is None:
@@ -848,22 +1395,77 @@ def offer(self: "PlayService", user: dict[str, Any], match_id: str, kind: str) -
         if kind == "rematch":
             if match["status"] != "finished":
                 raise ValueError("rematch only after game over")
-            match["rematchOfferSide"] = color
+            if _is_ai_match(match):
+                match["rematchOfferSide"] = None
+                new_match, new_rec = _build_rematch_record(match)
+                self._records[new_match["id"]] = new_rec
+                self._commit(matches={match_id: rec, new_match["id"]: new_rec})
+                new_match_copy = dict(new_match)
+                parts = new_rec["fen"].split()
+                side_to_move = "w" if (len(parts) > 1 and parts[1] == "w") else "b"
+                mover = new_match["white"] if side_to_move == "w" else new_match["black"]
+                ai_snap = self._snapshot_record_locked(new_rec) if _is_ai_player(mover) else None
+                auto_rematch_payload = (new_match_copy, ai_snap)
+            else:
+                match["rematchOfferSide"] = color
+                self._commit(matches={match_id: rec})
         else:
             if match["status"] != "playing":
                 raise ValueError("match finished")
             if kind == "draw":
                 match["drawOfferSide"] = color
+                self._commit(matches={match_id: rec})
             elif kind == "takeback":
-                # Takeback requires fen rollback; deferred past Phase 5.
-                raise ValueError("takeback not supported in v1")
+                if match.get("rated"):
+                    raise ValueError("takeback is only allowed in casual games")
+                if len(rec["moves"]) < 1:
+                    raise ValueError("no moves to take back")
+                parts = rec["fen"].split()
+                side_to_move = "w" if (len(parts) > 1 and parts[1] == "w") else "b"
+                plies = 1 if color != side_to_move else 2
+                if len(rec["moves"]) < plies:
+                    raise ValueError("not enough moves to take back")
+                if _is_ai_match(match):
+                    _apply_takeback_locked(rec, plies)
+                    self._commit(matches={match_id: rec})
+                    auto_takeback_payload = (dict(match), [dict(m) for m in rec["moves"]])
+                else:
+                    match["takebackOfferSide"] = color
+                    self._commit(matches={match_id: rec})
         match_copy_color = color
-        self._commit(matches={match_id: rec})
+
+    if auto_rematch_payload is not None:
+        new_match_copy, ai_snap = auto_rematch_payload
+        metrics.play_match_started()
+        self._emit({"type": "match.paired", "match": new_match_copy})
+        if ai_snap is not None:
+            self._trigger_ai_hooks(new_match_copy["id"], ai_snap)
+        return
+
+    if auto_takeback_payload is not None:
+        match_copy, moves_copy = auto_takeback_payload
+        self._emit({
+            "type": "match.takeback",
+            "matchId": match_id,
+            "match": match_copy,
+            "moves": moves_copy,
+        })
+        return
+
     self._emit({"type": "match.offer", "matchId": match_id, "offer": kind, "side": match_copy_color})
 
 
-def respond_offer(self: "PlayService", user: dict[str, Any], match_id: str, accept: bool) -> None:
+def respond_offer(
+    self: "PlayService",
+    user: dict[str, Any],
+    match_id: str,
+    accept: bool,
+    kind: str | None = None,
+) -> None:
+    if kind is not None and kind not in ("draw", "rematch", "takeback"):
+        raise ValueError("unknown offer")
     new_match_copy: dict[str, Any] | None = None
+    takeback_payload: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
     clocks_copy = {"whiteMs": 0, "blackMs": 0}
     with self._lock:
         rec = self._records.get(match_id)
@@ -873,19 +1475,26 @@ def respond_offer(self: "PlayService", user: dict[str, Any], match_id: str, acce
         color = self._user_color(match, user["id"])
         if color is None:
             raise PermissionError("not a participant")
+
         # Determine the pending offer from the opponent's side.
         pending = None
-        if match.get("drawOfferSide") and match["drawOfferSide"] != color:
+        if (kind is None or kind == "draw") and match.get("drawOfferSide") and match["drawOfferSide"] != color:
             if match["status"] != "playing":
                 match["drawOfferSide"] = None
                 raise ValueError("match finished")
             pending = "draw"
-        elif match.get("rematchOfferSide") and match["rematchOfferSide"] != color:
+        elif (kind is None or kind == "takeback") and match.get("takebackOfferSide") and match["takebackOfferSide"] != color:
+            if match["status"] != "playing":
+                match["takebackOfferSide"] = None
+                raise ValueError("match finished")
+            pending = "takeback"
+        elif (kind is None or kind == "rematch") and match.get("rematchOfferSide") and match["rematchOfferSide"] != color:
             if match["status"] != "finished":
                 raise ValueError("rematch only after game over")
             pending = "rematch"
         if pending is None:
             raise ValueError("no pending offer")
+
         offer_kind = pending
         side = color
         rating_changes: dict[tuple[str, str], dict[str, float]] = {}
@@ -893,6 +1502,8 @@ def respond_offer(self: "PlayService", user: dict[str, Any], match_id: str, acce
         if not accept:
             if offer_kind == "draw":
                 match["drawOfferSide"] = None
+            elif offer_kind == "takeback":
+                match["takebackOfferSide"] = None
             elif offer_kind == "rematch":
                 match["rematchOfferSide"] = None
         else:
@@ -900,9 +1511,17 @@ def respond_offer(self: "PlayService", user: dict[str, Any], match_id: str, acce
                 match["status"] = "finished"
                 match["result"] = {"kind": "draw", "reason": "agreement"}
                 match["drawOfferSide"] = None
+                match["takebackOfferSide"] = None
                 self._track_finished_locked(match)
                 rating_changes = self._apply_rating(match, {"kind": "draw", "reason": "agreement"})
                 clocks_copy = dict(match["clocks"])
+            elif offer_kind == "takeback":
+                offerer_side = match["takebackOfferSide"]
+                parts = rec["fen"].split()
+                side_to_move = "w" if (len(parts) > 1 and parts[1] == "w") else "b"
+                plies = 1 if offerer_side != side_to_move else 2
+                _apply_takeback_locked(rec, plies)
+                takeback_payload = (dict(match), [dict(m) for m in rec["moves"]])
             elif offer_kind == "rematch":
                 match["rematchOfferSide"] = None
                 new_match, new_rec = _build_rematch_record(match)
@@ -915,9 +1534,62 @@ def respond_offer(self: "PlayService", user: dict[str, Any], match_id: str, acce
     if offer_kind == "draw" and accept:
         metrics.play_match_finished()
         self._emit({"type": "match.finish", "matchId": match_id, "result": {"kind": "draw", "reason": "agreement"}, "clocks": clocks_copy})
+    if takeback_payload is not None:
+        match_copy, moves_copy = takeback_payload
+        self._emit({
+            "type": "match.takeback",
+            "matchId": match_id,
+            "match": match_copy,
+            "moves": moves_copy,
+        })
     if new_match_copy is not None:
         metrics.play_match_started()
         self._emit({"type": "match.paired", "match": new_match_copy})
+
+
+def add_time(
+    self: "PlayService",
+    user: dict[str, Any],
+    match_id: str,
+    ms: int = _ADD_TIME_MS,
+) -> dict[str, Any]:
+    grant_ms = _parse_int_bound(ms, "ms", 1000, 60_000)
+    with self._lock:
+        rec = self._records.get(match_id)
+        if rec is None:
+            raise KeyError("match not found")
+        match = rec["match"]
+        color = self._user_color(match, user["id"])
+        if color is None:
+            raise PermissionError("not a participant")
+        if match["status"] != "playing":
+            raise ValueError("match finished")
+        if match["timeControl"]["baseSeconds"] <= 0:
+            raise ValueError("cannot add time to an untimed match")
+        grants = int(rec.get("addTimeCount", 0))
+        if grants >= _MAX_ADD_TIME_GRANTS:
+            raise ValueError("maximum time grants reached")
+        if color == "w":
+            match["clocks"]["blackMs"] = int(match["clocks"]["blackMs"]) + grant_ms
+        else:
+            match["clocks"]["whiteMs"] = int(match["clocks"]["whiteMs"]) + grant_ms
+        rec["addTimeCount"] = grants + 1
+        self._commit(matches={match_id: rec})
+        clocks_copy = dict(match["clocks"])
+        remaining = _MAX_ADD_TIME_GRANTS - rec["addTimeCount"]
+    self._emit({
+        "type": "match.clock",
+        "matchId": match_id,
+        "clocks": clocks_copy,
+        "addedBy": color,
+        "addedMs": grant_ms,
+    })
+    return {
+        "clocks": clocks_copy,
+        "addedBy": color,
+        "addedMs": grant_ms,
+        "grantsRemaining": remaining,
+    }
 
 
 def abort(self: "PlayService", user: dict[str, Any], match_id: str) -> dict[str, Any]:
@@ -937,6 +1609,8 @@ def abort(self: "PlayService", user: dict[str, Any], match_id: str) -> dict[str,
         match["status"] = "finished"
         match["result"] = result
         match["drawOfferSide"] = None
+        match["takebackOfferSide"] = None
+        match["takebackOfferSide"] = None
         # Aborted games have no rated effect; still record for history.
         self._track_finished_locked(match)
         self._commit(matches={match_id: rec})
@@ -962,15 +1636,27 @@ def chat(self: "PlayService", user: dict[str, Any], match_id: str, text: str) ->
         if len(rec.get("chat", [])) >= _MAX_CHAT_MESSAGES:
             raise ValueError("chat message limit reached")
         side = color
-        message = {"side": side, "text": clean, "at": _now_ms()}
+        now = _now_ms()
+        sender_id = user["id"]
+        sender_name = user.get("name") or sender_id
+        message = {"side": side, "from": sender_id, "name": sender_name, "text": clean, "at": now, "ts": now}
         rec.setdefault("chat", []).append(message)
         self._commit(matches={match_id: rec})
-    self._emit({"type": "match.chat", "matchId": match_id, "side": side, "text": clean})
-    return {"side": side, "text": clean}
+    self._emit({
+        "type": "match.chat",
+        "matchId": match_id,
+        "side": side,
+        "from": sender_id,
+        "name": sender_name,
+        "text": clean,
+        "ts": now,
+    })
+    return {"side": side, "from": sender_id, "name": sender_name, "text": clean, "ts": now}
 
 
 # Bind mixin-style methods onto PlayService.
 PlayService.offer = offer  # type: ignore[attr-defined]
 PlayService.respond_offer = respond_offer  # type: ignore[attr-defined]
+PlayService.add_time = add_time  # type: ignore[attr-defined]
 PlayService.abort = abort  # type: ignore[attr-defined]
 PlayService.chat = chat  # type: ignore[attr-defined]

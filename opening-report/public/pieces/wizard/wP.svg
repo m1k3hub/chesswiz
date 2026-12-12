@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 45 45">
+  <path
+       style="fill:white;fill-opacity:1;fill-rule:nonzero;stroke:black;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:1"
+       d="M 34.82,41.54 L 34.82,39.75 C 34.82,38.63 33.48,38.18 32.58,38.18 L 32.13,38.18 C 33.25,37.73 33.25,36.16 31.91,35.94 C 28.77,34.71 26.31,32.58 25.86,28.21 L 25.86,26.87 C 28.77,26.76 29.22,25.52 26.98,24.85 C 26.08,24.63 25.86,24.63 25.41,24.29 C 19.14,24.63 18.92,24.63 18.02,24.85 C 15.78,25.52 16.23,26.76 19.14,26.87 L 19.14,28.21 C 18.69,32.58 16.23,34.71 13.09,35.94 C 11.75,36.16 11.75,37.73 12.87,38.18 L 12.42,38.18 C 11.52,38.18 10.18,38.63 10.18,39.75 L 10.18,41.54 Z" />
+    <path
+       style="fill:white;fill-opacity:1;fill-rule:nonzero;stroke:black;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:1"
+       d="M 28.32,18.58 A 5.82,5.82 0 1 1 16.68,18.58 A 5.82,5.82 0 1 1 28.32,18.58 Z" />
+    <path
+       style="fill:none;stroke:black;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:1"
+       d="M 12.87,38.18 C 17.68,37.73 27.32,37.73 32.13,38.18" />
+    <path
+       style="fill:none;stroke:black;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:1"
+       d="M 19.14,26.87 C 20.82,26.64 24.18,26.64 25.86,26.87" />
+</svg>

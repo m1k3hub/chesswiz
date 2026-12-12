@@ -604,9 +604,17 @@ export interface PrepLine {
   note: string;
 }
 
-/* ---------- Online play (Phase 0: types only; backend wired in later phases) ---------- */
+/* ---------- Online play (Phase 1 Lichess ICS parity) ---------- */
 
 export type PlayMode = 'analysis' | 'play';
+
+export type AppRoute =
+  | { kind: 'play' }
+  | { kind: 'game'; matchId: string }
+  | { kind: 'challenge'; challengeId: string }
+  | { kind: 'tv' }
+  | { kind: 'analysis' };
+
 export interface BillingStatus {
   active: boolean;
   status: string;
@@ -617,17 +625,28 @@ export interface BillingStatus {
 
 export type PlayVariant = 'standard' | 'chess960';
 
+export type PlayTimeControlKind =
+  | 'unlimited'
+  | 'bullet'
+  | 'blitz'
+  | 'rapid'
+  | 'classical'
+  | 'correspondence';
+
 export interface PlayTimeControl {
-  kind: 'unlimited' | 'rapid' | 'blitz' | 'bullet' | 'correspondence';
+  kind: PlayTimeControlKind;
   baseSeconds: number;      // initial clock, 0 = unlimited
   incrementSeconds: number;  // per-move increment
 }
 
 export interface PlayUser {
-  id: string;        // OIDC subject, or 'guest-<random>' for anonymous
+  id: string;        // OIDC subject, 'guest-<random>', or 'ai-stockfish-L{level}'
   name: string;      // display name; 'Guest-XXXX' for anonymous
   rating: number;    // Glicko-2 rating; provisional default for guests
   title?: string;
+  isGuest?: boolean;
+  isAi?: boolean;
+  aiLevel?: number;
 }
 
 export interface PlaySeek {
@@ -667,6 +686,8 @@ export interface PlayMatch {
   clockUpdatedAt: number;   // epoch ms of clock snapshot
   drawOfferSide: 'w' | 'b' | null;
   rematchOfferSide: 'w' | 'b' | null;
+  takebackOfferSide?: 'w' | 'b' | null;
+  spectators?: number;
   /** Mock-only: the tab that arbitrates clocks/timeout. Not part of the wire
    *  contract; the real server handles this server-side. */
   arbiterId?: string;
@@ -701,16 +722,147 @@ export interface PlayMe {
   isGuest: boolean;
 }
 
+export interface PlayPoolJoinPayload {
+  baseSeconds: number;
+  incrementSeconds: number;
+  rated: boolean;
+  variant: PlayVariant;
+}
+
+export type PlayPoolJoinResponse =
+  | { status: 'waiting'; poolKey: string; entryId: string }
+  | { status: 'paired'; match: PlayMatch };
+
+export type PlayChallengeStatus = 'open' | 'accepted' | 'cancelled' | 'expired';
+
+export interface PlayChallengePayload {
+  timeControl: PlayTimeControl;
+  variant: PlayVariant;
+  color: 'random' | 'white' | 'black';
+  rated: boolean;
+  startFen?: string;
+}
+
+export interface PlayChallenge {
+  id: string;
+  url: string;
+  challenger: PlayUser;
+  timeControl: PlayTimeControl;
+  variant: PlayVariant;
+  color: 'random' | 'white' | 'black';
+  rated: boolean;
+  status: PlayChallengeStatus;
+  matchId?: string | null;
+  startFen?: string | null;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface PlayAiPayload {
+  level: number;
+  color: 'random' | 'white' | 'black';
+  variant: PlayVariant;
+  timeControl: PlayTimeControl;
+  startFen?: string;
+}
+
+export interface PlayMatchSummary {
+  id: string;
+  variant: PlayVariant;
+  timeControl: PlayTimeControl;
+  rated: boolean;
+  white: PlayUser;
+  black: PlayUser;
+  status?: PlayMatchState;
+  ply?: number;
+  movesCount?: number;
+  spectators?: number;
+  startedAt?: number;
+  clocks?: { whiteMs: number; blackMs: number };
+  clockUpdatedAt?: number;
+  startFen?: string;
+}
+
+export interface PlayLiveGamesResponse {
+  matches: PlayMatchSummary[];
+  count: number;
+}
+
+export interface PlayTvResponse {
+  match: PlayMatch | null;
+  moves: PlayMove[];
+  spectators: number;
+}
+
+export interface PlayChatMessage {
+  id: string;
+  matchId: string;
+  from?: string;
+  side?: 'w' | 'b';
+  name: string;
+  text: string;
+  ts: number;
+}
+
+export interface ReviewPly {
+  ply: number;
+  san: string;
+  uci: string;
+  fenBefore: string;
+  evalCp: number;
+  mate: number | null;
+  winPct: number;
+  bestMove: string | null;
+  classification: string;
+  cpLoss: number;
+}
+
+export interface ReviewSideSummary {
+  inaccuracies: number;
+  mistakes: number;
+  blunders: number;
+}
+
+export interface ReviewKeyMoment {
+  ply: number;
+  san: string;
+  reason: string;
+  bestMove: string | null;
+}
+
+export interface GameReviewResult {
+  status: 'none' | 'running' | 'complete' | 'error';
+  matchId: string;
+  completed?: number;
+  total?: number;
+  whiteAccuracy?: number;
+  blackAccuracy?: number;
+  whiteAcpl?: number;
+  blackAcpl?: number;
+  summary?: {
+    white: ReviewSideSummary;
+    black: ReviewSideSummary;
+  };
+  plies?: ReviewPly[];
+  keyMoments?: ReviewKeyMoment[];
+  error?: string;
+}
+
 /** Server→client event union for the /api/ws/play channel (and the mock). */
 export type PlayEvent =
   | { type: 'seek.list'; seeks: PlaySeek[] }
   | { type: 'seek.created'; seek: PlaySeek }
   | { type: 'seek.cancelled'; seekId: string }
   | { type: 'match.paired'; match: PlayMatch }
-  | { type: 'match.resync'; match: PlayMatch; moves: PlayMove[] }
+  | { type: 'match.resync'; match: PlayMatch; moves: PlayMove[]; spectators?: number }
   | { type: 'match.move'; matchId: string; move: PlayMove; clocks: PlayMatch['clocks']; clockUpdatedAt: number }
   | { type: 'match.finish'; matchId: string; result: PlayResult; clocks: PlayMatch['clocks'] }
+  | { type: 'match.clock'; matchId: string; clocks: PlayMatch['clocks']; clockUpdatedAt?: number; addedBy?: 'w' | 'b'; addedMs?: number }
+  | { type: 'match.takeback'; matchId: string; match: PlayMatch; moves: PlayMove[] }
+  | { type: 'match.spectators'; matchId: string; count: number }
   | { type: 'match.offer'; matchId: string; offer: 'draw' | 'rematch' | 'takeback'; side: 'w' | 'b' }
   | { type: 'match.offer.response'; matchId: string; offer: 'draw' | 'rematch' | 'takeback'; accepted: boolean; side: 'w' | 'b' }
-  | { type: 'match.chat'; matchId: string; side: 'w' | 'b'; text: string }
+  | { type: 'match.chat'; matchId: string; side?: 'w' | 'b'; from?: string; name?: string; text: string; ts?: number }
+  | { type: 'match.review.progress'; matchId: string; completed: number; total: number }
+  | { type: 'match.review.done'; matchId: string; review: GameReviewResult }
   | { type: 'match.error'; code: string; message: string };

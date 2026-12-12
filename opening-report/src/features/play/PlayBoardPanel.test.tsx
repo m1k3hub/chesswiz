@@ -16,10 +16,20 @@ const mockApi = vi.hoisted(() => ({
   createSeek: vi.fn(),
   cancelSeek: vi.fn(),
   archiveMatch: vi.fn(),
+  offerMatch: vi.fn().mockResolvedValue(undefined),
+  respondOffer: vi.fn().mockResolvedValue(undefined),
+  abortMatch: vi.fn(),
+  resignMatch: vi.fn(),
+  addTime: vi.fn().mockResolvedValue({ clocks: { whiteMs: 180_000, blackMs: 195_000 } }),
+  chatMatch: vi.fn().mockResolvedValue({ side: 'w', name: 'Me', text: 'gg', ts: Date.now() }),
+  getGameReview: vi.fn().mockResolvedValue({ status: 'none', matchId: 'm1' }),
+  startGameReview: vi.fn().mockResolvedValue({ status: 'running', matchId: 'm1', completed: 0, total: 2 }),
+  createAiMatch: vi.fn(),
 }));
 
 vi.mock('@/api/client', () => ({
   createApiClient: () => mockApi,
+  getMatchPgnUrl: (matchId: string) => `/api/play/match/${encodeURIComponent(matchId)}/pgn`,
 }));
 
 import PlayBoardPanel from './PlayBoardPanel';
@@ -124,10 +134,11 @@ describe('PlayBoardPanel, ClockWidget, and SeekLobby regression tests', () => {
     // Board should be reset (0 moves), flipped for Black (h1 top-left), and show new startFen pieces.
     expect(container.querySelectorAll('.move-cell')).toHaveLength(0);
     expect((container.querySelector('.scidb-square') as HTMLElement).dataset.square).toBe('h1');
-    expect(container.querySelector('[data-square="d1"] .scidb-piece.white')?.textContent).toBe('♚');
+    const whiteKingOnD1 = container.querySelector('[data-square="d1"] [data-piece="wK"], [data-square="d1"] .scidb-piece.white');
+    expect(whiteKingOnD1).toBeTruthy();
   });
 
-  it('prevents interaction on finished match boards', () => {
+  it('prevents interaction on finished match boards and keeps post-game Rematch/PGN/Review controls visible', () => {
     useWorkspaceStore.getState().setActiveMatch(
       makeMatch({ status: 'finished', result: { kind: 'resign', winner: 'b' } }),
     );
@@ -135,6 +146,39 @@ describe('PlayBoardPanel, ClockWidget, and SeekLobby regression tests', () => {
     act(() => { (container.querySelector('[data-square="e2"]') as HTMLElement).click(); });
     act(() => { (container.querySelector('[data-square="e4"]') as HTMLElement).click(); });
     expect(container.querySelectorAll('.move-cell')).toHaveLength(0);
+    expect(container.querySelector('.play-result')?.textContent).toContain('resignation');
+    expect(container.querySelector('.match-controls.post-game')).toBeTruthy();
+    expect(container.querySelector('.rematch-btn')).toBeTruthy();
+    expect(container.querySelector('.pgn-download-btn')).toBeTruthy();
+    expect(container.querySelector('.game-review-panel')).toBeTruthy();
+  });
+
+  it('rolls back board moves cleanly when server emits match.takeback', () => {
+    const moves: PlayMove[] = [
+      { ply: 1, san: 'e4', uci: 'e2e4', fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1', clockMsAfter: 179000, latencyMs: 0 },
+      { ply: 2, san: 'e5', uci: 'e7e5', fen: 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', clockMsAfter: 179000, latencyMs: 0 },
+    ];
+    const m = makeMatch({ ply: 2 });
+    useWorkspaceStore.getState().setActiveMatch(m);
+    useWorkspaceStore.getState().setActiveMatchMoves(moves);
+
+    const container = mount(createElement(PlayBoardPanel));
+    expect(container.querySelectorAll('.scidb-move-list .move-cell')).toHaveLength(2);
+
+    act(() => {
+      useWorkspaceStore.getState().applyMatchTakeback({ ...m, ply: 0 }, []);
+    });
+    act(() => {});
+    expect(container.querySelectorAll('.scidb-move-list .move-cell')).toHaveLength(0);
+  });
+
+  it('renders spectator badge and read-only chat for spectators', () => {
+    setAuthoritativePlayUserId('spectator-99');
+    useWorkspaceStore.getState().setActiveMatch(makeMatch({ spectators: 5 }));
+    const container = mount(createElement(PlayBoardPanel));
+    expect(container.querySelector('.spectating-pill')?.textContent).toContain('Spectating');
+    expect(container.querySelector('.spectator-badge')?.textContent).toContain('5');
+    expect(container.querySelector('.match-chat-readonly')).toBeTruthy();
   });
 
   it('does not roll back a local move when WS already confirmed that ply before HTTP error arrived', async () => {

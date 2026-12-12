@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { MockScidbApiClient, ApiError, createApiClient, mergeHeaders } from './client';
+import { MockScidbApiClient, ApiError, createApiClient, mergeHeaders, getMatchPgnUrl } from './client';
 import { setAccessToken } from './auth';
 import { __resetPlayIdentity, getPlayGuestToken, isLocalPlayer } from '@/features/play/playIdentity';
 import type { SearchPayload } from '@/types';
@@ -252,5 +252,79 @@ describe('createApiClient HTTP error handling & signed play identity', () => {
     expect(merged['X-Custom']).toBe('yes');
     expect(merged['accept']).toBe('text/plain');
     expect(merged['Accept']).toBeUndefined();
+  });
+
+  it('calls Phase 1 pool, challenge, AI, add-time, takeback, live/TV, and review endpoints and never masks 4xx/5xx', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method || 'GET';
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method, body });
+      if (url.endsWith('/play/guest')) {
+        return new Response(JSON.stringify({ guestId: 'guest-phase1000001', guestToken: 'guest-phase1000001.sig', name: 'Guest 0001' }), { status: 200 });
+      }
+      if (url.endsWith('/play/pool/join')) {
+        return new Response(JSON.stringify({ status: 'waiting', poolKey: '180+2:standard:casual', entryId: 'e1' }), { status: 200 });
+      }
+      if (url.endsWith('/play/pool/leave')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith('/play/challenge')) {
+        return new Response(JSON.stringify({ id: 'ch1', url: '/challenge/ch1', status: 'open' }), { status: 200 });
+      }
+      if (url.endsWith('/play/challenge/ch1/accept')) {
+        return new Response(JSON.stringify({ detail: 'cannot accept own challenge' }), { status: 400 });
+      }
+      if (url.endsWith('/play/ai')) {
+        return new Response(JSON.stringify({ id: 'm-ai', status: 'playing' }), { status: 200 });
+      }
+      if (url.endsWith('/play/match/m1/add-time')) {
+        return new Response(JSON.stringify({ clocks: { whiteMs: 180_000, blackMs: 195_000 } }), { status: 200 });
+      }
+      if (url.endsWith('/play/match/m1/offer/respond')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith('/play/live')) {
+        return new Response(JSON.stringify({ matches: [], count: 0 }), { status: 200 });
+      }
+      if (url.endsWith('/play/tv')) {
+        return new Response(JSON.stringify({ match: null, moves: [], spectators: 0 }), { status: 200 });
+      }
+      if (url.endsWith('/play/match/m1/review')) {
+        return new Response(JSON.stringify({ status: 'running', matchId: 'm1', completed: 0, total: 10 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const api = createApiClient();
+    const joined = await api.joinPool({ baseSeconds: 180, incrementSeconds: 2, rated: false, variant: 'standard' });
+    expect(joined).toMatchObject({ status: 'waiting', entryId: 'e1' });
+    await expect(api.leavePool()).resolves.toEqual({ ok: true });
+    const ch = await api.createChallenge({
+      timeControl: { kind: 'blitz', baseSeconds: 300, incrementSeconds: 0 },
+      variant: 'standard',
+      color: 'random',
+      rated: false,
+    });
+    expect(ch.id).toBe('ch1');
+    await expect(api.acceptChallenge('ch1')).rejects.toMatchObject({ status: 400, message: 'cannot accept own challenge' });
+    const ai = await api.createAiMatch({
+      level: 4,
+      color: 'white',
+      variant: 'chess960',
+      timeControl: { kind: 'unlimited', baseSeconds: 0, incrementSeconds: 0 },
+    });
+    expect(ai.id).toBe('m-ai');
+    const added = await api.addTime('m1');
+    expect(added.clocks.blackMs).toBe(195_000);
+    await api.respondOffer('m1', true, 'takeback');
+    expect(calls.find((c) => c.url.endsWith('/offer/respond'))?.body).toEqual({ kind: 'takeback', accept: true });
+    await expect(api.listLiveGames()).resolves.toEqual({ matches: [], count: 0 });
+    await expect(api.getTvGame()).resolves.toEqual({ match: null, moves: [], spectators: 0 });
+    const rev = await api.startGameReview('m1');
+    expect(rev.status).toBe('running');
+    expect(getMatchPgnUrl('m1')).toBe('/api/play/match/m1/pgn');
   });
 });

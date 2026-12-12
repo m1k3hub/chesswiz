@@ -25,6 +25,10 @@ export interface PlaySocket {
   readonly isRealTransport: boolean;
   /** Anti-cheat v1 signal (Phase 7): report focus-out during opponent's turn. */
   sendBlur(matchId: string): void;
+  /** Subscribe to live spectator updates for a match (`match.watch`). */
+  watchMatch(matchId: string): void;
+  /** Unsubscribe from spectator updates for a match (`match.unwatch`). */
+  unwatchMatch(matchId: string): void;
   /** Close the connection and cancel any pending reconnect timers. */
   close(): void;
 }
@@ -37,9 +41,14 @@ const FORWARDED_EVENT_TYPES = new Set<PlayEvent['type']>([
   'match.resync',
   'match.move',
   'match.finish',
+  'match.clock',
+  'match.takeback',
+  'match.spectators',
   'match.offer',
   'match.offer.response',
   'match.chat',
+  'match.review.progress',
+  'match.review.done',
   'match.error',
 ]);
 
@@ -84,6 +93,7 @@ class WsPlaySocket implements PlaySocket {
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private connectSeq = 0;
+  private watchedMatches = new Set<string>();
   private readonly requestTicket: () => Promise<PlayWsTicket>;
   private readonly maxReconnectAttempts: number;
   private readonly baseReconnectMs: number;
@@ -164,6 +174,14 @@ class WsPlaySocket implements PlaySocket {
         }
         this.reconnectAttempts = 0;
         this.setConnected(true);
+        // Replay any pending spectator subscriptions across initial connect or reconnect.
+        for (const matchId of this.watchedMatches) {
+          try {
+            ws.send(JSON.stringify({ type: 'match.watch', matchId }));
+          } catch {
+            // Ignore transient send errors.
+          }
+        }
       };
 
       ws.onerror = () => {
@@ -237,10 +255,27 @@ class WsPlaySocket implements PlaySocket {
     }
   }
 
+  watchMatch(matchId: string): void {
+    if (!matchId) return;
+    this.watchedMatches.add(matchId);
+    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify({ type: 'match.watch', matchId }));
+    }
+  }
+
+  unwatchMatch(matchId: string): void {
+    if (!matchId) return;
+    this.watchedMatches.delete(matchId);
+    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify({ type: 'match.unwatch', matchId }));
+    }
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
     this.connectSeq += 1;
+    this.watchedMatches.clear();
     this.clearReconnectTimer();
     const ws = this.socket;
     this.socket = null;
@@ -301,6 +336,14 @@ class MockPlaySocket implements PlaySocket {
 
   sendBlur(): void {
     // No anti-cheat signal in the local mock backend.
+  }
+
+  watchMatch(matchId: string): void {
+    if (matchId) mockPlay.watchMatch(matchId);
+  }
+
+  unwatchMatch(matchId: string): void {
+    if (matchId) mockPlay.unwatchMatch(matchId);
   }
 
   close(): void {

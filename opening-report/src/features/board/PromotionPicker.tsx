@@ -6,10 +6,14 @@
  * used when `mode === 'play'`.
  */
 
+import { useState } from 'react';
+import { getPieceSvgUrl, type PieceSetId } from './boardThemes';
+
 export type PromoPiece = 'q' | 'r' | 'b' | 'n';
 
 export interface PromotionPickerProps {
   color: 'w' | 'b';
+  pieceSet?: PieceSetId;
   onSelect: (piece: PromoPiece) => void;
   onCancel: () => void;
 }
@@ -23,7 +27,14 @@ const GLYPH: Record<PromoPiece, string> = {
 
 const ORDER: PromoPiece[] = ['q', 'r', 'b', 'n'];
 
-export default function PromotionPicker({ color, onSelect, onCancel }: PromotionPickerProps) {
+export default function PromotionPicker({
+  color,
+  pieceSet,
+  onSelect,
+  onCancel,
+}: PromotionPickerProps) {
+  const [imgFailed, setImgFailed] = useState<Record<string, boolean>>({});
+
   return (
     <div
       className="promotion-picker-overlay"
@@ -34,18 +45,34 @@ export default function PromotionPicker({ color, onSelect, onCancel }: Promotion
       <div className="promotion-picker" role="dialog" aria-label="Choose promotion piece">
         <div className="promotion-picker-title">Promote to</div>
         <div className="promotion-picker-choices">
-          {ORDER.map((p) => (
-            <button
-              key={p}
-              className={`promotion-choice ${color === 'w' ? 'white' : 'black'}`}
-              onClick={() => onSelect(p)}
-              aria-label={p}
-            >
-              {GLYPH[p]}
-            </button>
-          ))}
+          {ORDER.map((p) => {
+            const useSvg = Boolean(pieceSet) && !imgFailed[p];
+            return (
+              <button
+                key={p}
+                type="button"
+                className={`promotion-choice ${color === 'w' ? 'white' : 'black'}`}
+                onClick={() => onSelect(p)}
+                aria-label={p}
+              >
+                {useSvg ? (
+                  <img
+                    className="promotion-choice-img"
+                    src={getPieceSvgUrl(pieceSet!, color, p)}
+                    alt=""
+                    draggable={false}
+                    onError={() => setImgFailed((prev) => ({ ...prev, [p]: true }))}
+                  />
+                ) : (
+                  GLYPH[p]
+                )}
+              </button>
+            );
+          })}
         </div>
-        <button className="promotion-cancel" onClick={onCancel}>Cancel</button>
+        <button type="button" className="promotion-cancel" onClick={onCancel}>
+          Cancel
+        </button>
       </div>
     </div>
   );

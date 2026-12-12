@@ -162,4 +162,53 @@ describe('usePlaySocket (Phase 2 mock event stream)', () => {
     });
     expect(useWorkspaceStore.getState().activeMatchMoves).toHaveLength(1);
   });
+
+  it('handles Phase 1 clock grants, takeback, spectators, chat, and review progress/done events', () => {
+    mockPlay.__injectSeek(foreignSeek('s1', userB, 'w'));
+    mountSocket();
+    mockPlay.acceptSeek('s1');
+    const matchId = useWorkspaceStore.getState().activeMatchId!;
+    const currentMatch = useWorkspaceStore.getState().activeMatch!;
+
+    act(() => {
+      mockPlay.__emit({
+        type: 'match.clock',
+        matchId,
+        clocks: { whiteMs: 195_000, blackMs: 180_000 },
+        clockUpdatedAt: Date.now(),
+        addedBy: 'b',
+        addedMs: 15_000,
+      });
+      mockPlay.__emit({ type: 'match.spectators', matchId, count: 9 });
+      mockPlay.__emit({ type: 'match.chat', matchId, from: userB.id, name: 'Bob', text: 'Good luck!', ts: 5000 });
+      mockPlay.__emit({ type: 'match.review.progress', matchId, completed: 3, total: 10 });
+    });
+
+    const state = useWorkspaceStore.getState();
+    expect(state.activeMatch?.clocks.whiteMs).toBe(195_000);
+    expect(state.matchSpectators[matchId]).toBe(9);
+    expect(state.matchChat[matchId]).toHaveLength(1);
+    expect(state.matchChat[matchId][0].text).toBe('Good luck!');
+    expect(state.gameReviews[matchId]).toMatchObject({ status: 'running', completed: 3, total: 10 });
+
+    act(() => {
+      mockPlay.__emit({
+        type: 'match.takeback',
+        matchId,
+        match: { ...currentMatch, ply: 0, clocks: { whiteMs: 180_000, blackMs: 180_000 } },
+        moves: [],
+      });
+      mockPlay.__emit({
+        type: 'match.review.done',
+        matchId,
+        review: { status: 'complete', matchId, whiteAccuracy: 91.2, blackAccuracy: 87.5 },
+      });
+    });
+    expect(useWorkspaceStore.getState().activeMatch?.clocks.whiteMs).toBe(180_000);
+    expect(useWorkspaceStore.getState().takebackVersion).toBeGreaterThan(0);
+    expect(useWorkspaceStore.getState().gameReviews[matchId]).toMatchObject({
+      status: 'complete',
+      whiteAccuracy: 91.2,
+    });
+  });
 });

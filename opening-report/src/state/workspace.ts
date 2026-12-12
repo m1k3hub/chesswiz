@@ -1,6 +1,28 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { GameSummary, SavedWorkingSet, PlayMode, PlaySeek, PlayMatch, PlayMove } from '@/types';
+import type {
+  AppRoute,
+  GameReviewResult,
+  GameSummary,
+  PlayChallenge,
+  PlayChatMessage,
+  PlayMatch,
+  PlayMode,
+  PlayMove,
+  PlaySeek,
+  PlayVariant,
+  SavedWorkingSet,
+} from '@/types';
+
+export interface PoolSearchState {
+  poolKey: string;
+  entryId: string;
+  label: string;
+  baseSeconds: number;
+  incrementSeconds: number;
+  rated: boolean;
+  variant: PlayVariant;
+}
 
 export interface WorkspaceState {
   activeDatabaseId: string;
@@ -12,15 +34,24 @@ export interface WorkspaceState {
   savedWorkingSets: SavedWorkingSet[];
   activeSearchJobId: string | null;
   activeEngineJobId: string | null;
-  // Online play slice (Phase 0: mode flag + volatile fields).
+  // Online play slice (Phase 1 Lichess ICS parity).
   activePlayMode: PlayMode;
+  appRoute: AppRoute;
+  zenMode: boolean;
   activeMatchId: string | null;
+  watchedMatchId: string | null;
   seeks: PlaySeek[];          // open seeks visible to the user
   mySeeks: PlaySeek[];        // this user's open seeks
   activeMatch: PlayMatch | null;
   activeMatchMoves: PlayMove[];   // synced move list for the active match
+  takebackVersion: number;        // incremented on match.takeback to force board rewind
   connected: boolean;          // ws/play connection state
   pendingSeek: PlaySeek | null;
+  poolSearch: PoolSearchState | null;
+  activeChallenge: PlayChallenge | null;
+  matchSpectators: Record<string, number>;
+  matchChat: Record<string, PlayChatMessage[]>;
+  gameReviews: Record<string, GameReviewResult>;
 }
 
 export interface WorkspaceActions {
@@ -37,14 +68,24 @@ export interface WorkspaceActions {
   setActiveSearchJobId(jobId: string | null): void;
   setActiveEngineJobId(jobId: string | null): void;
   setPlayMode(mode: PlayMode): void;
+  setAppRoute(route: AppRoute): void;
+  setZenMode(zen: boolean): void;
   setSeeks(seeks: PlaySeek[]): void;
   upsertSeek(seek: PlaySeek): void;
   removeSeek(id: string): void;
   setActiveMatch(match: PlayMatch | null): void;
+  setWatchedMatchId(matchId: string | null): void;
   patchMatch(patch: Partial<PlayMatch>): void;
   appendActiveMatchMove(move: PlayMove): void;
   setActiveMatchMoves(moves: PlayMove[]): void;
+  applyMatchTakeback(match: PlayMatch, moves: PlayMove[]): void;
   setPlayConnected(connected: boolean): void;
+  setPoolSearch(search: PoolSearchState | null): void;
+  setActiveChallenge(challenge: PlayChallenge | null): void;
+  setMatchSpectators(matchId: string, count: number): void;
+  appendMatchChat(matchId: string, msg: PlayChatMessage): void;
+  clearMatchChat(matchId: string): void;
+  setGameReview(matchId: string, review: GameReviewResult): void;
   reset(): void;
 }
 
@@ -60,14 +101,23 @@ const defaults: WorkspaceState = {
   savedWorkingSets: [],
   activeSearchJobId: null,
   activeEngineJobId: null,
-  activePlayMode: 'analysis',
+  activePlayMode: 'play',
+  appRoute: { kind: 'play' },
+  zenMode: false,
   activeMatchId: null,
+  watchedMatchId: null,
   seeks: [],
   mySeeks: [],
   activeMatch: null,
   activeMatchMoves: [],
+  takebackVersion: 0,
   connected: false,
   pendingSeek: null,
+  poolSearch: null,
+  activeChallenge: null,
+  matchSpectators: {},
+  matchChat: {},
+  gameReviews: {},
 };
 
 export const useWorkspaceStore = create<WorkspaceState & WorkspaceActions>()(
@@ -80,38 +130,48 @@ export const useWorkspaceStore = create<WorkspaceState & WorkspaceActions>()(
       setCurrentFen: (fen) => set({ currentFen: fen }),
       setPendingJobId: (jobId) => set({ pendingJobId: jobId }),
       setWorkingSet: (games) => set({ workingSet: games }),
-    addWorkingSet: (name) => set((state) => ({
-      savedWorkingSets: [
-        ...state.savedWorkingSets,
-        {
-          id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          name: name || `Working set ${state.savedWorkingSets.length + 1}`,
-          games: state.workingSet,
-        },
-      ],
-    })),
-    removeWorkingSet: (id) => set((state) => ({
-      savedWorkingSets: state.savedWorkingSets.filter((ws) => ws.id !== id),
-    })),
-    renameWorkingSet: (id, name) => set((state) => ({
-      savedWorkingSets: state.savedWorkingSets.map((ws) =>
-        ws.id === id ? { ...ws, name } : ws
-      ),
-    })),
-    loadWorkingSet: (id) => {
-      const ws = useWorkspaceStore.getState().savedWorkingSets.find((w) => w.id === id);
-      if (ws) set({ workingSet: ws.games });
-    },
+      addWorkingSet: (name) => set((state) => ({
+        savedWorkingSets: [
+          ...state.savedWorkingSets,
+          {
+            id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            name: name || `Working set ${state.savedWorkingSets.length + 1}`,
+            games: state.workingSet,
+          },
+        ],
+      })),
+      removeWorkingSet: (id) => set((state) => ({
+        savedWorkingSets: state.savedWorkingSets.filter((ws) => ws.id !== id),
+      })),
+      renameWorkingSet: (id, name) => set((state) => ({
+        savedWorkingSets: state.savedWorkingSets.map((ws) =>
+          ws.id === id ? { ...ws, name } : ws
+        ),
+      })),
+      loadWorkingSet: (id) => {
+        const ws = useWorkspaceStore.getState().savedWorkingSets.find((w) => w.id === id);
+        if (ws) set({ workingSet: ws.games });
+      },
       setActiveSearchJobId: (jobId) => set({ activeSearchJobId: jobId }),
       setActiveEngineJobId: (jobId) => set({ activeEngineJobId: jobId }),
       setPlayMode: (mode) => set({ activePlayMode: mode }),
+      setAppRoute: (route) => set({
+        appRoute: route,
+        activePlayMode: route.kind === 'analysis' ? 'analysis' : 'play',
+      }),
+      setZenMode: (zen) => set({ zenMode: zen }),
       setSeeks: (seeks) => set({ seeks }),
       upsertSeek: (seek) => set((state) => {
         const exists = state.seeks.some((s) => s.id === seek.id);
         return { seeks: exists ? state.seeks.map((s) => (s.id === seek.id ? seek : s)) : [...state.seeks, seek] };
       }),
       removeSeek: (id) => set((state) => ({ seeks: state.seeks.filter((s) => s.id !== id) })),
-      setActiveMatch: (match) => set({ activeMatch: match, activeMatchId: match?.id ?? null, activeMatchMoves: [] }),
+      setActiveMatch: (match) => set({
+        activeMatch: match,
+        activeMatchId: match?.id ?? null,
+        activeMatchMoves: [],
+      }),
+      setWatchedMatchId: (matchId) => set({ watchedMatchId: matchId }),
       patchMatch: (patch) => set((state) => ({
         activeMatch: state.activeMatch ? { ...state.activeMatch, ...patch } : state.activeMatch,
       })),
@@ -119,13 +179,41 @@ export const useWorkspaceStore = create<WorkspaceState & WorkspaceActions>()(
         activeMatchMoves: [...state.activeMatchMoves, move],
       })),
       setActiveMatchMoves: (moves) => set({ activeMatchMoves: moves }),
+      applyMatchTakeback: (match, moves) => set((state) => ({
+        activeMatch: { ...match, takebackOfferSide: null },
+        activeMatchId: match.id,
+        activeMatchMoves: [...moves].sort((a, b) => a.ply - b.ply),
+        takebackVersion: state.takebackVersion + 1,
+      })),
       setPlayConnected: (connected) => set({ connected }),
+      setPoolSearch: (poolSearch) => set({ poolSearch }),
+      setActiveChallenge: (activeChallenge) => set({ activeChallenge }),
+      setMatchSpectators: (matchId, count) => set((state) => ({
+        matchSpectators: { ...state.matchSpectators, [matchId]: count },
+        activeMatch:
+          state.activeMatch && state.activeMatch.id === matchId
+            ? { ...state.activeMatch, spectators: count }
+            : state.activeMatch,
+      })),
+      appendMatchChat: (matchId, msg) => set((state) => {
+        const existing = state.matchChat[matchId] ?? [];
+        if (existing.some((m) => m.id === msg.id)) return state;
+        const next = [...existing, msg].slice(-200);
+        return { matchChat: { ...state.matchChat, [matchId]: next } };
+      }),
+      clearMatchChat: (matchId) => set((state) => {
+        const next = { ...state.matchChat };
+        delete next[matchId];
+        return { matchChat: next };
+      }),
+      setGameReview: (matchId, review) => set((state) => ({
+        gameReviews: { ...state.gameReviews, [matchId]: review },
+      })),
       reset: () => set(defaults),
     }),
     {
       name: STORAGE_KEY,
-      // Do not persist volatile play state (matches/seeks are session-only).
-      // activePlayMode is persisted so a deliberate switch to play survives reload.
+      // Do not persist volatile play state (matches/seeks/route/chat are session-only).
       partialize: (state) => ({
         activeDatabaseId: state.activeDatabaseId,
         activeGameId: state.activeGameId,
@@ -136,7 +224,6 @@ export const useWorkspaceStore = create<WorkspaceState & WorkspaceActions>()(
         savedWorkingSets: state.savedWorkingSets,
         activeSearchJobId: state.activeSearchJobId,
         activeEngineJobId: state.activeEngineJobId,
-        activePlayMode: state.activePlayMode,
       }),
     }
   )

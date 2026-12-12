@@ -3,26 +3,48 @@
 Standard chess keeps the existing in-process validator. Chess960 always uses
 Chesswiz through the real Tcl bridge; no mock or standard-rules fallback is
 allowed to masquerade as a Chess960 result.
+
+To prevent head-of-line blocking under concurrent Chess960 / tree requests,
+each running event loop manages a bounded pool (`PLAY_TCL_POOL_SIZE`, default 2)
+of persistent `TclBridge` instances behind an `asyncio.Queue`. Bridges are
+spawned lazily up to the pool limit and reaped automatically on loop close or
+process exit.
 """
 from __future__ import annotations
 
-from play_rules import FILES, MoveResult, make_move, parse_fen, parse_square
-from tcl_bridge import TclBridge
 import asyncio
 import atexit
+from contextlib import asynccontextmanager
 import os
 import signal
 import time
+from typing import Any, Callable
 import weakref
+
+from play_rules import FILES, MoveResult, make_move, parse_fen, parse_square
+from tcl_bridge import TclBridge
 
 
 class NativeRulesUnavailable(RuntimeError):
     pass
 
 
+_POOL_ATTR = "_chesswiz_native_bridge_pool"
 _BRIDGE_ATTR = "_chesswiz_native_bridge"
 _all_bridges: weakref.WeakSet[TclBridge] = weakref.WeakSet()
 _pgid_boxes: list[list[int | None]] = []
+
+DEFAULT_TCL_POOL_SIZE = 2
+MAX_TCL_POOL_SIZE = 16
+
+
+def _pool_size_from_env() -> int:
+    raw = os.environ.get("PLAY_TCL_POOL_SIZE", str(DEFAULT_TCL_POOL_SIZE)).strip()
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_TCL_POOL_SIZE
+    return max(1, min(MAX_TCL_POOL_SIZE, val))
 
 
 def _kill_pgid_box(pgid_box: list[int | None]) -> None:
@@ -57,57 +79,162 @@ def _kill_pgid_box(pgid_box: list[int | None]) -> None:
             pass
 
 
-def _get_bridge() -> TclBridge:
-    loop = asyncio.get_running_loop()
-    bridge = getattr(loop, _BRIDGE_ATTR, None)
-    if bridge is None:
-        bridge = TclBridge()
-        # Attach bridge directly to the loop (no global strong reference to
-        # bridge or loop), hook loop.close() so the subprocess group is reaped
-        # BEFORE asyncio tears down its child watcher (which otherwise holds a
-        # strong reference to loop while waitpid() blocks), and bind a plain
-        # int-holder finalizer as backup.
-        setattr(loop, _BRIDGE_ATTR, bridge)
+def _kill_pgid_boxes(boxes: list[list[int | None]]) -> None:
+    for box in list(boxes):
+        _kill_pgid_box(box)
+
+
+class TclBridgePool:
+    """Bounded pool of persistent `TclBridge` workers backed by `asyncio.Queue`."""
+
+    def __init__(
+        self,
+        size: int | None = None,
+        *,
+        bridge_factory: Callable[[], TclBridge] = TclBridge,
+    ) -> None:
+        self.size = max(1, min(MAX_TCL_POOL_SIZE, int(size if size is not None else _pool_size_from_env())))
+        self._bridge_factory = bridge_factory
+        self._queue: asyncio.Queue[TclBridge] = asyncio.Queue(maxsize=self.size)
+        self._bridges: list[TclBridge] = []
+        self._pgid_boxes: list[list[int | None]] = []
+        self._closed = False
+
+    @property
+    def created_count(self) -> int:
+        return len(self._bridges)
+
+    def _spawn_bridge(self) -> TclBridge:
+        bridge = self._bridge_factory()
+        self._bridges.append(bridge)
         _all_bridges.add(bridge)
-        pgid_box = bridge._pgid_box
-        _pgid_boxes.append(pgid_box)
-        weakref.finalize(loop, _kill_pgid_box, pgid_box)
+        pgid_box = getattr(bridge, "_pgid_box", None)
+        if isinstance(pgid_box, list):
+            self._pgid_boxes.append(pgid_box)
+            _pgid_boxes.append(pgid_box)
+        return bridge
+
+    @asynccontextmanager
+    async def acquire(self):
+        if self._closed:
+            raise NativeRulesUnavailable("Tcl bridge pool is closed")
+        bridge: TclBridge | None = None
+        try:
+            bridge = self._queue.get_nowait()
+        except asyncio.QueueEmpty:
+            if len(self._bridges) < self.size:
+                bridge = self._spawn_bridge()
+            else:
+                bridge = await self._queue.get()
+        try:
+            yield bridge
+        finally:
+            if bridge is not None:
+                if self._closed:
+                    try:
+                        await bridge.aclose()
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        self._queue.put_nowait(bridge)
+                    except asyncio.QueueFull:
+                        pass
+
+    async def aclose(self) -> None:
+        self._closed = True
+        bridges = list(self._bridges)
+        self._bridges.clear()
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        for bridge in bridges:
+            try:
+                await bridge.aclose()
+            except Exception:
+                box = getattr(bridge, "_pgid_box", None)
+                if isinstance(box, list):
+                    _kill_pgid_box(box)
+        for box in list(self._pgid_boxes):
+            _kill_pgid_box(box)
+            try:
+                _pgid_boxes.remove(box)
+            except ValueError:
+                pass
+        self._pgid_boxes.clear()
+
+    def close_sync(self) -> None:
+        self._closed = True
+        for box in list(self._pgid_boxes):
+            _kill_pgid_box(box)
+            try:
+                _pgid_boxes.remove(box)
+            except ValueError:
+                pass
+        self._pgid_boxes.clear()
+        for bridge in self._bridges:
+            bridge._proc = None
+            bridge._stderr_task = None
+        self._bridges.clear()
+
+
+def get_bridge_pool() -> TclBridgePool:
+    """Return the per-event-loop `TclBridgePool`, creating and binding cleanup hooks once."""
+    loop = asyncio.get_running_loop()
+    pool = getattr(loop, _POOL_ATTR, None)
+    if pool is None or pool._closed:
+        pool = TclBridgePool(size=_pool_size_from_env())
+        setattr(loop, _POOL_ATTR, pool)
+        pool_boxes = pool._pgid_boxes
+        weakref.finalize(loop, _kill_pgid_boxes, pool_boxes)
 
         orig_close = loop.close
 
         def _closing_hook() -> None:
-            _kill_pgid_box(pgid_box)
-            try:
-                _pgid_boxes.remove(pgid_box)
-            except ValueError:
-                pass
-            if getattr(loop, _BRIDGE_ATTR, None) is bridge:
+            pool.close_sync()
+            if getattr(loop, _POOL_ATTR, None) is pool:
+                delattr(loop, _POOL_ATTR)
+            if hasattr(loop, _BRIDGE_ATTR):
                 delattr(loop, _BRIDGE_ATTR)
-            bridge._proc = None
-            bridge._stderr_task = None
             orig_close()
 
         try:
             loop.close = _closing_hook  # type: ignore[method-assign]
         except Exception:
             pass
-    return bridge
+    return pool
+
+
+def _get_bridge() -> TclBridge:
+    """Backward-compatible single-bridge accessor backed by the loop pool."""
+    pool = get_bridge_pool()
+    if not pool._bridges:
+        bridge = pool._spawn_bridge()
+        pool._queue.put_nowait(bridge)
+    return pool._bridges[0]
 
 
 async def close_all_bridges() -> None:
-    """Gracefully terminate all live per-loop native bridges."""
+    """Gracefully terminate all live per-loop native bridges and pools."""
+    try:
+        loop = asyncio.get_running_loop()
+        pool = getattr(loop, _POOL_ATTR, None)
+        if pool is not None:
+            await pool.aclose()
+            if getattr(loop, _POOL_ATTR, None) is pool:
+                delattr(loop, _POOL_ATTR)
+        if hasattr(loop, _BRIDGE_ATTR):
+            delattr(loop, _BRIDGE_ATTR)
+    except RuntimeError:
+        pass
     bridges = list(_all_bridges)
     for bridge in bridges:
         try:
             await bridge.aclose()
         except Exception:
             _kill_pgid_box(bridge._pgid_box)
-    try:
-        loop = asyncio.get_running_loop()
-        if hasattr(loop, _BRIDGE_ATTR):
-            delattr(loop, _BRIDGE_ATTR)
-    except RuntimeError:
-        pass
     for box in list(_pgid_boxes):
         _kill_pgid_box(box)
     _pgid_boxes.clear()
@@ -125,12 +252,22 @@ atexit.register(close_all_bridges_sync)
 
 async def chess960_start(index: int | None = None) -> str:
     try:
-        result = await _get_bridge().chess960_start(index)
+        async with get_bridge_pool().acquire() as bridge:
+            result = await bridge.chess960_start(index)
     except Exception as exc:
         raise NativeRulesUnavailable(f"native Chess960 start failed: {exc}") from exc
     if not result or not result.get("fen"):
         raise NativeRulesUnavailable("native Chess960 start is unavailable")
     return result["fen"]
+
+
+async def tree_query(payload: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """Execute a tree query through the pooled persistent TclBridge workers."""
+    try:
+        async with get_bridge_pool().acquire() as bridge:
+            return await bridge.tree_query(payload)
+    except Exception:
+        return None
 
 
 def _native_uci(fen: str, uci: str) -> str:
@@ -190,7 +327,8 @@ async def validate_move(fen: str, uci: str, variant: str) -> MoveResult:
     if variant != "chess960":
         raise ValueError(f"unsupported variant: {variant}")
     try:
-        result = await _get_bridge().position_legal({"fen": fen, "uci": _native_uci(fen, uci), "variant": variant})
+        async with get_bridge_pool().acquire() as bridge:
+            result = await bridge.position_legal({"fen": fen, "uci": _native_uci(fen, uci), "variant": variant})
     except Exception as exc:
         raise NativeRulesUnavailable(f"native Chess960 validation failed: {exc}") from exc
     if result is None:

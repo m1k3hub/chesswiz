@@ -15,13 +15,15 @@ from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.orm import sessionmaker
 
 import config
-from .models import Base, PlayMatch, PlayRating, PlayReview, PlaySeek
+from .models import Base, PlayChallenge, PlayGameReview, PlayMatch, PlayRating, PlayReview, PlaySeek
 
 _PLAY_TABLES = [
     PlaySeek.__table__,
     PlayMatch.__table__,
     PlayRating.__table__,
     PlayReview.__table__,
+    PlayChallenge.__table__,
+    PlayGameReview.__table__,
 ]
 
 DEFAULT_MAX_FINISHED_CACHE = 500
@@ -48,10 +50,12 @@ class PlayStateStore:
         self.database_url = database_url or os.environ.get("PLAY_DATABASE_URL", "")
         self.engine = None
         self._session_factory = None
+        self._mem_challenges: dict[str, dict[str, Any]] = {}
+        self._mem_game_reviews: dict[str, dict[str, Any]] = {}
         if not self.database_url:
             return
         self.engine = create_engine(_sync_url(self.database_url), pool_pre_ping=True)
-        # In production, Alembic owns schema creation/upgrades (migration 0003).
+        # In production, Alembic owns schema creation/upgrades (migrations 0003/0005).
         # Creating tables at import time in production races across workers.
         if not _is_production_env():
             Base.metadata.create_all(self.engine, tables=_PLAY_TABLES)
@@ -69,8 +73,14 @@ class PlayStateStore:
         matches: dict[str, dict] | None = None,
         ratings: dict[tuple[str, str], dict] | None = None,
         reviews: list[dict] | None = None,
+        challenges: dict[str, dict] | None = None,
+        delete_challenges: list[str] | None = None,
     ) -> None:
         if not self.enabled:
+            for cid, ch in (challenges or {}).items():
+                self._mem_challenges[cid] = dict(ch)
+            for cid in delete_challenges or []:
+                self._mem_challenges.pop(cid, None)
             return
         assert self._session_factory is not None
         with self._session_factory.begin() as session:
@@ -108,9 +118,27 @@ class PlayStateStore:
                     reason=entry["reason"],
                     at=entry["at"],
                 ))
+            for challenge_id, payload in (challenges or {}).items():
+                session.merge(PlayChallenge(
+                    id=challenge_id,
+                    challenger_id=payload["challenger"]["id"],
+                    status=payload["status"],
+                    payload=json.dumps(payload, separators=(",", ":")),
+                    expires_at=float(payload["expiresAt"]),
+                ))
+            for challenge_id in delete_challenges or []:
+                row = session.get(PlayChallenge, challenge_id)
+                if row is not None:
+                    session.delete(row)
 
     def load(self, *, max_finished: int = DEFAULT_MAX_FINISHED_CACHE) -> dict[str, Any]:
-        empty = {"seeks": {}, "records": {}, "ratings": {}, "review_queue": []}
+        empty = {
+            "seeks": {},
+            "records": {},
+            "ratings": {},
+            "review_queue": [],
+            "challenges": dict(self._mem_challenges),
+        }
         if not self.enabled:
             return empty
         assert self._session_factory is not None
@@ -147,7 +175,87 @@ class PlayStateStore:
                 {"matchId": row.match_id, "userId": row.user_id, "reason": row.reason, "at": row.at}
                 for row in session.execute(select(PlayReview).order_by(PlayReview.id)).scalars().all()
             ]
-        return {"seeks": seeks, "records": records, "ratings": ratings, "review_queue": review_queue}
+            challenges = {
+                row.id: json.loads(str(row.payload))
+                for row in session.execute(
+                    select(PlayChallenge).order_by(PlayChallenge.created_at.asc(), PlayChallenge.id.asc())
+                ).scalars().all()
+            }
+        return {
+            "seeks": seeks,
+            "records": records,
+            "ratings": ratings,
+            "review_queue": review_queue,
+            "challenges": challenges,
+        }
+
+    def save_challenge(self, challenge: dict[str, Any]) -> None:
+        challenge_id = challenge["id"]
+        if not self.enabled:
+            self._mem_challenges[challenge_id] = dict(challenge)
+            return
+        assert self._session_factory is not None
+        with self._session_factory.begin() as session:
+            session.merge(PlayChallenge(
+                id=challenge_id,
+                challenger_id=challenge["challenger"]["id"],
+                status=challenge["status"],
+                payload=json.dumps(challenge, separators=(",", ":")),
+                expires_at=float(challenge["expiresAt"]),
+            ))
+
+    def delete_challenge(self, challenge_id: str) -> None:
+        if not self.enabled:
+            self._mem_challenges.pop(challenge_id, None)
+            return
+        assert self._session_factory is not None
+        with self._session_factory.begin() as session:
+            row = session.get(PlayChallenge, challenge_id)
+            if row is not None:
+                session.delete(row)
+
+    def load_challenges(self) -> dict[str, dict[str, Any]]:
+        if not self.enabled:
+            return {k: dict(v) for k, v in self._mem_challenges.items()}
+        assert self._session_factory is not None
+        with self._session_factory() as session:
+            return {
+                row.id: json.loads(str(row.payload))
+                for row in session.execute(
+                    select(PlayChallenge).order_by(PlayChallenge.created_at.asc(), PlayChallenge.id.asc())
+                ).scalars().all()
+            }
+
+    def save_game_review(self, match_id: str, status: str, payload: dict[str, Any]) -> None:
+        doc = dict(payload)
+        doc["status"] = status
+        doc.setdefault("matchId", match_id)
+        if not self.enabled:
+            self._mem_game_reviews[match_id] = doc
+            return
+        assert self._session_factory is not None
+        with self._session_factory.begin() as session:
+            session.merge(PlayGameReview(
+                match_id=match_id,
+                status=status,
+                payload_json=json.dumps(doc, separators=(",", ":")),
+            ))
+
+    def get_game_review(self, match_id: str) -> dict[str, Any] | None:
+        if not self.enabled:
+            doc = self._mem_game_reviews.get(match_id)
+            return dict(doc) if doc is not None else None
+        assert self._session_factory is not None
+        with self._session_factory() as session:
+            row = session.get(PlayGameReview, match_id)
+            if row is None:
+                return None
+            doc = json.loads(str(row.payload_json))
+            if isinstance(doc, dict):
+                doc.setdefault("status", row.status)
+                doc.setdefault("matchId", row.match_id)
+                return doc
+            return {"status": row.status, "matchId": row.match_id}
 
     def load_ratings(self) -> dict[tuple[str, str], dict[str, float]]:
         if not self.enabled:
@@ -174,11 +282,13 @@ class PlayStateStore:
                 session.execute(delete(PlayRating))
 
     def reset(self) -> None:
+        self._mem_challenges.clear()
+        self._mem_game_reviews.clear()
         if not self.enabled:
             return
         assert self._session_factory is not None
         with self._session_factory.begin() as session:
-            for model in (PlayReview, PlayRating, PlayMatch, PlaySeek):
+            for model in (PlayGameReview, PlayChallenge, PlayReview, PlayRating, PlayMatch, PlaySeek):
                 session.execute(delete(model))
 
     def ping(self) -> str:

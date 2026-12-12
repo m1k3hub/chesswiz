@@ -49,6 +49,14 @@ import type {
   PlayGuestSession,
   PlayWsTicket,
   PlayMe,
+  PlayPoolJoinPayload,
+  PlayPoolJoinResponse,
+  PlayChallengePayload,
+  PlayChallenge,
+  PlayAiPayload,
+  PlayLiveGamesResponse,
+  PlayTvResponse,
+  GameReviewResult,
   BillingStatus,
 } from '@/types';
 import { authHeaders } from './auth';
@@ -120,12 +128,25 @@ export interface ScidbApiClient {
   getMatchMoves(matchId: string): Promise<PlayMove[]>;
   listMyGames(): Promise<PlayMatch[]>;
   getMyRating(): Promise<{ variant: PlayVariant; timeControl: string; rating: number; rd: number; vol: number }[]>;
-  // Phase 5: offers, abort, chat
+  // Phase 5 & Phase 1 ICS: offers, takeback, +15s, pool, challenges, AI, live/TV, PGN, review, chat
   offerMatch(matchId: string, kind: 'draw' | 'rematch' | 'takeback'): Promise<void>;
-  respondOffer(matchId: string, accept: boolean): Promise<void>;
+  respondOffer(matchId: string, accept: boolean, kind?: 'draw' | 'rematch' | 'takeback'): Promise<void>;
   abortMatch(matchId: string): Promise<PlayResult>;
-  chatMatch(matchId: string, text: string): Promise<{ side: 'w' | 'b'; text: string }>;
+  addTime(matchId: string): Promise<{ clocks: PlayMatch['clocks']; addedMs?: number }>;
+  chatMatch(matchId: string, text: string): Promise<{ side?: 'w' | 'b'; from?: string; name?: string; text: string; ts?: number }>;
   archiveMatch(matchId: string, databaseId: string): Promise<{ jobId: string }>;
+  joinPool(payload: PlayPoolJoinPayload): Promise<PlayPoolJoinResponse>;
+  leavePool(): Promise<{ ok: boolean }>;
+  createChallenge(payload: PlayChallengePayload): Promise<PlayChallenge>;
+  getChallenge(challengeId: string): Promise<PlayChallenge>;
+  acceptChallenge(challengeId: string): Promise<PlayMatch>;
+  cancelChallenge(challengeId: string): Promise<{ ok: boolean }>;
+  createAiMatch(payload: PlayAiPayload): Promise<PlayMatch>;
+  listLiveGames(): Promise<PlayLiveGamesResponse>;
+  getTvGame(): Promise<PlayTvResponse>;
+  getMatchPgn(matchId: string): Promise<string>;
+  startGameReview(matchId: string): Promise<GameReviewResult>;
+  getGameReview(matchId: string): Promise<GameReviewResult>;
   mintPlayGuest(): Promise<PlayGuestSession>;
   createPlayWsTicket(): Promise<PlayWsTicket>;
   getPlayMe(): Promise<PlayMe>;
@@ -538,19 +559,95 @@ export class HttpScidbApiClient implements ScidbApiClient {
     return httpRequest(this.baseUrl, '/play/me/rating');
   }
   offerMatch(matchId: string, kind: 'draw' | 'rematch' | 'takeback'): Promise<void> {
-    return httpRequest<void>(this.baseUrl, `/play/match/${matchId}/offer`, { method: 'POST', body: JSON.stringify({ kind }) });
+    return httpRequest<void>(this.baseUrl, `/play/match/${encodeURIComponent(matchId)}/offer`, {
+      method: 'POST',
+      body: JSON.stringify({ kind }),
+    });
   }
-  respondOffer(matchId: string, accept: boolean): Promise<void> {
-    return httpRequest<void>(this.baseUrl, `/play/match/${matchId}/offer/respond`, { method: 'POST', body: JSON.stringify({ accept }) });
+  respondOffer(matchId: string, accept: boolean, kind?: 'draw' | 'rematch' | 'takeback'): Promise<void> {
+    return httpRequest<void>(this.baseUrl, `/play/match/${encodeURIComponent(matchId)}/offer/respond`, {
+      method: 'POST',
+      body: JSON.stringify(kind ? { kind, accept } : { accept }),
+    });
   }
   abortMatch(matchId: string): Promise<PlayResult> {
-    return httpRequest<PlayResult>(this.baseUrl, `/play/match/${matchId}/abort`, { method: 'POST' });
+    return httpRequest<PlayResult>(this.baseUrl, `/play/match/${encodeURIComponent(matchId)}/abort`, { method: 'POST' });
   }
-  chatMatch(matchId: string, text: string): Promise<{ side: 'w' | 'b'; text: string }> {
-    return httpRequest(this.baseUrl, `/play/match/${matchId}/chat`, { method: 'POST', body: JSON.stringify({ text }) });
+  addTime(matchId: string): Promise<{ clocks: PlayMatch['clocks']; addedMs?: number }> {
+    return httpRequest<{ clocks: PlayMatch['clocks']; addedMs?: number }>(
+      this.baseUrl,
+      `/play/match/${encodeURIComponent(matchId)}/add-time`,
+      { method: 'POST' },
+    );
+  }
+  chatMatch(matchId: string, text: string): Promise<{ side?: 'w' | 'b'; from?: string; name?: string; text: string; ts?: number }> {
+    return httpRequest(this.baseUrl, `/play/match/${encodeURIComponent(matchId)}/chat`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
   }
   archiveMatch(matchId: string, databaseId: string): Promise<{ jobId: string }> {
-    return httpRequest<{ jobId: string }>(this.baseUrl, `/play/match/${matchId}/archive`, { method: 'POST', body: JSON.stringify({ databaseId }) });
+    return httpRequest<{ jobId: string }>(this.baseUrl, `/play/match/${encodeURIComponent(matchId)}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({ databaseId }),
+    });
+  }
+  joinPool(payload: PlayPoolJoinPayload): Promise<PlayPoolJoinResponse> {
+    return httpRequest<PlayPoolJoinResponse>(this.baseUrl, '/play/pool/join', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  leavePool(): Promise<{ ok: boolean }> {
+    return httpRequest<{ ok: boolean }>(this.baseUrl, '/play/pool/leave', {
+      method: 'DELETE',
+    });
+  }
+  createChallenge(payload: PlayChallengePayload): Promise<PlayChallenge> {
+    return httpRequest<PlayChallenge>(this.baseUrl, '/play/challenge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  getChallenge(challengeId: string): Promise<PlayChallenge> {
+    return httpRequest<PlayChallenge>(this.baseUrl, `/play/challenge/${encodeURIComponent(challengeId)}`);
+  }
+  acceptChallenge(challengeId: string): Promise<PlayMatch> {
+    return httpRequest<PlayMatch>(this.baseUrl, `/play/challenge/${encodeURIComponent(challengeId)}/accept`, {
+      method: 'POST',
+    });
+  }
+  cancelChallenge(challengeId: string): Promise<{ ok: boolean }> {
+    return httpRequest<{ ok: boolean }>(this.baseUrl, `/play/challenge/${encodeURIComponent(challengeId)}`, {
+      method: 'DELETE',
+    });
+  }
+  createAiMatch(payload: PlayAiPayload): Promise<PlayMatch> {
+    return httpRequest<PlayMatch>(this.baseUrl, '/play/ai', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  listLiveGames(): Promise<PlayLiveGamesResponse> {
+    return httpRequest<PlayLiveGamesResponse>(this.baseUrl, '/play/live');
+  }
+  getTvGame(): Promise<PlayTvResponse> {
+    return httpRequest<PlayTvResponse>(this.baseUrl, '/play/tv');
+  }
+  async getMatchPgn(matchId: string): Promise<string> {
+    const response = await fetch(`${this.baseUrl}/play/match/${encodeURIComponent(matchId)}/pgn`, {
+      headers: { Accept: 'text/plain', ...(await authHeaders()) },
+    });
+    if (!response.ok) throw await parseApiError(response);
+    return response.text();
+  }
+  startGameReview(matchId: string): Promise<GameReviewResult> {
+    return httpRequest<GameReviewResult>(this.baseUrl, `/play/match/${encodeURIComponent(matchId)}/review`, {
+      method: 'POST',
+    });
+  }
+  getGameReview(matchId: string): Promise<GameReviewResult> {
+    return httpRequest<GameReviewResult>(this.baseUrl, `/play/match/${encodeURIComponent(matchId)}/review`);
   }
   async mintPlayGuest(): Promise<PlayGuestSession> {
     return ensureGuestSession(() => mintPlayGuestDirect(this.baseUrl));
@@ -1416,17 +1513,56 @@ export class MockScidbApiClient implements ScidbApiClient {
   async offerMatch(matchId: string, kind: 'draw' | 'rematch' | 'takeback'): Promise<void> {
     mockPlay.offer(matchId, kind);
   }
-  async respondOffer(matchId: string, accept: boolean): Promise<void> {
-    mockPlay.respondOffer(matchId, accept);
+  async respondOffer(matchId: string, accept: boolean, kind?: 'draw' | 'rematch' | 'takeback'): Promise<void> {
+    mockPlay.respondOffer(matchId, accept, kind);
   }
   async abortMatch(matchId: string): Promise<PlayResult> {
     return mockPlay.abort(matchId);
   }
-  async chatMatch(matchId: string, text: string): Promise<{ side: 'w' | 'b'; text: string }> {
+  async addTime(matchId: string): Promise<{ clocks: PlayMatch['clocks']; addedMs?: number }> {
+    return mockPlay.addTime(matchId);
+  }
+  async chatMatch(matchId: string, text: string): Promise<{ side?: 'w' | 'b'; from?: string; name?: string; text: string; ts?: number }> {
     return mockPlay.chat(matchId, text);
   }
   async archiveMatch(_matchId: string, _databaseId: string): Promise<{ jobId: string }> {
     return { jobId: `mock-archive-${Date.now()}` };
+  }
+  async joinPool(payload: PlayPoolJoinPayload): Promise<PlayPoolJoinResponse> {
+    return mockPlay.joinPool(payload);
+  }
+  async leavePool(): Promise<{ ok: boolean }> {
+    return mockPlay.leavePool();
+  }
+  async createChallenge(payload: PlayChallengePayload): Promise<PlayChallenge> {
+    return mockPlay.createChallenge(payload);
+  }
+  async getChallenge(challengeId: string): Promise<PlayChallenge> {
+    return mockPlay.getChallenge(challengeId);
+  }
+  async acceptChallenge(challengeId: string): Promise<PlayMatch> {
+    return mockPlay.acceptChallenge(challengeId);
+  }
+  async cancelChallenge(challengeId: string): Promise<{ ok: boolean }> {
+    return mockPlay.cancelChallenge(challengeId);
+  }
+  async createAiMatch(payload: PlayAiPayload): Promise<PlayMatch> {
+    return mockPlay.createAiMatch(payload);
+  }
+  async listLiveGames(): Promise<PlayLiveGamesResponse> {
+    return mockPlay.listLiveGames();
+  }
+  async getTvGame(): Promise<PlayTvResponse> {
+    return mockPlay.getTvGame();
+  }
+  async getMatchPgn(matchId: string): Promise<string> {
+    return mockPlay.getMatchPgn(matchId);
+  }
+  async startGameReview(matchId: string): Promise<GameReviewResult> {
+    return mockPlay.startGameReview(matchId);
+  }
+  async getGameReview(matchId: string): Promise<GameReviewResult> {
+    return mockPlay.getGameReview(matchId);
   }
   async mintPlayGuest(): Promise<PlayGuestSession> {
     throw new Error('Play guest minting requires a configured server');
@@ -1457,8 +1593,19 @@ const NO_MOCK_FALLBACK_METHODS = new Set([
   'getPlayMe',
 ]);
 
+export function getApiBaseUrl(): string {
+  return (
+    import.meta.env?.VITE_SCIDB_API_BASE ||
+    (typeof window !== 'undefined' ? window.SCIDB_API_BASE || '/api' : '/api')
+  ).replace(/\/+$/, '');
+}
+
+export function getMatchPgnUrl(matchId: string, baseUrl: string = getApiBaseUrl()): string {
+  return `${baseUrl.replace(/\/+$/, '')}/play/match/${encodeURIComponent(matchId)}/pgn`;
+}
+
 export function createApiClient(): ScidbApiClient {
-  const baseUrl = import.meta.env?.VITE_SCIDB_API_BASE || (typeof window !== 'undefined' ? window.SCIDB_API_BASE || '/api' : '/api');
+  const baseUrl = getApiBaseUrl();
   const http = new HttpScidbApiClient(baseUrl);
   return new Proxy(http, {
     get(target, prop, receiver) {

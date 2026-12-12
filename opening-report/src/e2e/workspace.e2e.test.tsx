@@ -124,7 +124,8 @@ describe('Shell workspace e2e (jsdom)', () => {
     lifecycle.playUnmounts = 0;
     configMock.auth = false;
     configMock.billing = false;
-    useWorkspaceStore.getState().setPlayMode('analysis');
+    window.history.replaceState({}, '', '/');
+    useWorkspaceStore.getState().reset();
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -213,27 +214,54 @@ describe('Shell workspace e2e (jsdom)', () => {
     handlers.forEach(({ evt, h }) => window.removeEventListener(evt, h));
   });
 
-  it('preserves BoardPanel and PlayCenter mounts across Play <-> Analysis toggles', async () => {
+  it('defaults to Play Lobby at / and preserves BoardPanel and PlayCenter mounts across Play <-> TV <-> Analysis toggles', async () => {
     await renderShell();
-    expect(lifecycle.boardMounts).toBe(1);
-    expect(lifecycle.playMounts).toBe(0);
-
-    const playBtn = Array.from(container.querySelectorAll('.top-nav-item')).find((b) => b.textContent === 'Play') as HTMLButtonElement;
-    const workspaceBtn = Array.from(container.querySelectorAll('.top-nav-item')).find((b) => b.textContent === 'Workspace') as HTMLButtonElement;
-    expect(playBtn).toBeTruthy();
-    expect(workspaceBtn).toBeTruthy();
-
-    await act(async () => { playBtn.click(); });
-    await act(async () => {});
     expect(container.querySelector('#main-layout.play-mode')).toBeTruthy();
-    expect(lifecycle.boardUnmounts).toBe(0);
+    expect(lifecycle.boardMounts).toBe(1);
     expect(lifecycle.playMounts).toBe(1);
 
-    await act(async () => { workspaceBtn.click(); });
+    const playBtn = Array.from(container.querySelectorAll('.top-nav-item')).find((b) => b.textContent?.trim() === 'Play') as HTMLButtonElement;
+    const tvBtn = Array.from(container.querySelectorAll('.top-nav-item')).find((b) => b.textContent?.trim() === 'TV') as HTMLButtonElement;
+    const analysisBtn = Array.from(container.querySelectorAll('.top-nav-item')).find((b) => b.textContent?.trim() === 'Analysis') as HTMLButtonElement;
+    expect(playBtn).toBeTruthy();
+    expect(tvBtn).toBeTruthy();
+    expect(analysisBtn).toBeTruthy();
+
+    await act(async () => { analysisBtn.click(); });
     await act(async () => {});
+    expect(window.location.pathname).toBe('/analysis');
     expect(container.querySelector('#main-layout.play-mode')).toBeNull();
     expect(lifecycle.boardUnmounts).toBe(0);
     expect(lifecycle.playUnmounts).toBe(0);
+
+    await act(async () => { tvBtn.click(); });
+    await act(async () => {});
+    expect(window.location.pathname).toBe('/tv');
+    expect(useWorkspaceStore.getState().appRoute).toEqual({ kind: 'tv' });
+    expect(container.querySelector('#main-layout.play-mode')).toBeTruthy();
+
+    await act(async () => { playBtn.click(); });
+    await act(async () => {});
+    expect(window.location.pathname).toBe('/');
+    expect(useWorkspaceStore.getState().appRoute).toEqual({ kind: 'play' });
+    expect(lifecycle.boardUnmounts).toBe(0);
+    expect(lifecycle.playUnmounts).toBe(0);
+  });
+
+  it('respects direct SPA paths /analysis, /challenge/:id, and /game/:id on mount and popstate', async () => {
+    window.history.replaceState({}, '', '/analysis');
+    await renderShell();
+    expect(container.querySelector('#main-layout.play-mode')).toBeNull();
+    expect(useWorkspaceStore.getState().appRoute).toEqual({ kind: 'analysis' });
+
+    window.history.pushState({}, '', '/challenge/ch-abc');
+    await act(async () => { window.dispatchEvent(new PopStateEvent('popstate')); });
+    expect(useWorkspaceStore.getState().appRoute).toEqual({ kind: 'challenge', challengeId: 'ch-abc' });
+    expect(container.querySelector('#main-layout.play-mode')).toBeTruthy();
+
+    window.history.pushState({}, '', '/game/match-42');
+    await act(async () => { window.dispatchEvent(new PopStateEvent('popstate')); });
+    expect(useWorkspaceStore.getState().appRoute).toEqual({ kind: 'game', matchId: 'match-42' });
   });
 
   it('hides BillingControl when billing is enabled without auth enabled and displays Chesswiz public beta branding', async () => {

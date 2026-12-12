@@ -21,12 +21,38 @@ describe('Workspace state', () => {
   });
 });
 
-describe('Play mode (Phase 0)', () => {
-  it('defaults to analysis mode', () => {
-    expect(useWorkspaceStore.getState().activePlayMode).toBe('analysis');
+describe('Play mode (Phase 1 Lichess default)', () => {
+  it('defaults to play mode on root route with empty volatile state', () => {
+    useWorkspaceStore.getState().reset();
+    expect(useWorkspaceStore.getState().activePlayMode).toBe('play');
+    expect(useWorkspaceStore.getState().appRoute).toEqual({ kind: 'play' });
     expect(useWorkspaceStore.getState().activeMatch).toBeNull();
     expect(useWorkspaceStore.getState().seeks).toEqual([]);
     expect(useWorkspaceStore.getState().connected).toBe(false);
+    expect(useWorkspaceStore.getState().zenMode).toBe(false);
+  });
+
+  it('tracks route changes, Zen mode, spectators, chat, takeback, and game review', () => {
+    const store = useWorkspaceStore.getState();
+    store.setAppRoute({ kind: 'analysis' });
+    expect(useWorkspaceStore.getState().activePlayMode).toBe('analysis');
+    store.setAppRoute({ kind: 'tv' });
+    expect(useWorkspaceStore.getState().activePlayMode).toBe('play');
+    expect(useWorkspaceStore.getState().appRoute).toEqual({ kind: 'tv' });
+
+    store.setZenMode(true);
+    expect(useWorkspaceStore.getState().zenMode).toBe(true);
+    store.setZenMode(false);
+
+    store.setMatchSpectators('m1', 7);
+    expect(useWorkspaceStore.getState().matchSpectators['m1']).toBe(7);
+
+    store.appendMatchChat('m1', { id: 'c1', matchId: 'm1', name: 'Alice', text: 'glhf', ts: 1000 });
+    store.appendMatchChat('m1', { id: 'c1', matchId: 'm1', name: 'Alice', text: 'glhf', ts: 1000 });
+    expect(useWorkspaceStore.getState().matchChat['m1']).toHaveLength(1);
+
+    store.setGameReview('m1', { status: 'running', matchId: 'm1', completed: 4, total: 20 });
+    expect(useWorkspaceStore.getState().gameReviews['m1']?.completed).toBe(4);
   });
 
   it('switches to play mode via setPlayMode', () => {

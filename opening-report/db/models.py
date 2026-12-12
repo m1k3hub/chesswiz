@@ -175,6 +175,26 @@ class PlayReview(Base):
     at = Column(Float, nullable=False)
 
 
+class PlayChallenge(Base):
+    __tablename__ = "play_challenges"
+
+    id = Column(String(64), primary_key=True)
+    challenger_id = Column(String(128), nullable=False, index=True)
+    status = Column(String(16), nullable=False, index=True)
+    payload = Column(Text, nullable=False)
+    expires_at = Column(Float, nullable=False, index=True)
+    created_at = Column(DateTime, server_default=func.now())
+
+
+class PlayGameReview(Base):
+    __tablename__ = "play_game_reviews"
+
+    match_id = Column(String(64), primary_key=True)
+    status = Column(String(16), nullable=False, index=True)
+    payload_json = Column(Text, nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
 class Subscription(Base):
     __tablename__ = "subscriptions"
 

@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createElement } from 'react';
 import MatchControls from './MatchControls';
 import { mockPlay, __resetMockPlay } from './mockPlayBackend';
+import { __resetPlayIdentity, setAuthoritativePlayUserId } from './playIdentity';
 import type { PlayMatch, PlayUser } from '@/types';
 
 const userA: PlayUser = { id: 'userA', name: 'Alice', rating: 1500 };
@@ -30,29 +31,11 @@ async function click(container: HTMLElement, text: string) {
   for (let i = 0; i < 3; i++) await act(async () => {});
 }
 
-function makeMatch(overrides: Partial<PlayMatch> = {}): PlayMatch {
-  return {
-    id: 'm1',
-    variant: 'standard',
-    timeControl: { kind: 'blitz', baseSeconds: 180, incrementSeconds: 2 },
-    rated: false,
-    white: userB,
-    black: userA,
-    startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
-    ply: 0,
-    status: 'playing',
-    result: null,
-    clocks: { whiteMs: 180000, blackMs: 180000 },
-    clockUpdatedAt: Date.now(),
-    drawOfferSide: null,
-    rematchOfferSide: null,
-    ...overrides,
-  };
-}
-
 let origConfirm: typeof window.confirm;
 beforeEach(() => {
   __resetMockPlay();
+  __resetPlayIdentity();
+  setAuthoritativePlayUserId(userA.id);
   mockPlay.__setMe(userA);
   origConfirm = window.confirm;
   window.confirm = () => true;
@@ -61,6 +44,7 @@ afterEach(() => {
   if (currentRoot) act(() => { currentRoot!.unmount(); });
   currentRoot = null;
   document.body.innerHTML = '';
+  __resetPlayIdentity();
   window.confirm = origConfirm;
 });
 
@@ -108,8 +92,62 @@ describe('MatchControls (Phase 5)', () => {
     expect(mockPlay.getMatch(match.id)?.result).toEqual({ kind: 'resign', winner: 'w' });
   });
 
-  it('renders nothing when the match is finished', () => {
-    const container = render(createElement(MatchControls, { match: makeMatch({ status: 'finished' }) }));
-    expect(container.querySelector('.match-controls')).toBeNull();
+  it('keeps post-game Rematch, New Opponent, Computer Analysis, and Download PGN mounted when finished', async () => {
+    const match = setupMatch();
+    mockPlay.resign(match.id);
+    const finishedMatch = { ...mockPlay.getMatch(match.id)! };
+    const container = render(createElement(MatchControls, {
+      match: finishedMatch,
+      onRequestReview: () => {},
+    }));
+    expect(container.querySelector('.match-controls.post-game')).toBeTruthy();
+    expect(container.textContent).toContain('Rematch');
+    expect(container.textContent).toContain('New Opponent');
+    expect(container.textContent).toContain('Computer Analysis');
+    const pgnLink = container.querySelector('a.pgn-download-btn') as HTMLAnchorElement;
+    expect(pgnLink).toBeTruthy();
+    expect(pgnLink.getAttribute('href')).toContain(`/play/match/${match.id}/pgn`);
+
+    await click(container, 'Rematch');
+    expect(mockPlay.getMatch(match.id)?.rematchOfferSide).toBe('b');
+  });
+
+  it('shows Accept/Decline banner when opponent offers rematch on finished match', async () => {
+    const match = setupMatch();
+    mockPlay.resign(match.id);
+    mockPlay.getMatch(match.id)!.rematchOfferSide = 'w';
+    const container = render(createElement(MatchControls, {
+      match: { ...mockPlay.getMatch(match.id)!, rematchOfferSide: 'w' },
+    }));
+    expect(container.textContent).toContain('Opponent offers rematch');
+    await click(container, 'Decline');
+    expect(mockPlay.getMatch(match.id)?.rematchOfferSide).toBeNull();
+  });
+
+  it('gives +15s to opponent clock and proposes/accepts casual takeback', async () => {
+    const match = setupMatch();
+    // White plays 1. e4 so ply >= 1 for takeback.
+    mockPlay.__setMe(userB);
+    mockPlay.submitMove(match.id, 'e2e4');
+    mockPlay.__setMe(userA);
+    const whiteBefore = mockPlay.getMatch(match.id)!.clocks.whiteMs;
+
+    const container = render(createElement(MatchControls, { match: { ...mockPlay.getMatch(match.id)! } }));
+    await click(container, '+15s');
+    expect(mockPlay.getMatch(match.id)!.clocks.whiteMs).toBeGreaterThanOrEqual(whiteBefore + 15_000);
+
+    await click(container, 'Takeback');
+    expect(mockPlay.getMatch(match.id)?.takebackOfferSide).toBe('b');
+
+    // Opponent (White) sees the takeback prompt and accepts -> rolls back 1 ply.
+    setAuthoritativePlayUserId(userB.id);
+    mockPlay.__setMe(userB);
+    const oppContainer = render(createElement(MatchControls, {
+      match: { ...mockPlay.getMatch(match.id)!, takebackOfferSide: 'b' },
+    }));
+    expect(oppContainer.textContent).toContain('Opponent offers takeback');
+    await click(oppContainer, 'Accept');
+    expect(mockPlay.getMatch(match.id)?.ply).toBe(0);
+    expect(mockPlay.getMatchMoves(match.id)).toHaveLength(0);
   });
 });
