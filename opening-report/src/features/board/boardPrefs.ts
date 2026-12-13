@@ -20,7 +20,10 @@ export interface BoardPreferences {
   confirmMove: boolean;
   premoveEnabled: boolean;
   zenMode: boolean;
+  animatePieces: boolean;
 }
+
+export type BoardPrefs = BoardPreferences;
 
 export const BOARD_PREFS_STORAGE_KEY = 'chesswiz.boardPrefs.v1';
 
@@ -32,6 +35,7 @@ export const DEFAULT_BOARD_PREFS: BoardPreferences = {
   confirmMove: false,
   premoveEnabled: true,
   zenMode: false,
+  animatePieces: true,
 };
 
 function sanitizePrefs(raw: unknown): BoardPreferences {
@@ -66,6 +70,10 @@ function sanitizePrefs(raw: unknown): BoardPreferences {
       typeof obj.zenMode === 'boolean'
         ? obj.zenMode
         : DEFAULT_BOARD_PREFS.zenMode,
+    animatePieces:
+      typeof obj.animatePieces === 'boolean'
+        ? obj.animatePieces
+        : DEFAULT_BOARD_PREFS.animatePieces,
   };
 }
 

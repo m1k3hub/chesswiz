@@ -750,4 +750,336 @@ describe('Header Phase 4 navigation & MOD link', () => {
     clickButtonByText(container, 'Moderation');
     expect(onNavigatePath).toHaveBeenCalledWith('/mod');
   });
+
+  it('exposes Learn menu (Board Editor -> /editor, Puzzle Racer -> /puzzles/racer) and live Inbox unread badge', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/auth/me')) {
+          return Promise.resolve(
+            jsonResponse({
+              authenticated: true,
+              user: { ...alice, bio: '', country: null, createdAt: 1, lastSeenAt: 1 },
+              csrfToken: 'phase5-csrf-token-88',
+            }),
+          );
+        }
+        if (url.includes('/inbox/unread-count')) {
+          return Promise.resolve(jsonResponse({ unread: 2 }));
+        }
+        return Promise.resolve(jsonResponse({ challenges: [] }));
+      }),
+    );
+
+    const onNavigatePath = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    await act(async () => {
+      root.render(
+        createElement(
+          AccountProvider,
+          null,
+          createElement(Header, { onOpenAuth: vi.fn(), onNavigatePath }),
+        ),
+      );
+    });
+    await flush(10);
+
+    // Live unread badge hydrated from GET /api/inbox/unread-count
+    const inboxBtn = container.querySelector('[data-testid="header-inbox-btn"]') as HTMLButtonElement;
+    expect(inboxBtn).toBeTruthy();
+    expect(container.querySelector('[data-testid="header-inbox-badge"]')?.textContent).toBe('2');
+
+    // Incoming WS `scidb:inbox-message` increments unread count live
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('scidb:inbox-message', {
+          detail: { message: { id: 'dm-1', senderId: bob.id, senderUsername: bob.username, body: 'Rematch?' } },
+        }),
+      );
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="header-inbox-badge"]')?.textContent).toBe('3');
+
+    // Clicking Inbox navigates to /inbox
+    act(() => {
+      inboxBtn.click();
+    });
+    expect(onNavigatePath).toHaveBeenCalledWith('/inbox');
+
+    // Syncing unread count back to 0 hides the badge
+    await act(async () => {
+      root.render(
+        createElement(
+          AccountProvider,
+          null,
+          createElement(Header, {
+            onOpenAuth: vi.fn(),
+            onNavigatePath,
+            inboxUnreadSync: { count: 0, seq: 1 },
+          }),
+        ),
+      );
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="header-inbox-badge"]')).toBeNull();
+
+    // Learn dropdown includes Board Editor (/editor) and Puzzle Racer (/puzzles/racer)
+    clickButtonByText(container, 'Learn');
+    await flush();
+    expect(container.textContent).toContain('Board Editor');
+    expect(container.textContent).toContain('Puzzle Racer');
+    clickButtonByText(container, 'Board Editor');
+    expect(onNavigatePath).toHaveBeenCalledWith('/editor');
+
+    clickButtonByText(container, 'Learn');
+    await flush();
+    clickButtonByText(container, 'Puzzle Racer');
+    expect(onNavigatePath).toHaveBeenCalledWith('/puzzles/racer');
+  });
+});
+
+describe('Phase 5 Branching Variation-Tree StudyEditor', () => {
+  it('hydrates nested variations & shapes, advances matching existing move without truncating mainline, and saves recursive PGN with [%csl]/[%cal]', async () => {
+    let savedChapter: Record<string, unknown> = {
+      id: 'ch-hyd',
+      studyId: 'st-hyd',
+      orderIndex: 0,
+      name: 'Openings',
+      initialFen: null,
+      orientation: 'white',
+      pgn: '1. e4 e5 (1... c5 2. Nf3) 2. Nf3 *',
+      nodes: [
+        { id: 'n1', ply: 1, san: 'e4', uci: 'e2e4', fen: '', nags: [], comment: '', shapes: [], variations: [] },
+        {
+          id: 'n2',
+          ply: 2,
+          san: 'e5',
+          uci: 'e7e5',
+          fen: '',
+          nags: [],
+          comment: '',
+          shapes: [{ brush: 'green', orig: 'e5' }],
+          variations: [
+            [
+              {
+                id: 'v1',
+                ply: 2,
+                san: 'c5',
+                comment: 'Sicilian',
+                nags: [5],
+                shapes: [{ brush: 'red', orig: 'c7', dest: 'c5' }],
+                variations: [],
+              },
+              { id: 'v2', ply: 3, san: 'Nf3', comment: '', nags: [], shapes: [], variations: [] },
+            ],
+          ],
+        },
+        { id: 'n3', ply: 3, san: 'Nf3', uci: 'g1f3', fen: '', nags: [], comment: '', shapes: [], variations: [] },
+      ],
+    };
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/studies/st-hyd') && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve(
+          jsonResponse({
+            study: {
+              id: 'st-hyd',
+              name: 'Prep',
+              description: '',
+              ownerId: alice.id,
+              ownerUsername: alice.username,
+              visibility: 'public',
+              isOwner: true,
+              chapters: [savedChapter],
+            },
+          }),
+        );
+      }
+      if (url.endsWith('/api/studies/st-hyd/chapters/ch-hyd') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body));
+        savedChapter = { ...savedChapter, ...body };
+        return Promise.resolve(jsonResponse({ chapter: savedChapter }));
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const container = await mount(
+      createElement(StudiesPage, { studyId: 'st-hyd', currentUser: alice, onNavigate: vi.fn(), onOpenAuth: vi.fn() }),
+    );
+
+    // Hydrated variation renders cleanly with ( 1… c5!? Sicilian 2. Nf3 )
+    const varBlock = container.querySelector('.study-variation-line') as HTMLElement;
+    expect(varBlock).toBeTruthy();
+    expect(varBlock.textContent).toContain('c5');
+    expect(varBlock.textContent).toContain('!?');
+    expect(varBlock.textContent).toContain('Sicilian');
+    expect(varBlock.textContent).toContain('Nf3');
+
+    // Jump back to ply 1 (1. e4) and play the EXISTING mainline move 1... e5 -> must advance without losing 2. Nf3
+    act(() => {
+      (container.querySelector('button[data-ply="1"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    act(() => {
+      (container.querySelector('[data-square="e7"]') as HTMLElement).click();
+    });
+    act(() => {
+      (container.querySelector('[data-square="e5"]') as HTMLElement).click();
+    });
+    await flush();
+
+    // Mainline still has ply 3 (Nf3) and selected ply 2 shows its hydrated green circle on e5
+    expect(container.querySelector('button[data-ply="3"]')?.textContent).toContain('Nf3');
+    expect(container.textContent).toContain('● e5');
+
+    // Add a blue circle on d4, then Save Chapter and inspect recursive PGN + shapes payload
+    setFieldValue(container.querySelector('select[aria-label="Shape color"]') as HTMLSelectElement, 'blue');
+    setFieldValue(container.querySelector('input[aria-label="Shape from square"]') as HTMLInputElement, 'd4');
+    clickButtonByText(container, '+ Shape');
+    await flush();
+    expect(container.textContent).toContain('● d4');
+
+    clickButtonByText(container, 'Save Chapter');
+    await flush();
+
+    const patchCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH');
+    expect(patchCall).toBeTruthy();
+    const patchBody = JSON.parse(String((patchCall![1] as RequestInit).body));
+    expect(patchBody.pgn).toContain('[%csl Ge5,Bd4]');
+    expect(patchBody.pgn).toContain('( 1... c5 $5 {[%cal Rc7c5] Sicilian} 2. Nf3 )');
+    expect(patchBody.pgn).toContain('2. Nf3 *');
+  });
+
+  it('branches an alternative move into a sub-variation, appends inside it, saves recursive nodes/shapes, promotes to mainline, and deletes variations', async () => {
+    let savedChapter: Record<string, unknown> = {
+      id: 'ch-1',
+      studyId: 'st-var',
+      orderIndex: 0,
+      name: 'King Pawn',
+      initialFen: null,
+      orientation: 'white',
+      pgn: '1. e4 e5 2. Nf3 *',
+      nodes: [
+        { id: 'n1', ply: 1, san: 'e4', uci: 'e2e4', fen: '', nags: [], comment: '', shapes: [], variations: [] },
+        { id: 'n2', ply: 2, san: 'e5', uci: 'e7e5', fen: '', nags: [], comment: '', shapes: [], variations: [] },
+        { id: 'n3', ply: 3, san: 'Nf3', uci: 'g1f3', fen: '', nags: [], comment: '', shapes: [], variations: [] },
+      ],
+    };
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/studies/st-var') && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve(
+          jsonResponse({
+            study: {
+              id: 'st-var',
+              name: 'Branching Lab',
+              description: 'Variations test',
+              ownerId: alice.id,
+              ownerUsername: alice.username,
+              visibility: 'public',
+              isOwner: true,
+              chapters: [savedChapter],
+            },
+          }),
+        );
+      }
+      if (url.endsWith('/api/studies/st-var/chapters/ch-1') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body));
+        savedChapter = { ...savedChapter, ...body };
+        return Promise.resolve(jsonResponse({ chapter: savedChapter }));
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const container = await mount(
+      createElement(StudiesPage, { studyId: 'st-var', currentUser: alice, onNavigate: vi.fn(), onOpenAuth: vi.fn() }),
+    );
+
+    const clickSquare = (sq: string) => {
+      const el = container.querySelector(`[data-square="${sq}"]`) as HTMLElement;
+      expect(el, `Expected square ${sq}`).toBeTruthy();
+      act(() => {
+        el.click();
+      });
+    };
+
+    // Jump back to ply 1 (1. e4), where mainline next move is 1... e5
+    const ply1Btn = container.querySelector('button[data-ply="1"]') as HTMLButtonElement;
+    expect(ply1Btn).toBeTruthy();
+    act(() => {
+      ply1Btn.click();
+    });
+    await flush();
+
+    // Play alternative move 1... c5 on the real ChessBoard -> creates sub-variation ( 1... c5 )
+    clickSquare('c7');
+    clickSquare('c5');
+    await flush();
+
+    const varBlock = container.querySelector('.study-variation-line') as HTMLElement;
+    expect(varBlock).toBeTruthy();
+    expect(varBlock.textContent).toContain('(');
+    expect(varBlock.textContent).toContain('c5');
+    expect(varBlock.textContent).toContain(')');
+
+    // Add comment and green arrow e2->e4 on 1... c5
+    setFieldValue(container.querySelector('textarea[aria-label="Move comment"]') as HTMLTextAreaElement, 'Sicilian sideline');
+    setFieldValue(container.querySelector('input[aria-label="Shape from square"]') as HTMLInputElement, 'e2');
+    setFieldValue(container.querySelector('input[aria-label="Shape to square"]') as HTMLInputElement, 'e4');
+    clickButtonByText(container, '+ Shape');
+    await flush();
+    expect(container.textContent).toContain('e2→e4');
+
+    // Play continuation 2. Nf3 inside the variation!
+    clickSquare('g1');
+    clickSquare('f3');
+    await flush();
+    expect(container.querySelector('.study-variation-line')?.textContent).toContain('Nf3');
+
+    // Save Chapter -> verifies recursive nodes + shapes + recursive PGN are sent in PATCH
+    clickButtonByText(container, 'Save Chapter');
+    await flush();
+
+    const patchCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH');
+    expect(patchCall).toBeTruthy();
+    const patchBody = JSON.parse(String((patchCall![1] as RequestInit).body));
+    expect(patchBody.nodes).toHaveLength(3);
+    expect(patchBody.nodes[1].san).toBe('e5');
+    expect(patchBody.nodes[1].variations).toHaveLength(1);
+    expect(patchBody.nodes[1].variations[0][0].san).toBe('c5');
+    expect(patchBody.nodes[1].variations[0][0].comment).toBe('Sicilian sideline');
+    expect(patchBody.nodes[1].variations[0][0].shapes).toEqual([{ brush: 'green', orig: 'e2', dest: 'e4' }]);
+    expect(patchBody.nodes[1].variations[0][1].san).toBe('Nf3');
+    expect(patchBody.pgn).toContain('( 1... c5 {[%cal Ge2e4] Sicilian sideline} 2. Nf3 )');
+
+    // Promote variation (c5) to mainline -> c5 becomes mainline ply 2, e5 becomes variation
+    const promoteBtn = container.querySelector('button[aria-label="Promote variation c5 to mainline"]') as HTMLButtonElement;
+    expect(promoteBtn).toBeTruthy();
+    act(() => {
+      promoteBtn.click();
+    });
+    await flush();
+
+    const mainlinePly2 = container.querySelector('button[data-ply="2"]') as HTMLButtonElement;
+    expect(mainlinePly2?.textContent).toContain('c5');
+    expect(container.querySelector('.study-variation-line')?.textContent).toContain('e5');
+
+    // Delete the e5 variation -> no variations remain
+    const deleteBtn = container.querySelector('button[aria-label="Delete variation e5"]') as HTMLButtonElement;
+    expect(deleteBtn).toBeTruthy();
+    act(() => {
+      deleteBtn.click();
+    });
+    await flush();
+    expect(container.querySelector('.study-variation-line')).toBeNull();
+  });
 });

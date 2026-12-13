@@ -10,7 +10,11 @@
  */
 
 import { getApiBaseUrl } from '@/config';
-import { getCsrfToken, hasAccountSession } from '@/features/play/playIdentity';
+import {
+  getCsrfToken,
+  hasAccountSession,
+  setStoredGuestSession,
+} from '@/features/play/playIdentity';
 
 /* ---------- Shared Types (matching #127 Section 1 & 3) ---------- */
 
@@ -194,6 +198,75 @@ export interface RunLeaderboardResponse {
   entries: RunLeaderboardEntry[];
 }
 
+/* ---------- Phase 5: Multiplayer Puzzle Racer Types ---------- */
+
+export type RaceStatus = 'lobby' | 'countdown' | 'racing' | 'finished';
+
+export interface RacePlayer {
+  userId: string;
+  username: string;
+  score: number;
+  combo: number;
+  puzzleIndex: number;
+  solvedCount: number;
+  mistakes: number;
+  skipped: boolean;
+  isHost: boolean;
+}
+
+export interface RaceSummary {
+  id: string;
+  hostId: string;
+  hostUsername: string;
+  status: RaceStatus;
+  durationSec: number;
+  startsAt: number | null;
+  endsAt: number | null;
+  totalPuzzles: number;
+  players: RacePlayer[];
+  myPlayer?: RacePlayer | null;
+  currentPuzzle?: PuzzlePayload | null;
+  createdAt?: number;
+  isPublic?: boolean;
+}
+
+export interface RaceListResponse {
+  races: RaceSummary[];
+}
+
+export interface RaceDetailResponse {
+  race: RaceSummary;
+  myPlayer?: RacePlayer | null;
+  currentPuzzle?: PuzzlePayload | null;
+}
+
+export interface CreateRaceRequest {
+  durationSec?: number;
+  isPublic?: boolean;
+}
+
+export interface RaceStepRequest {
+  uci: string;
+  plyIndex: number;
+}
+
+export interface RaceStepResponse {
+  correct: boolean;
+  complete: boolean;
+  failed: boolean;
+  replyUci: string | null;
+  replySan?: string | null;
+  fenAfter: string | null;
+  nextPlyIndex: number;
+  nextPuzzle?: PuzzlePayload | null;
+  race: RaceSummary;
+}
+
+export interface RaceSkipResponse {
+  race: RaceSummary;
+  nextPuzzle: PuzzlePayload | null;
+}
+
 export interface PuzzleRequestOptions {
   /** Pass `true` for guests (`!currentUser`), `false` for signed-in users. */
   isGuest?: boolean;
@@ -364,6 +437,20 @@ async function puzzleFetchJson<T>(
     throw new PuzzleApiError(res.status, parsed.message, parsed.code);
   }
 
+  // Persist server-minted guest session headers (e.g. POST /api/puzzles/racer or /join)
+  // so fresh guests retain their host/player identity across subsequent race requests.
+  if (shouldSendGuestToken) {
+    const mintedGuestId = res.headers.get('x-play-guest-id')?.trim();
+    const mintedGuestToken = res.headers.get('x-play-guest-token')?.trim();
+    if (mintedGuestId && mintedGuestToken) {
+      setStoredGuestSession({
+        guestId: mintedGuestId,
+        guestToken: mintedGuestToken,
+        name: `Guest-${mintedGuestId.slice(-4).toUpperCase()}`,
+      });
+    }
+  }
+
   return (await res.json()) as T;
 }
 
@@ -507,6 +594,259 @@ export async function getRunLeaderboard(
   return puzzleFetchJson<RunLeaderboardResponse>(`/puzzles/runs/leaderboard?${qs}`, {
     isGuest: opts.isGuest,
     signal: opts.signal,
+  });
+}
+
+/* ---------- Phase 5: Multiplayer Puzzle Racer API ---------- */
+
+function normalizeRacePlayer(raw: Record<string, unknown>): RacePlayer {
+  return {
+    userId: String(raw.userId ?? raw.user_id ?? ''),
+    username: String(raw.username ?? raw.name ?? 'Player'),
+    score: Number(raw.score ?? 0),
+    combo: Number(raw.combo ?? 0),
+    puzzleIndex: Number(raw.puzzleIndex ?? raw.puzzle_index ?? 0),
+    solvedCount: Number(raw.solvedCount ?? raw.solved_count ?? 0),
+    mistakes: Number(raw.mistakes ?? 0),
+    skipped: Boolean(raw.skipped),
+    isHost: Boolean(raw.isHost ?? raw.is_host),
+  };
+}
+
+export function normalizeRaceSummary(raw: Record<string, unknown>): RaceSummary {
+  const rawPlayers = raw.players;
+  const playersArr: RacePlayer[] = Array.isArray(rawPlayers)
+    ? rawPlayers
+        .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+        .map(normalizeRacePlayer)
+    : rawPlayers && typeof rawPlayers === 'object'
+      ? Object.values(rawPlayers as Record<string, unknown>)
+          .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+          .map(normalizeRacePlayer)
+      : [];
+
+  const statusRaw = String(raw.status ?? 'lobby');
+  const status: RaceStatus =
+    statusRaw === 'countdown' || statusRaw === 'racing' || statusRaw === 'finished'
+      ? statusRaw
+      : 'lobby';
+
+  const myPlayerRaw = raw.myPlayer ?? raw.my_player;
+  const myPlayer =
+    myPlayerRaw && typeof myPlayerRaw === 'object'
+      ? normalizeRacePlayer(myPlayerRaw as Record<string, unknown>)
+      : myPlayerRaw === null
+        ? null
+        : undefined;
+
+  const currentPuzzleRaw = raw.currentPuzzle ?? raw.current_puzzle;
+  const currentPuzzle =
+    currentPuzzleRaw && typeof currentPuzzleRaw === 'object'
+      ? (currentPuzzleRaw as PuzzlePayload)
+      : currentPuzzleRaw === null
+        ? null
+        : undefined;
+
+  const startsAtRaw = raw.startsAt ?? raw.starts_at;
+  const endsAtRaw = raw.endsAt ?? raw.ends_at;
+
+  return {
+    id: String(raw.id ?? ''),
+    hostId: String(raw.hostId ?? raw.host_id ?? ''),
+    hostUsername: String(raw.hostUsername ?? raw.host_username ?? 'Host'),
+    status,
+    durationSec: Number(raw.durationSec ?? raw.duration_sec ?? 90),
+    startsAt: typeof startsAtRaw === 'number' && Number.isFinite(startsAtRaw) ? startsAtRaw : null,
+    endsAt: typeof endsAtRaw === 'number' && Number.isFinite(endsAtRaw) ? endsAtRaw : null,
+    totalPuzzles: Number(raw.totalPuzzles ?? raw.total_puzzles ?? 60),
+    players: playersArr,
+    ...(myPlayer !== undefined ? { myPlayer } : {}),
+    ...(currentPuzzle !== undefined ? { currentPuzzle } : {}),
+    ...(typeof raw.createdAt === 'number' ? { createdAt: raw.createdAt } : {}),
+    ...(typeof raw.isPublic === 'boolean' ? { isPublic: raw.isPublic } : {}),
+  };
+}
+
+function normalizeRaceDetail(raw: Record<string, unknown>): RaceDetailResponse {
+  const raceRaw =
+    raw.race && typeof raw.race === 'object'
+      ? (raw.race as Record<string, unknown>)
+      : raw;
+  const race = normalizeRaceSummary(raceRaw);
+  const topMyPlayer =
+    raw.myPlayer && typeof raw.myPlayer === 'object'
+      ? normalizeRacePlayer(raw.myPlayer as Record<string, unknown>)
+      : null;
+  const topPuzzle =
+    raw.currentPuzzle && typeof raw.currentPuzzle === 'object'
+      ? (raw.currentPuzzle as PuzzlePayload)
+      : null;
+
+  const myPlayer = race.myPlayer ?? topMyPlayer ?? null;
+  const currentPuzzle =
+    race.currentPuzzle !== undefined ? race.currentPuzzle : topPuzzle;
+
+  race.myPlayer = myPlayer;
+  race.currentPuzzle = currentPuzzle;
+
+  return {
+    race,
+    myPlayer,
+    currentPuzzle,
+  };
+}
+
+export async function listRaces(opts: PuzzleRequestOptions = {}): Promise<RaceListResponse> {
+  const raw = await puzzleFetchJson<{ races?: Array<Record<string, unknown>> }>('/puzzles/racer', {
+    isGuest: opts.isGuest,
+    signal: opts.signal,
+  });
+  const races = Array.isArray(raw.races) ? raw.races.map(normalizeRaceSummary) : [];
+  return { races };
+}
+
+export async function createRace(
+  payload: CreateRaceRequest = { durationSec: 90, isPublic: true },
+  opts: PuzzleRequestOptions = {},
+): Promise<RaceDetailResponse> {
+  const raw = await puzzleFetchJson<Record<string, unknown>>('/puzzles/racer', {
+    method: 'POST',
+    body: payload,
+    isGuest: opts.isGuest,
+    signal: opts.signal,
+  });
+  return normalizeRaceDetail(raw);
+}
+
+export async function getRace(
+  raceId: string,
+  opts: PuzzleRequestOptions = {},
+): Promise<RaceDetailResponse> {
+  const raw = await puzzleFetchJson<Record<string, unknown>>(
+    `/puzzles/racer/${encodeURIComponent(raceId)}`,
+    {
+      isGuest: opts.isGuest,
+      signal: opts.signal,
+    },
+  );
+  return normalizeRaceDetail(raw);
+}
+
+export async function joinRace(
+  raceId: string,
+  opts: PuzzleRequestOptions = {},
+): Promise<RaceDetailResponse> {
+  const raw = await puzzleFetchJson<Record<string, unknown>>(
+    `/puzzles/racer/${encodeURIComponent(raceId)}/join`,
+    {
+      method: 'POST',
+      body: {},
+      isGuest: opts.isGuest,
+      signal: opts.signal,
+    },
+  );
+  return normalizeRaceDetail(raw);
+}
+
+export async function startRace(
+  raceId: string,
+  opts: PuzzleRequestOptions = {},
+): Promise<RaceDetailResponse> {
+  const raw = await puzzleFetchJson<Record<string, unknown>>(
+    `/puzzles/racer/${encodeURIComponent(raceId)}/start`,
+    {
+      method: 'POST',
+      body: {},
+      isGuest: opts.isGuest,
+      signal: opts.signal,
+    },
+  );
+  return normalizeRaceDetail(raw);
+}
+
+export async function submitRaceStep(
+  raceId: string,
+  payload: RaceStepRequest,
+  opts: PuzzleRequestOptions = {},
+): Promise<RaceStepResponse> {
+  const raw = await puzzleFetchJson<Record<string, unknown>>(
+    `/puzzles/racer/${encodeURIComponent(raceId)}/step`,
+    {
+      method: 'POST',
+      body: payload,
+      isGuest: opts.isGuest,
+      signal: opts.signal,
+    },
+  );
+  const race = normalizeRaceSummary((raw.race as Record<string, unknown>) ?? {});
+  const nextPuzzle =
+    raw.nextPuzzle && typeof raw.nextPuzzle === 'object'
+      ? (raw.nextPuzzle as PuzzlePayload)
+      : raw.nextPuzzle === null
+        ? null
+        : undefined;
+  return {
+    correct: Boolean(raw.correct),
+    complete: Boolean(raw.complete),
+    failed: Boolean(raw.failed),
+    replyUci: typeof raw.replyUci === 'string' ? raw.replyUci : null,
+    replySan: typeof raw.replySan === 'string' ? raw.replySan : null,
+    fenAfter: typeof raw.fenAfter === 'string' ? raw.fenAfter : null,
+    nextPlyIndex: Number(raw.nextPlyIndex ?? 0),
+    ...(nextPuzzle !== undefined ? { nextPuzzle } : {}),
+    race,
+  };
+}
+
+export async function skipRacePuzzle(
+  raceId: string,
+  opts: PuzzleRequestOptions = {},
+): Promise<RaceSkipResponse> {
+  const raw = await puzzleFetchJson<Record<string, unknown>>(
+    `/puzzles/racer/${encodeURIComponent(raceId)}/skip`,
+    {
+      method: 'POST',
+      body: {},
+      isGuest: opts.isGuest,
+      signal: opts.signal,
+    },
+  );
+  const race = normalizeRaceSummary((raw.race as Record<string, unknown>) ?? {});
+  const nextPuzzle =
+    raw.nextPuzzle && typeof raw.nextPuzzle === 'object'
+      ? (raw.nextPuzzle as PuzzlePayload)
+      : null;
+  return { race, nextPuzzle };
+}
+
+export async function finishRace(
+  raceId: string,
+  opts: PuzzleRequestOptions = {},
+): Promise<RaceDetailResponse> {
+  const raw = await puzzleFetchJson<Record<string, unknown>>(
+    `/puzzles/racer/${encodeURIComponent(raceId)}/finish`,
+    {
+      method: 'POST',
+      body: {},
+      isGuest: opts.isGuest,
+      signal: opts.signal,
+    },
+  );
+  return normalizeRaceDetail(raw);
+}
+
+export function toRaceEpochMs(ts: number | null | undefined): number | null {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return null;
+  return ts < 1_000_000_000_000 ? ts * 1000 : ts;
+}
+
+export function sortRacePlayers(players: readonly RacePlayer[]): RacePlayer[] {
+  return [...players].sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.solvedCount !== a.solvedCount) return b.solvedCount - a.solvedCount;
+    if (b.combo !== a.combo) return b.combo - a.combo;
+    if (a.mistakes !== b.mistakes) return a.mistakes - b.mistakes;
+    return a.username.localeCompare(b.username);
   });
 }
 

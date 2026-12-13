@@ -1149,3 +1149,403 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ==========================================================================
+   Phase 5: Multiplayer Puzzle Racer
+   ========================================================================== */
+
+.racer-active-shell,
+.racer-finished-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+  position: relative;
+}
+
+.racer-open-list,
+.racer-roster-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.racer-open-row,
+.racer-roster-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 5px;
+  border: 1px solid var(--border, #2c3035);
+  background: var(--bg-card, #1d2024);
+  min-width: 0;
+}
+
+.racer-open-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.racer-open-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.racer-open-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-dim, #8e949b);
+}
+
+.racer-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  border: 1px solid var(--border, #2c3035);
+  background: var(--surface, #17191c);
+  color: var(--text-dim, #8e949b);
+}
+
+.racer-status-pill.status-lobby {
+  border-color: var(--accent-green, #4ade80);
+  color: var(--accent-green, #4ade80);
+  background: rgba(74, 222, 128, 0.12);
+}
+
+.racer-status-pill.status-countdown,
+.racer-status-pill.status-racing {
+  border-color: var(--accent, #d6a85b);
+  color: var(--accent, #d6a85b);
+  background: rgba(214, 168, 91, 0.14);
+}
+
+.racer-invite-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.racer-invite-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.racer-invite-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 4px;
+  border: 1px solid var(--border, #2c3035);
+  background: var(--bg-card, #1d2024);
+  color: var(--text, #ece9e1);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.racer-roster-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.racer-host-pill,
+.racer-you-pill,
+.racer-ready-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.racer-host-pill {
+  background: rgba(214, 168, 91, 0.16);
+  border: 1px solid var(--accent, #d6a85b);
+  color: var(--accent, #d6a85b);
+}
+
+.racer-you-pill {
+  background: rgba(124, 166, 216, 0.16);
+  border: 1px solid var(--accent-blue, #7ca6d8);
+  color: var(--accent-blue, #7ca6d8);
+}
+
+.racer-ready-badge {
+  background: rgba(74, 222, 128, 0.14);
+  color: var(--accent-green, #4ade80);
+}
+
+.racer-waiting-note {
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+  color: var(--text-dim, #8e949b);
+}
+
+/* ----- Live Horizontal Race Track ----- */
+
+.racer-track-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.racer-track-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.racer-track-meta {
+  font-size: 12px;
+  color: var(--text-dim, #8e949b);
+  font-variant-numeric: tabular-nums;
+}
+
+.racer-lanes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.racer-lane {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--border, #2c3035);
+  background: var(--bg-card, #1d2024);
+}
+
+.racer-lane.is-self {
+  border-color: var(--accent, #d6a85b);
+}
+
+.racer-lane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.racer-lane-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.racer-lane-rank {
+  font-weight: 700;
+  min-width: 22px;
+}
+
+.racer-lane-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.racer-lane-score {
+  font-size: 14px;
+  color: var(--accent, #d6a85b);
+}
+
+.racer-combo-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid var(--accent-yellow, #fbbf24);
+  color: var(--accent-yellow, #fbbf24);
+}
+
+.racer-combo-pill.hot {
+  background: rgba(74, 222, 128, 0.18);
+  border-color: var(--accent-green, #4ade80);
+  color: var(--accent-green, #4ade80);
+}
+
+.racer-track-bar {
+  position: relative;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--surface, var(--bg-panel, #17191c));
+  border: 1px solid var(--border, #2c3035);
+  overflow: clip;
+}
+
+.racer-track-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(90deg, rgba(98, 153, 36, 0.45), var(--accent, #d6a85b));
+  transition: width 260ms ease;
+}
+
+.racer-track-marker {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 15px;
+  line-height: 1;
+  transition: left 260ms ease;
+  user-select: none;
+}
+
+.racer-track-flag {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 12px;
+  opacity: 0.7;
+  user-select: none;
+}
+
+/* ----- 3-2-1 Countdown Overlay ----- */
+
+.racer-countdown-overlay {
+  display: flex;
+  justify-content: center;
+  padding: 18px 12px;
+}
+
+.racer-countdown-card {
+  width: min(360px, 100%);
+  padding: 24px 20px;
+  border-radius: 10px;
+  border: 2px solid var(--accent, #d6a85b);
+  background: var(--surface, var(--bg-panel, #17191c));
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.racer-countdown-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--text-dim, #8e949b);
+}
+
+.racer-countdown-number {
+  font-size: 64px;
+  font-weight: 900;
+  line-height: 1;
+  color: var(--accent, #d6a85b);
+  font-variant-numeric: tabular-nums;
+  animation: puzzle-flash-bonus 0.45s ease-out both;
+}
+
+.racer-countdown-sub {
+  font-size: 13px;
+  color: var(--text, #ece9e1);
+}
+
+.racer-controls-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ----- Final Podium ----- */
+
+.racer-podium-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}
+
+.racer-podium-card {
+  padding: 16px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #2c3035);
+  background: var(--bg-card, #1d2024);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.racer-podium-card.place-1 {
+  border-color: var(--accent, #d6a85b);
+}
+
+.racer-podium-card.is-self {
+  box-shadow: 0 0 0 1px var(--accent-blue, #7ca6d8);
+}
+
+.racer-podium-medal {
+  font-size: 32px;
+  line-height: 1;
+}
+
+.racer-podium-name {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.racer-podium-score {
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--accent, #d6a85b);
+  font-variant-numeric: tabular-nums;
+}
+
+.racer-podium-sub {
+  font-size: 12px;
+  color: var(--text-dim, #8e949b);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .racer-track-fill,
+  .racer-track-marker,
+  .racer-countdown-number {
+    transition: none;
+    animation: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .racer-invite-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

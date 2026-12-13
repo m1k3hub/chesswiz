@@ -12,6 +12,7 @@ import {
   useCallback,
   useRef,
   useEffect,
+  useLayoutEffect,
   useMemo,
   forwardRef,
   useImperativeHandle,
@@ -82,6 +83,10 @@ export interface ChessBoardHandle {
   jumpToPly: (ply: number | null) => void;
   /** Flip board orientation between White and Black perspective. */
   toggleFlip: () => void;
+  /** Submit a move by SAN (`Nf3`, `O-O`, `e8=Q`), UCI (`e2e4`, `e7e8q`), or Crazyhouse drop (`P@e4`). */
+  submitTextMove: (text: string) => boolean;
+  /** Current board flip orientation (`true` = Black at bottom). */
+  isFlipped: () => boolean;
 }
 
 export interface ChessBoardProps {
@@ -122,6 +127,8 @@ export interface ChessBoardProps {
   onZenModeChange?: (zen: boolean) => void;
   /** Optional callback receiving the imperative board API on mount. */
   onBoardReady?: (api: ChessBoardHandle) => void;
+  /** Optional callback notified whenever board orientation flips. */
+  onFlipChange?: (flipped: boolean) => void;
 }
 
 interface SquareHighlight {
@@ -506,13 +513,142 @@ function computePremoveTargets(
   return targets;
 }
 
-function squareToSvgCenter(square: string, flipped: boolean): { x: number; y: number } | null {
+function squareToDisplayGrid(square: string, flipped: boolean): { col: number; row: number } | null {
   if (!VALID_SQUARE_RE.test(square)) return null;
   const fileIdx = FILES.indexOf(square[0] as (typeof FILES)[number]);
   const rankNum = Number(square[1]);
   const col = flipped ? 7 - fileIdx : fileIdx;
   const row = flipped ? rankNum - 1 : 8 - rankNum;
-  return { x: col * 100 + 50, y: row * 100 + 50 };
+  return { col, row };
+}
+
+function squareToSvgCenter(square: string, flipped: boolean): { x: number; y: number } | null {
+  const grid = squareToDisplayGrid(square, flipped);
+  if (!grid) return null;
+  return { x: grid.col * 100 + 50, y: grid.row * 100 + 50 };
+}
+
+function snapshotBoardMap(chess: Chess): Record<string, string> {
+  const map: Record<string, string> = {};
+  const board = chess.board();
+  for (let br = 0; br < 8; br++) {
+    for (let bc = 0; bc < 8; bc++) {
+      const piece = board[br][bc];
+      if (piece) {
+        map[`${FILES[bc]}${8 - br}`] = `${piece.color}${piece.type.toUpperCase()}`;
+      }
+    }
+  }
+  return map;
+}
+
+function squareManhattan(a: string, b: string): number {
+  return Math.abs(a.charCodeAt(0) - b.charCodeAt(0)) + Math.abs(Number(a[1]) - Number(b[1]));
+}
+
+function isPromotionPair(fromSq: string, fromPiece: string, toSq: string, toPiece: string): boolean {
+  if (fromPiece[0] !== toPiece[0]) return false;
+  const color = fromPiece[0];
+  const fileDiff = Math.abs(fromSq.charCodeAt(0) - toSq.charCodeAt(0));
+  if (fileDiff > 1) return false;
+  const promoRank = color === 'w' ? '8' : '1';
+  const preRank = color === 'w' ? '7' : '2';
+  // Forward promotion: pawn on 7th/2nd -> promoted piece on 8th/1st.
+  if (fromPiece[1] === 'P' && /[QRBN]/.test(toPiece[1]) && fromSq[1] === preRank && toSq[1] === promoRank) {
+    return true;
+  }
+  // Backward history step across promotion: promoted piece on 8th/1st -> pawn on 7th/2nd.
+  if (/[QRBN]/.test(fromPiece[1]) && toPiece[1] === 'P' && fromSq[1] === promoRank && toSq[1] === preRank) {
+    return true;
+  }
+  return false;
+}
+
+function diffSingleMoveSlides(
+  prev: Record<string, string>,
+  next: Record<string, string>,
+): Array<{ from: string; to: string }> {
+  const disappeared: Array<{ sq: string; piece: string }> = [];
+  const appeared: Array<{ sq: string; piece: string }> = [];
+
+  for (const sq of Object.keys(prev)) {
+    if (next[sq] !== prev[sq]) {
+      disappeared.push({ sq, piece: prev[sq] });
+    }
+  }
+  for (const sq of Object.keys(next)) {
+    if (prev[sq] !== next[sq]) {
+      appeared.push({ sq, piece: next[sq] });
+    }
+  }
+
+  // Whole-board FEN load / multi-ply jump — do not animate.
+  if (appeared.length === 0 || appeared.length > 2 || disappeared.length === 0 || disappeared.length > 3) {
+    return [];
+  }
+
+  const usedDis = new Set<number>();
+  const matchedApp = new Set<number>();
+  const slides: Array<{ from: string; to: string; piece: string }> = [];
+
+  // Pass 1: exact same piece type + color (handles normal moves, captures, en passant, castling, history step).
+  for (let ai = 0; ai < appeared.length; ai++) {
+    const app = appeared[ai];
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let di = 0; di < disappeared.length; di++) {
+      if (usedDis.has(di)) continue;
+      if (disappeared[di].piece !== app.piece) continue;
+      const dist = squareManhattan(disappeared[di].sq, app.sq);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = di;
+      }
+    }
+    if (bestIdx >= 0) {
+      usedDis.add(bestIdx);
+      matchedApp.add(ai);
+      slides.push({ from: disappeared[bestIdx].sq, to: app.sq, piece: app.piece });
+    }
+  }
+
+  // Pass 2: promotion forward / backward.
+  for (let ai = 0; ai < appeared.length; ai++) {
+    if (matchedApp.has(ai)) continue;
+    const app = appeared[ai];
+    for (let di = 0; di < disappeared.length; di++) {
+      if (usedDis.has(di)) continue;
+      if (isPromotionPair(disappeared[di].sq, disappeared[di].piece, app.sq, app.piece)) {
+        usedDis.add(di);
+        matchedApp.add(ai);
+        slides.push({ from: disappeared[di].sq, to: app.sq, piece: app.piece });
+        break;
+      }
+    }
+  }
+
+  if (slides.length === 0 || slides.length > 2) return [];
+
+  // Two simultaneous slides are valid only for castling (King + Rook of same color).
+  if (slides.length === 2) {
+    const [a, b] = slides;
+    const sameColor = a.piece[0] === b.piece[0];
+    const types = new Set([a.piece[1], b.piece[1]]);
+    if (!sameColor || !types.has('K') || !types.has('R')) {
+      return [];
+    }
+  }
+
+  return slides.map(({ from, to }) => ({ from, to }));
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
 }
 
 function buildArrowPolygonPath(
@@ -631,6 +767,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
       zenMode,
       onZenModeChange,
       onBoardReady,
+      onFlipChange,
     },
     ref,
   ) => {
@@ -696,8 +833,15 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
       setFailedPieces({});
     }, [prefs.pieceSet]);
 
+    const onFlipChangeRef = useRef(onFlipChange);
+    onFlipChangeRef.current = onFlipChange;
+
     useEffect(() => {
-      if (myColor) setFlipped(myColor === 'b');
+      if (myColor) {
+        const nextFlipped = myColor === 'b';
+        setFlipped(nextFlipped);
+        onFlipChangeRef.current?.(nextFlipped);
+      }
     }, [myColor]);
 
     useEffect(() => {
@@ -1067,7 +1211,15 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
       [isPlay, jumpToPly],
     );
 
-    const toggleFlip = useCallback(() => setFlipped((f) => !f), []);
+    const toggleFlip = useCallback(() => {
+      setFlipped((f) => {
+        const next = !f;
+        onFlipChangeRef.current?.(next);
+        return next;
+      });
+    }, []);
+
+    const submitTextMoveRef = useRef<(text: string) => boolean>(() => false);
 
     /* ----- imperative handle & onBoardReady ----- */
 
@@ -1142,6 +1294,8 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         },
         jumpToPly,
         toggleFlip,
+        submitTextMove: (text: string) => submitTextMoveRef.current(text),
+        isFlipped: () => flippedRef.current,
       }),
       [
         isPlay,
@@ -1423,6 +1577,167 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
       return targets;
     }, []);
 
+    /* ----- typed SAN / UCI / drop move submission ----- */
+
+    const submitTextMove = useCallback(
+      (text: string): boolean => {
+        if (readOnly || isViewingPast) return false;
+        const raw = (text || '').trim();
+        if (!raw) return false;
+
+        const chess = chessRef.current!;
+        const turn = chess.turn();
+        if (isPlay && myColor && turn !== myColor) return false;
+
+        const clearSelection = () => {
+          setSelectedSquare(null);
+          setValidTargets(new Set());
+          setPremoveTargets(new Set());
+          setPendingPromotion(null);
+          setPendingConfirm(null);
+          setSelectedDrop(null);
+        };
+
+        // 1. Crazyhouse drop notation (e.g. "P@e4", "N@f3")
+        const dropMatch = /^([PNBRQ])@([a-h][1-8])$/i.exec(raw);
+        if (dropMatch) {
+          if (variant !== 'crazyhouse' || !canDropFor(turn)) return false;
+          const pieceUpper = dropMatch[1].toUpperCase() as PocketPiece;
+          const sq = dropMatch[2].toLowerCase();
+          if ((pockets?.[turn]?.[pieceUpper] ?? 0) <= 0) return false;
+          if (!computeDropTargets(pieceUpper).has(sq)) return false;
+          clearSelection();
+          return submitCandidate(`${pieceUpper}@${sq}`);
+        }
+
+        // 2. UCI coordinate notation (e.g. "e2e4", "e7e8q", "e2-e4", "e7e8=Q")
+        const uciClean = raw.replace(/[-=+\s#!?]/g, '').toLowerCase();
+        if (/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uciClean)) {
+          const from = uciClean.slice(0, 2);
+          const to = uciClean.slice(2, 4);
+          const promo = (uciClean[4] as PromoPiece | undefined);
+          const originPiece = chess.get(from as Square);
+          if (originPiece && originPiece.color === turn) {
+            if (submitsToServer) {
+              if (isNativeCandidate(from, to)) {
+                clearSelection();
+                return commitMove(from, to, promo ?? 'q');
+              }
+            } else {
+              if (variant === 'chess960' && chess960Castle(from, to)) {
+                clearSelection();
+                return makeMove(from, to, promo ?? 'q');
+              }
+              let fromMoves: Array<{ to: string; promotion?: string }> = [];
+              try {
+                fromMoves = chess.moves({ square: from as Square, verbose: true });
+              } catch {
+                fromMoves = [];
+              }
+              const matched = fromMoves.find(
+                (m) => m.to === to && (!m.promotion || m.promotion === (promo ?? 'q')),
+              );
+              if (matched) {
+                clearSelection();
+                return makeMove(
+                  from,
+                  to,
+                  (matched.promotion as PromoPiece | undefined) ?? promo ?? 'q',
+                );
+              }
+            }
+          }
+        }
+
+        // 3. SAN notation (e.g. "Nf3", "e4", "exd5", "O-O", "0-0-0", "e8=Q", "e8Q")
+        let san = raw.replace(/[!?]+$/g, '');
+        if (/^[0oO]-[0oO]-[0oO][+#]?$/.test(san)) {
+          san = 'O-O-O';
+        } else if (/^[0oO]-[0oO][+#]?$/.test(san)) {
+          san = 'O-O';
+        } else {
+          san = san.replace(
+            /([a-h][18])=?([qrbnQRBN])([+#]?)$/,
+            (_, sq: string, p: string, chk: string) => `${sq}=${p.toUpperCase()}${chk}`,
+          );
+        }
+
+        const stripCheck = (s: string) => s.replace(/[+#]+$/g, '');
+        const targetStripped = stripCheck(san);
+
+        if (variant === 'chess960' && (targetStripped === 'O-O' || targetStripped === 'O-O-O')) {
+          const homeRank = turn === 'w' ? '1' : '8';
+          const wantKingside = targetStripped === 'O-O';
+          let kingFile = -1;
+          for (let f = 0; f < 8; f++) {
+            const p = chess.get(`${FILES[f]}${homeRank}` as Square);
+            if (p?.type === 'k' && p.color === turn) {
+              kingFile = f;
+              break;
+            }
+          }
+          if (kingFile >= 0) {
+            const kingSq = `${FILES[kingFile]}${homeRank}`;
+            for (let f = 0; f < 8; f++) {
+              if (wantKingside ? f <= kingFile : f >= kingFile) continue;
+              const rookSq = `${FILES[f]}${homeRank}`;
+              if (chess960Castle(kingSq, rookSq)) {
+                clearSelection();
+                return makeMove(kingSq, rookSq);
+              }
+            }
+          }
+        }
+
+        let allMoves: Array<{ from: string; to: string; san: string; promotion?: string }> = [];
+        try {
+          allMoves = chess.moves({ verbose: true });
+        } catch {
+          allMoves = [];
+        }
+
+        let matched =
+          allMoves.find((m) => m.san === san) ??
+          allMoves.find((m) => stripCheck(m.san) === targetStripped);
+
+        // Allow convenient lowercase knight/rook/queen/king SAN (e.g. "nf3", "qd4") without
+        // colliding with b-file pawn moves like "b4" or "bxc3".
+        if (!matched && /^[nrqk][a-h1-8x]/.test(targetStripped)) {
+          const cap = targetStripped[0].toUpperCase() + targetStripped.slice(1);
+          matched = allMoves.find((m) => stripCheck(m.san) === cap);
+        }
+
+        if (matched) {
+          clearSelection();
+          return commitMove(
+            matched.from,
+            matched.to,
+            (matched.promotion as PromoPiece | undefined) ?? 'q',
+          );
+        }
+
+        return false;
+      },
+      [
+        readOnly,
+        isViewingPast,
+        isPlay,
+        myColor,
+        variant,
+        canDropFor,
+        pockets,
+        computeDropTargets,
+        submitCandidate,
+        submitsToServer,
+        isNativeCandidate,
+        commitMove,
+        chess960Castle,
+        makeMove,
+      ],
+    );
+
+    submitTextMoveRef.current = submitTextMove;
+
     const handlePocketClick = useCallback(
       (color: 'w' | 'b', piece: PocketPiece) => {
         unlockBoardAudio();
@@ -1636,6 +1951,108 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
       });
     }, []);
 
+    /* ----- smooth FLIP piece-sliding animation ----- */
+
+    const skipNextAnimRef = useRef(false);
+    const prevBoardMapRef = useRef<Record<string, string> | null>(null);
+    const prevAnimFlippedRef = useRef(flipped);
+    const activeAnimCleanupsRef = useRef<Array<() => void>>([]);
+
+    const clearActiveSlideAnimations = useCallback(() => {
+      const cleanups = activeAnimCleanupsRef.current;
+      if (cleanups.length === 0) return;
+      activeAnimCleanupsRef.current = [];
+      for (const fn of cleanups) {
+        try {
+          fn();
+        } catch {
+          // Ignore cleanup errors on detached nodes.
+        }
+      }
+    }, []);
+
+    useEffect(() => () => clearActiveSlideAnimations(), [clearActiveSlideAnimations]);
+
+    const displayedFen = displayedChess.fen();
+
+    useLayoutEffect(() => {
+      const nextMap = snapshotBoardMap(displayedChess);
+      const prevMap = prevBoardMapRef.current;
+      const prevFlipped = prevAnimFlippedRef.current;
+      prevBoardMapRef.current = nextMap;
+      prevAnimFlippedRef.current = flipped;
+
+      const skip = skipNextAnimRef.current;
+      skipNextAnimRef.current = false;
+
+      clearActiveSlideAnimations();
+
+      if (!prevMap || prevFlipped !== flipped || skip) return;
+      if (!prefsRef.current.animatePieces || prefersReducedMotion()) return;
+
+      const boardEl = boardElRef.current;
+      if (!boardEl) return;
+
+      const slides = diffSingleMoveSlides(prevMap, nextMap);
+      if (slides.length === 0) return;
+
+      const boardRect = boardEl.getBoundingClientRect();
+      const usePixelDelta = boardRect.width > 0 && boardRect.height > 0;
+
+      for (const { from, to } of slides) {
+        const toPieceEl = boardEl.querySelector(
+          `[data-square="${to}"] .scidb-piece`,
+        ) as HTMLElement | null;
+        if (!toPieceEl) continue;
+
+        let dxCss: string;
+        let dyCss: string;
+        if (usePixelDelta) {
+          const fromSqEl = boardEl.querySelector(`[data-square="${from}"]`) as HTMLElement | null;
+          const toSqEl = boardEl.querySelector(`[data-square="${to}"]`) as HTMLElement | null;
+          if (!fromSqEl || !toSqEl) continue;
+          const fromRect = fromSqEl.getBoundingClientRect();
+          const toRect = toSqEl.getBoundingClientRect();
+          dxCss = `${(fromRect.left - toRect.left).toFixed(2)}px`;
+          dyCss = `${(fromRect.top - toRect.top).toFixed(2)}px`;
+        } else {
+          const fromGrid = squareToDisplayGrid(from, flipped);
+          const toGrid = squareToDisplayGrid(to, flipped);
+          if (!fromGrid || !toGrid) continue;
+          dxCss = `${(((fromGrid.col - toGrid.col) * 100) / 0.9).toFixed(2)}%`;
+          dyCss = `${(((fromGrid.row - toGrid.row) * 100) / 0.9).toFixed(2)}%`;
+        }
+
+        toPieceEl.style.setProperty('--cb-slide-x', dxCss);
+        toPieceEl.style.setProperty('--cb-slide-y', dyCss);
+        toPieceEl.dataset.animating = 'true';
+        toPieceEl.classList.remove('scidb-piece-sliding');
+        toPieceEl.classList.add('scidb-piece-sliding');
+
+        let cleaned = false;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        const finish = () => {
+          if (cleaned) return;
+          cleaned = true;
+          if (timerId !== null) {
+            clearTimeout(timerId);
+            timerId = null;
+          }
+          toPieceEl.removeEventListener('animationend', finish);
+          toPieceEl.removeEventListener('animationcancel', finish);
+          toPieceEl.classList.remove('scidb-piece-sliding');
+          delete toPieceEl.dataset.animating;
+          toPieceEl.style.removeProperty('--cb-slide-x');
+          toPieceEl.style.removeProperty('--cb-slide-y');
+        };
+
+        toPieceEl.addEventListener('animationend', finish, { once: true });
+        toPieceEl.addEventListener('animationcancel', finish, { once: true });
+        timerId = setTimeout(finish, 200);
+        activeAnimCleanupsRef.current.push(finish);
+      }
+    }, [displayedFen, displayedChess, flipped, clearActiveSlideAnimations]);
+
     /* ----- global pointermove / pointerup listeners for active drags ----- */
 
     const finishLeftDrag = useCallback(
@@ -1662,8 +2079,10 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
                 setPremoveTargets(new Set());
               }
             } else {
+              skipNextAnimRef.current = true;
               const moved = attemptLocalMove(drag.from, targetSq);
               if (!moved) {
+                skipNextAnimRef.current = false;
                 setSelectedSquare(null);
                 setValidTargets(new Set());
               }
@@ -2258,6 +2677,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
               data-board-theme={prefs.boardTheme}
               data-piece-set={prefs.pieceSet}
               data-flipped={flipped ? 'true' : 'false'}
+              data-animate-pieces={prefs.animatePieces ? 'true' : 'false'}
             >
               {squares}
             </div>

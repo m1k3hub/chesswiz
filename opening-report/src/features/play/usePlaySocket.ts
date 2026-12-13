@@ -4,7 +4,13 @@ import { useAuth } from '@/features/auth/AuthProvider';
 import { useAccount } from '@/features/auth/AccountProvider';
 import { createApiClient } from '@/api/client';
 import { mockPlay } from './mockPlayBackend';
-import { acquireSharedPlaySocket, closeSharedPlaySocket, getSharedPlaySocket } from './playSocket';
+import {
+  acquireSharedPlaySocket,
+  closeSharedPlaySocket,
+  dispatchPhase5DomEvent,
+  getSharedPlaySocket,
+  isPhase5SocketEvent,
+} from './playSocket';
 import { isLocalPlayer } from './playIdentity';
 import { formatTimeControlLabel, navigateToRoute } from './playRouting';
 import type { PlayChatMessage, PlayMatch, PlayMove } from '@/types';
@@ -47,15 +53,28 @@ export function unwatchPlayMatch(matchId: string): void {
   getSharedPlaySocket().unwatchMatch(matchId);
 }
 
+export function watchRacer(raceId: string): void {
+  if (!raceId) return;
+  getSharedPlaySocket().watchRacer(raceId);
+}
+
+export function unwatchRacer(raceId: string): void {
+  if (!raceId) return;
+  getSharedPlaySocket().unwatchRacer(raceId);
+}
+
 /**
  * usePlaySocket — subscribes to the active PlaySocket (real ticket-auth WS or
  * in-process mock) and mirrors seeks, active match state, moves, offers,
  * takebacks, +15s clock grants, spectators, live chat, game review progress,
- * resyncs, and connection status into the workspace store.
+ * resyncs, Phase 5 Puzzle Racer / Inbox events, and connection status into the
+ * workspace store and DOM custom events.
  */
 export function usePlaySocket(): {
   watchMatch: (matchId: string) => void;
   unwatchMatch: (matchId: string) => void;
+  watchRacer: (raceId: string) => void;
+  unwatchRacer: (raceId: string) => void;
 } {
   const { isAuthenticated, user } = useAuth();
   const { loading: accountLoading } = useAccount();
@@ -69,13 +88,30 @@ export function usePlaySocket(): {
     unwatchPlayMatch(matchId);
   }, []);
 
+  const handleWatchRacer = useCallback((raceId: string) => {
+    watchRacer(raceId);
+  }, []);
+
+  const handleUnwatchRacer = useCallback((raceId: string) => {
+    unwatchRacer(raceId);
+  }, []);
+
   useEffect(() => {
     if (accountLoading) return;
     let cancelled = false;
     const { socket, release } = acquireSharedPlaySocket();
 
-    const unsubEvents = socket.subscribe((event) => {
+    const unsubEvents = socket.subscribeAny((event) => {
       if (cancelled) return;
+      if (isPhase5SocketEvent(event)) {
+        // Real WS transport dispatches custom DOM events in WsPlaySocket.onmessage so
+        // listeners work even when PlayCenter/usePlaySocket is not mounted. For mock
+        // transport, forward them here so mock-based tests observe the same events.
+        if (!socket.isRealTransport) {
+          dispatchPhase5DomEvent(event);
+        }
+        return;
+      }
       const store = useWorkspaceStore.getState();
       switch (event.type) {
         case 'seek.list': {
@@ -336,5 +372,10 @@ export function usePlaySocket(): {
     };
   }, [authKey, accountLoading]);
 
-  return { watchMatch, unwatchMatch };
+  return {
+    watchMatch,
+    unwatchMatch,
+    watchRacer: handleWatchRacer,
+    unwatchRacer: handleUnwatchRacer,
+  };
 }

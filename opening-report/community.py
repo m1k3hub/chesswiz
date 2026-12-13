@@ -100,16 +100,37 @@ MAX_OPEN_SIMULS_PER_HOST = 3
 MAX_SIMUL_APPLICANTS = 100
 MAX_SIMUL_ACCEPTED = 40
 MAX_BROADCASTS_PER_OWNER = 50
-MAX_NODES_PER_CHAPTER = 10_000
-MAX_VARIATION_DEPTH = 32
+MAX_NODES_PER_CHAPTER = 1500
+MAX_VARIATION_DEPTH = 6
 MAX_BROADCAST_GAMES = 256
 MAX_RESOLVED_PLIES = 600
 MAX_LIST_LIMIT = 100
 
 NAG_GLYPHS: dict[str, int] = {"!": 1, "?": 2, "!!": 3, "??": 4, "!?": 5, "?!": 6}
-SHAPE_BRUSHES = frozenset({"green", "red", "blue", "yellow", "paleBlue", "paleGreen", "paleRed", "paleGrey"})
+SHAPE_BRUSHES = frozenset({
+    "green",
+    "red",
+    "blue",
+    "yellow",
+    "paleBlue",
+    "paleGreen",
+    "paleRed",
+    "paleYellow",
+    "paleGrey",
+})
+_SHAPE_BRUSH_CANONICAL = {b.lower(): b for b in SHAPE_BRUSHES}
 _SHAPE_COLOR_CODES = {"G": "green", "R": "red", "B": "blue", "Y": "yellow"}
-_SHAPE_BRUSH_CODES = {v: k for k, v in _SHAPE_COLOR_CODES.items()}
+_SHAPE_BRUSH_CODES = {
+    "green": "G",
+    "red": "R",
+    "blue": "B",
+    "yellow": "Y",
+    "paleGreen": "G",
+    "paleRed": "R",
+    "paleBlue": "B",
+    "paleYellow": "Y",
+    "paleGrey": "Y",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -829,16 +850,19 @@ def sanitize_nodes(raw: Any) -> list[dict[str, Any]]:
                 for sh in raw_shapes[:64]:
                     if not isinstance(sh, dict):
                         continue
-                    orig = str(sh.get("orig") or "")
-                    dest = sh.get("dest")
-                    brush = str(sh.get("brush") or "green")
-                    if not _SQUARE_RE.match(orig) or brush not in SHAPE_BRUSHES:
+                    orig = str(sh.get("orig") or "").strip().lower()
+                    dest_raw = sh.get("dest")
+                    brush_raw = str(sh.get("brush") or "green").strip()
+                    brush = _SHAPE_BRUSH_CANONICAL.get(brush_raw.lower())
+                    if not _SQUARE_RE.match(orig) or brush is None:
                         continue
-                    shape = {"brush": brush, "orig": orig}
-                    if dest is not None and dest != "":
-                        if not _SQUARE_RE.match(str(dest)):
+                    shape: dict[str, str] = {"brush": brush, "orig": orig}
+                    if dest_raw is not None and str(dest_raw).strip() != "":
+                        dest = str(dest_raw).strip().lower()
+                        if not _SQUARE_RE.match(dest):
                             continue
-                        shape["dest"] = str(dest)
+                        if dest != orig:
+                            shape["dest"] = dest
                     shapes.append(shape)
             node_id = clean_text(item.get("id"), max_len=32) or f"n{count[0]}"
             variations: list[list[dict[str, Any]]] = []
@@ -876,8 +900,20 @@ def _pgn_header_value(value: Any) -> str:
 
 def _comment_text(comment: str, shapes: list[dict[str, str]]) -> str:
     parts: list[str] = []
-    csl = [f"{_SHAPE_BRUSH_CODES.get(s['brush'], 'G')}{s['orig']}" for s in shapes if not s.get("dest")]
-    cal = [f"{_SHAPE_BRUSH_CODES.get(s['brush'], 'G')}{s['orig']}{s['dest']}" for s in shapes if s.get("dest")]
+    csl: list[str] = []
+    cal: list[str] = []
+    for s in shapes:
+        if not isinstance(s, dict):
+            continue
+        orig = str(s.get("orig") or "").strip().lower()
+        dest = str(s.get("dest") or "").strip().lower()
+        if not _SQUARE_RE.match(orig):
+            continue
+        code = _SHAPE_BRUSH_CODES.get(str(s.get("brush") or "green"), "G")
+        if dest and dest != orig and _SQUARE_RE.match(dest):
+            cal.append(f"{code}{orig}{dest}")
+        else:
+            csl.append(f"{code}{orig}")
     if csl:
         parts.append(f"[%csl {','.join(csl)}]")
     if cal:
@@ -893,6 +929,11 @@ def nodes_to_movetext(nodes: list[dict[str, Any]]) -> str:
     def emit_line(line: list[dict[str, Any]]) -> None:
         need_number = True
         for node in line:
+            if not isinstance(node, dict):
+                continue
+            san = str(node.get("san") or "").strip()
+            if not san:
+                continue
             ply = int(node.get("ply") or 1)
             move_no = (ply + 1) // 2
             white_to_move = ply % 2 == 1
@@ -900,7 +941,7 @@ def nodes_to_movetext(nodes: list[dict[str, Any]]) -> str:
                 out.append(f"{move_no}.")
             elif need_number:
                 out.append(f"{move_no}...")
-            out.append(str(node.get("san") or ""))
+            out.append(san)
             for nag in node.get("nags") or []:
                 out.append(f"${int(nag)}")
             comment = _comment_text(str(node.get("comment") or ""), list(node.get("shapes") or []))
@@ -909,6 +950,8 @@ def nodes_to_movetext(nodes: list[dict[str, Any]]) -> str:
                 out.append("{" + comment + "}")
                 need_number = True
             for var in node.get("variations") or []:
+                if not isinstance(var, list) or not var:
+                    continue
                 out.append("(")
                 emit_line(var)
                 out.append(")")
@@ -1306,7 +1349,10 @@ async def patch_chapter(
             raise api_error(413, "pgn_too_large", "Chapter PGN exceeds 256 KiB")
         updates["pgn"] = pgn.strip()
     if body.nodes is not None:
-        updates["nodes_json"] = _json_dumps(sanitize_nodes(body.nodes))
+        sanitized_nodes = sanitize_nodes(body.nodes)
+        updates["nodes_json"] = _json_dumps(sanitized_nodes)
+        if "pgn" not in updates:
+            updates["pgn"] = nodes_to_movetext(sanitized_nodes)
     if not updates:
         raise api_error(400, "empty_update", "Nothing to update")
 

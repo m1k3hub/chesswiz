@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { isAuthEnabled, isBillingEnabled } from '@/config';
+import * as appConfig from '@/config';
 import { createApiClient } from '@/api/client';
 import BillingControl from '@/features/billing/BillingControl';
 import { useAuth } from '@/features/auth/AuthProvider';
@@ -18,13 +18,29 @@ import type { PlayChallenge } from '@/types';
 
 const api = createApiClient();
 
+function resolveApiBase(): string {
+  const fn = (appConfig as { getApiBaseUrl?: () => string }).getApiBaseUrl;
+  if (typeof fn === 'function') {
+    const base = fn().replace(/\/+$/, '');
+    if (base) return base;
+  }
+  return '/api';
+}
+
 export type HeaderPhase4Section =
   | 'tournaments'
   | 'studies'
   | 'teams'
   | 'simuls'
   | 'broadcasts'
-  | 'mod';
+  | 'mod'
+  | 'editor'
+  | 'inbox';
+
+export interface InboxUnreadSync {
+  count: number;
+  seq: number;
+}
 
 export interface HeaderProps {
   onOpenAuth?: (tab: AuthModalTab) => void;
@@ -33,12 +49,15 @@ export interface HeaderProps {
   onLeavePuzzles?: () => void;
   activePhase4Section?: HeaderPhase4Section | null;
   onNavigatePath?: (path: string) => void;
+  inboxUnreadSync?: InboxUnreadSync | null;
+  onUnreadChange?: (count: number) => void;
 }
 
 /**
  * Header — Lichess-inspired top navigation bar for Chesswiz Play, Puzzles,
- * Tournaments, Studies, Community (Teams/Simuls/Broadcasts/Players/TV),
- * Profiles, Friends, Incoming Challenges, Moderation, Account Auth, and Analysis.
+ * Tournaments, Studies, Learn (Board Editor / Studies / Analysis / Puzzle Racer),
+ * Community (Teams / Simuls / Broadcasts), Inbox DMs, Incoming Challenges,
+ * Profiles, Friends, Moderation, Account Auth, and Analysis.
  */
 export default function Header({
   onOpenAuth,
@@ -47,11 +66,13 @@ export default function Header({
   onLeavePuzzles,
   activePhase4Section = null,
   onNavigatePath,
+  inboxUnreadSync = null,
+  onUnreadChange,
 }: HeaderProps) {
   const { isAuthenticated } = useAuth();
   const account = useAccount();
-  const authEnabled = isAuthEnabled();
-  const billingEnabled = isBillingEnabled();
+  const authEnabled = appConfig.isAuthEnabled();
+  const billingEnabled = appConfig.isBillingEnabled();
   const activePlayMode = useWorkspaceStore((s) => s.activePlayMode);
   const appRoute = useWorkspaceStore((s) => s.appRoute);
   const activeMatch = useWorkspaceStore((s) => s.activeMatch);
@@ -63,10 +84,16 @@ export default function Header({
   const [challengesOpen, setChallengesOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [communityOpen, setCommunityOpen] = useState(false);
+  const [learnOpen, setLearnOpen] = useState(false);
   const [challengeBusyId, setChallengeBusyId] = useState<string | null>(null);
+  const [inboxUnread, setInboxUnread] = useState(0);
+
   const challengesRef = useRef<HTMLDivElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
   const communityRef = useRef<HTMLDivElement>(null);
+  const learnRef = useRef<HTMLDivElement>(null);
+  const onUnreadChangeRef = useRef(onUnreadChange);
+  onUnreadChangeRef.current = onUnreadChange;
 
   const [theme, setTheme] = useState(() => {
     if (typeof document === 'undefined') return 'dark';
@@ -106,9 +133,87 @@ export default function Header({
     };
   }, [account.user]);
 
+  // Sync unread inbox count from Shell / InboxPage `onUnreadChange`.
+  useEffect(() => {
+    if (inboxUnreadSync && typeof inboxUnreadSync.count === 'number' && Number.isFinite(inboxUnreadSync.count)) {
+      setInboxUnread(Math.max(0, Math.floor(inboxUnreadSync.count)));
+    }
+  }, [inboxUnreadSync]);
+
+  // Fetch unread Inbox DM count on sign-in / mount, and reset on sign-out.
+  const accountUserId = account.user?.id ?? null;
+  useEffect(() => {
+    if (!accountUserId) {
+      setInboxUnread(0);
+      return;
+    }
+    if (typeof fetch !== 'function') return;
+    let cancelled = false;
+    fetch(`${resolveApiBase()}/inbox/unread-count`, {
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { unread?: unknown } | null) => {
+        if (!cancelled && data && typeof data.unread === 'number' && Number.isFinite(data.unread)) {
+          const next = Math.max(0, Math.floor(data.unread));
+          setInboxUnread(next);
+          onUnreadChangeRef.current?.(next);
+        }
+      })
+      .catch(() => {
+        // Ignore offline/unavailable errors silently.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountUserId]);
+
+  // Update unread Inbox count live on incoming WS `scidb:inbox-message` / `scidb:inbox-unread`.
+  useEffect(() => {
+    if (!account.user) return;
+    const myId = account.user.id;
+    const myUsername = account.user.username.toLowerCase();
+
+    const handleInboxMessage = (ev: Event) => {
+      const detail = (ev as CustomEvent<Record<string, unknown> | undefined>).detail;
+      const msg = (
+        detail && typeof detail.message === 'object' && detail.message !== null
+          ? detail.message
+          : detail
+      ) as Record<string, unknown> | undefined;
+      const senderId = typeof msg?.senderId === 'string' ? msg.senderId : '';
+      const senderUsername = typeof msg?.senderUsername === 'string' ? msg.senderUsername.toLowerCase() : '';
+      if (senderId && senderId === myId) return;
+      if (!senderId && senderUsername && senderUsername === myUsername) return;
+      setInboxUnread((prev) => {
+        const next = prev + 1;
+        onUnreadChangeRef.current?.(next);
+        return next;
+      });
+    };
+
+    const handleInboxUnread = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ unread?: number; count?: number } | undefined>).detail;
+      const raw = typeof detail?.unread === 'number' ? detail.unread : detail?.count;
+      if (typeof raw === 'number' && Number.isFinite(raw)) {
+        const next = Math.max(0, Math.floor(raw));
+        setInboxUnread(next);
+        onUnreadChangeRef.current?.(next);
+      }
+    };
+
+    window.addEventListener('scidb:inbox-message', handleInboxMessage);
+    window.addEventListener('scidb:inbox-unread', handleInboxUnread);
+    return () => {
+      window.removeEventListener('scidb:inbox-message', handleInboxMessage);
+      window.removeEventListener('scidb:inbox-unread', handleInboxUnread);
+    };
+  }, [account.user]);
+
   // Close popovers on outside click or Escape.
   useEffect(() => {
-    if (!challengesOpen && !accountMenuOpen && !communityOpen) return;
+    if (!challengesOpen && !accountMenuOpen && !communityOpen && !learnOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (challengesOpen && challengesRef.current && target && !challengesRef.current.contains(target)) {
@@ -120,12 +225,16 @@ export default function Header({
       if (communityOpen && communityRef.current && target && !communityRef.current.contains(target)) {
         setCommunityOpen(false);
       }
+      if (learnOpen && learnRef.current && target && !learnRef.current.contains(target)) {
+        setLearnOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setChallengesOpen(false);
         setAccountMenuOpen(false);
         setCommunityOpen(false);
+        setLearnOpen(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -134,7 +243,14 @@ export default function Header({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [challengesOpen, accountMenuOpen, communityOpen]);
+  }, [challengesOpen, accountMenuOpen, communityOpen, learnOpen]);
+
+  const closeAllMenus = () => {
+    setChallengesOpen(false);
+    setAccountMenuOpen(false);
+    setCommunityOpen(false);
+    setLearnOpen(false);
+  };
 
   const isPlayingMyGame =
     Boolean(activeMatch) &&
@@ -142,7 +258,7 @@ export default function Header({
     (isLocalPlayer(activeMatch!.white.id) || isLocalPlayer(activeMatch!.black.id));
 
   const openAuth = (tab: AuthModalTab) => {
-    setAccountMenuOpen(false);
+    closeAllMenus();
     if (onOpenAuth) {
       onOpenAuth(tab);
     } else {
@@ -151,7 +267,7 @@ export default function Header({
   };
 
   const handleOpenPlay = () => {
-    setCommunityOpen(false);
+    closeAllMenus();
     onLeavePuzzles?.();
     const store = useWorkspaceStore.getState();
     // If temporarily away while in an active game, jump straight back to it.
@@ -178,8 +294,7 @@ export default function Header({
   };
 
   const navigatePhase4Path = (path: string) => {
-    setCommunityOpen(false);
-    setAccountMenuOpen(false);
+    closeAllMenus();
     if (onNavigatePath) {
       onNavigatePath(path);
       return;
@@ -195,6 +310,7 @@ export default function Header({
   };
 
   const handleOpenPuzzles = () => {
+    closeAllMenus();
     if (onNavigatePuzzles) {
       onNavigatePuzzles();
       return;
@@ -263,6 +379,8 @@ export default function Header({
   const puzzlesNavActive = puzzlesActive;
   const tournamentsNavActive = !puzzlesActive && activePhase4Section === 'tournaments';
   const studiesNavActive = !puzzlesActive && activePhase4Section === 'studies';
+  const learnNavActive = !puzzlesActive && activePhase4Section === 'editor';
+  const inboxNavActive = !puzzlesActive && activePhase4Section === 'inbox';
   const communityNavActive =
     !puzzlesActive &&
     (activePhase4Section === 'teams' ||
@@ -312,11 +430,8 @@ export default function Header({
           type="button"
           className={`top-nav-item ${puzzlesNavActive ? 'active' : ''}`}
           aria-current={puzzlesNavActive ? 'page' : undefined}
-          title="Tactical Puzzles, Daily, Streak & Storm"
-          onClick={() => {
-            setCommunityOpen(false);
-            handleOpenPuzzles();
-          }}
+          title="Tactical Puzzles, Daily, Streak, Storm & Racer"
+          onClick={handleOpenPuzzles}
         >
           Puzzles
         </button>
@@ -344,7 +459,7 @@ export default function Header({
           aria-current={tvNavActive ? 'page' : undefined}
           title="Featured Live Games & TV"
           onClick={() => {
-            setCommunityOpen(false);
+            closeAllMenus();
             onLeavePuzzles?.();
             navigateToRoute({ kind: 'tv' });
           }}
@@ -357,7 +472,7 @@ export default function Header({
           aria-current={playersNavActive ? 'page' : undefined}
           title="Leaderboards & Player Search"
           onClick={() => {
-            setCommunityOpen(false);
+            closeAllMenus();
             onLeavePuzzles?.();
             navigateToRoute({ kind: 'players' });
           }}
@@ -371,7 +486,7 @@ export default function Header({
             aria-current={friendsNavActive ? 'page' : undefined}
             title="Friends & Following"
             onClick={() => {
-              setCommunityOpen(false);
+              closeAllMenus();
               onLeavePuzzles?.();
               navigateToRoute({ kind: 'friends' });
             }}
@@ -385,7 +500,7 @@ export default function Header({
           aria-current={analysisNavActive ? 'page' : undefined}
           title="Analysis Board, Opening Explorer, Tablebase & Databases"
           onClick={() => {
-            setCommunityOpen(false);
+            closeAllMenus();
             onLeavePuzzles?.();
             navigateToRoute({ kind: 'analysis' });
           }}
@@ -393,66 +508,127 @@ export default function Header({
           Analysis
         </button>
       </nav>
-      <div className="header-popover-wrap header-community-wrap" ref={communityRef}>
-        <button
-          type="button"
-          className={`top-nav-item header-community-btn ${communityNavActive ? 'active' : ''}`}
-          aria-expanded={communityOpen}
-          aria-haspopup="menu"
-          title="Teams, Simuls & Live Broadcasts"
-          onClick={() => {
-            setCommunityOpen((open) => !open);
-            setChallengesOpen(false);
-            setAccountMenuOpen(false);
-          }}
-        >
-          Community <span aria-hidden="true">▾</span>
-        </button>
-        {communityOpen && (
-          <div className="header-popover community-menu-popover" role="menu" aria-label="Community menu">
-            <button
-              type="button"
-              role="menuitem"
-              className="header-menu-item"
-              onClick={() => navigatePhase4Path('/teams')}
-            >
-              Teams
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="header-menu-item"
-              onClick={() => navigatePhase4Path('/simuls')}
-            >
-              Simuls
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="header-menu-item"
-              onClick={() => navigatePhase4Path('/broadcasts')}
-            >
-              Broadcasts
-            </button>
-            <div className="header-menu-divider" />
-            <button
-              type="button"
-              role="menuitem"
-              className="header-menu-item"
-              onClick={() => navigatePhase4Path('/studies')}
-            >
-              Studies
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="header-menu-item"
-              onClick={() => navigatePhase4Path('/tournaments')}
-            >
-              Tournaments
-            </button>
-          </div>
-        )}
+      <div className="header-dropdowns">
+        <div className="header-popover-wrap header-learn-wrap" ref={learnRef}>
+          <button
+            type="button"
+            className={`top-nav-item header-learn-btn ${learnNavActive ? 'active' : ''}`}
+            aria-expanded={learnOpen}
+            aria-haspopup="menu"
+            title="Board Editor, Studies, Analysis & Puzzle Racer"
+            onClick={() => {
+              setLearnOpen((open) => !open);
+              setCommunityOpen(false);
+              setChallengesOpen(false);
+              setAccountMenuOpen(false);
+            }}
+          >
+            Learn <span aria-hidden="true">▾</span>
+          </button>
+          {learnOpen && (
+            <div className="header-popover learn-menu-popover" role="menu" aria-label="Learn menu">
+              <button
+                type="button"
+                role="menuitem"
+                className="header-menu-item"
+                onClick={() => navigatePhase4Path('/editor')}
+              >
+                Board Editor
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="header-menu-item"
+                onClick={() => navigatePhase4Path('/studies')}
+              >
+                Studies
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="header-menu-item"
+                onClick={() => {
+                  closeAllMenus();
+                  onLeavePuzzles?.();
+                  navigateToRoute({ kind: 'analysis' });
+                }}
+              >
+                Analysis Board
+              </button>
+              <div className="header-menu-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                className="header-menu-item"
+                onClick={() => navigatePhase4Path('/puzzles/racer')}
+              >
+                Puzzle Racer
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="header-popover-wrap header-community-wrap" ref={communityRef}>
+          <button
+            type="button"
+            className={`top-nav-item header-community-btn ${communityNavActive ? 'active' : ''}`}
+            aria-expanded={communityOpen}
+            aria-haspopup="menu"
+            title="Teams, Simuls & Live Broadcasts"
+            onClick={() => {
+              setCommunityOpen((open) => !open);
+              setLearnOpen(false);
+              setChallengesOpen(false);
+              setAccountMenuOpen(false);
+            }}
+          >
+            Community <span aria-hidden="true">▾</span>
+          </button>
+          {communityOpen && (
+            <div className="header-popover community-menu-popover" role="menu" aria-label="Community menu">
+              <button
+                type="button"
+                role="menuitem"
+                className="header-menu-item"
+                onClick={() => navigatePhase4Path('/teams')}
+              >
+                Teams
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="header-menu-item"
+                onClick={() => navigatePhase4Path('/simuls')}
+              >
+                Simuls
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="header-menu-item"
+                onClick={() => navigatePhase4Path('/broadcasts')}
+              >
+                Broadcasts
+              </button>
+              <div className="header-menu-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                className="header-menu-item"
+                onClick={() => navigatePhase4Path('/studies')}
+              >
+                Studies
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="header-menu-item"
+                onClick={() => navigatePhase4Path('/tournaments')}
+              >
+                Tournaments
+              </button>
+            </div>
+          )}
+        </div>
       </div>
       <div className="header-right">
         <span className="sync-status" title={connected ? 'Play WebSocket connected' : 'Connecting…'}>
@@ -473,6 +649,7 @@ export default function Header({
                 setChallengesOpen((open) => !open);
                 setAccountMenuOpen(false);
                 setCommunityOpen(false);
+                setLearnOpen(false);
               }}
             >
               <span aria-hidden="true">⚔</span>
@@ -544,6 +721,25 @@ export default function Header({
           </div>
         )}
 
+        {account.user && (
+          <button
+            type="button"
+            className={`btn-icon header-inbox-btn ${inboxNavActive ? 'active' : ''} ${inboxUnread > 0 ? 'has-unread' : ''}`}
+            aria-label={inboxUnread > 0 ? `Inbox (${inboxUnread} unread)` : 'Inbox'}
+            aria-current={inboxNavActive ? 'page' : undefined}
+            title="Inbox Messages"
+            data-testid="header-inbox-btn"
+            onClick={() => navigatePhase4Path('/inbox')}
+          >
+            <span aria-hidden="true">✉</span>
+            {inboxUnread > 0 && (
+              <span className="header-badge-count header-inbox-badge" data-testid="header-inbox-badge">
+                {inboxUnread > 99 ? '99+' : inboxUnread}
+              </span>
+            )}
+          </button>
+        )}
+
         {showZenToggle && (
           <button
             type="button"
@@ -581,6 +777,7 @@ export default function Header({
                 setAccountMenuOpen((open) => !open);
                 setChallengesOpen(false);
                 setCommunityOpen(false);
+                setLearnOpen(false);
               }}
             >
               <span className="header-user-dot" aria-hidden="true" />
@@ -600,6 +797,14 @@ export default function Header({
                   }}
                 >
                   Profile
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="header-menu-item"
+                  onClick={() => navigatePhase4Path('/inbox')}
+                >
+                  Inbox{inboxUnread > 0 ? ` (${inboxUnread})` : ''}
                 </button>
                 <button
                   type="button"

@@ -35,12 +35,31 @@ from play_service import play_service
 
 router = APIRouter()
 
-# matchId -> set of connected sockets; userId -> set of sockets (for seeks).
+# matchId -> set of connected sockets; userId -> set of sockets (for seeks & inbox);
+# raceId -> set of connected sockets watching a Puzzle Racer room.
 _match_sockets: dict[str, set[WebSocket]] = {}
 _spectator_sockets: dict[str, set[WebSocket]] = {}
+_racer_sockets: dict[str, set[WebSocket]] = {}
 _user_sockets: dict[str, set[WebSocket]] = {}
 _ip_connections: dict[str, int] = {}
 _total_connections = 0
+
+
+def get_racer_watcher_count(race_id: str) -> int:
+    return len(_racer_sockets.get(race_id, ()))
+
+
+def _add_racer_watcher(race_id: str, websocket: WebSocket) -> None:
+    _racer_sockets.setdefault(race_id, set()).add(websocket)
+
+
+def _remove_racer_watcher(race_id: str, websocket: WebSocket) -> None:
+    room = _racer_sockets.get(race_id)
+    if room is None:
+        return
+    room.discard(websocket)
+    if not room:
+        _racer_sockets.pop(race_id, None)
 
 
 def get_spectator_count(match_id: str) -> int:
@@ -174,6 +193,13 @@ def start_clock_loop() -> None:
                 try:
                     await asyncio.to_thread(play_service.check_timeouts)
                     tick += 1
+                    if tick % 2 == 0:
+                        try:
+                            import puzzle_racer  # noqa: WPS433
+
+                            await asyncio.to_thread(puzzle_racer.check_race_transitions)
+                        except Exception:
+                            pass
                     if tick % 5 == 0:
                         import tournaments  # noqa: WPS433
 
@@ -220,6 +246,11 @@ _PARTICIPANT_MATCH_EVENT_TYPES = frozenset({
     "match.offer.response",
 })
 _MATCH_EVENT_TYPES = _PUBLIC_MATCH_EVENT_TYPES | _PARTICIPANT_MATCH_EVENT_TYPES
+_RACER_EVENT_TYPES = frozenset({
+    "racer.state",
+    "racer.progress",
+    "racer.finish",
+})
 
 
 def _bind_match_socket(active: dict[str, Any], new_match_id: str | None, websocket: WebSocket) -> None:
@@ -272,6 +303,16 @@ def _dispatch_play_event(
             _schedule_send(loop, websocket, event)
     elif etype in _PARTICIPANT_MATCH_EVENT_TYPES and event.get("matchId") == active["id"]:
         _schedule_send(loop, websocket, event)
+    elif etype in _RACER_EVENT_TYPES:
+        rid = event.get("raceId")
+        if rid and (rid in active["racerWatched"] or websocket in _racer_sockets.get(rid, ())):
+            _schedule_send(loop, websocket, event)
+    elif etype == "inbox.message":
+        if event.get("recipientId") == uid:
+            _schedule_send(loop, websocket, {
+                "type": "inbox.message",
+                "message": event.get("message"),
+            })
 
 
 @router.websocket("/api/ws/play")
@@ -303,7 +344,7 @@ async def ws_play(
 
     unsub = None
     uid: str | None = None
-    active: dict[str, Any] = {"id": None, "watched": set(), "closed": False}
+    active: dict[str, Any] = {"id": None, "watched": set(), "racerWatched": set(), "closed": False}
 
     try:
         # Support first-message ticket auth when no query parameter was passed.
@@ -365,6 +406,12 @@ async def ws_play(
             elif etype in ("match.paired", "tournament.paired"):
                 m = event.get("match")
                 if not isinstance(m, dict) or uid not in (m["white"]["id"], m["black"]["id"]):
+                    return
+            elif etype in _RACER_EVENT_TYPES:
+                if not event.get("raceId"):
+                    return
+            elif etype == "inbox.message":
+                if event.get("recipientId") != uid:
                     return
             else:
                 return
@@ -529,6 +576,22 @@ async def ws_play(
                         "matchId": match_id,
                         "count": removed_count,
                     })
+            elif mtype == "racer.watch":
+                race_id = msg.get("raceId")
+                if not isinstance(race_id, str) or not race_id.strip():
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "raceId is required"})
+                    continue
+                rid = race_id.strip()[:64]
+                active["racerWatched"].add(rid)
+                _add_racer_watcher(rid, websocket)
+            elif mtype == "racer.unwatch":
+                race_id = msg.get("raceId")
+                if not isinstance(race_id, str) or not race_id.strip():
+                    await _send(websocket, {"type": "match.error", "code": "invalid_message", "message": "raceId is required"})
+                    continue
+                rid = race_id.strip()[:64]
+                active["racerWatched"].discard(rid)
+                _remove_racer_watcher(rid, websocket)
             elif mtype == "abort":
                 match_id = msg.get("matchId")
                 if not isinstance(match_id, str):
@@ -588,6 +651,9 @@ async def ws_play(
                     "count": removed_count,
                 })
         active["watched"].clear()
+        for watched_rid in list(active.get("racerWatched") or ()):
+            _remove_racer_watcher(watched_rid, websocket)
+        active["racerWatched"].clear()
         if uid is not None:
             _user_sockets.get(uid, set()).discard(websocket)
             if not _user_sockets.get(uid):

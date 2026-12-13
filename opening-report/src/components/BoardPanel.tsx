@@ -8,17 +8,48 @@
  * listens for.
  */
 
-import { useRef, useCallback, useEffect, useState } from 'react';
+import { useRef, useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { createApiClient } from '@/api/client';
+import { subscribeToAnalysis } from '@/api/websocket';
 import { isAuthEnabled } from '@/config';
 import { isValidFen } from '@/lib/validation';
 import { useWorkspaceStore } from '@/state/workspace';
+import type { AnalysisJob } from '@/types';
 import ChessBoard, {
   normalizeFenForChessJs,
   type ChessBoardHandle,
   type GameMove,
 } from '@/features/board/ChessBoard';
+import EvalBar from '@/features/board/EvalBar';
+import KeyboardMoveInput from '@/features/board/KeyboardMoveInput';
 
 const DEFAULT_START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+const api = createApiClient();
+
+interface LiveEvalState {
+  evalCp: number | null;
+  mate: number | null;
+}
+
+function parseEngineEvalString(raw: string | undefined | null): LiveEvalState {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return { evalCp: null, mate: null };
+
+  const mateMatch = /^([+-])?(?:M|#)\s*([+-])?(\d+)$/i.exec(trimmed);
+  if (mateMatch) {
+    const n = Number.parseInt(mateMatch[3], 10);
+    if (!Number.isFinite(n) || n === 0) return { evalCp: null, mate: null };
+    const neg = mateMatch[1] === '-' || mateMatch[2] === '-';
+    return { evalCp: null, mate: neg ? -n : n };
+  }
+
+  const pawns = Number.parseFloat(trimmed);
+  if (Number.isFinite(pawns)) {
+    return { evalCp: Math.round(pawns * 100), mate: null };
+  }
+  return { evalCp: null, mate: null };
+}
 
 function readInitialPersistedFen(): string | undefined {
   const persisted = (useWorkspaceStore.getState().currentFen || '').trim();
@@ -38,9 +69,16 @@ export interface GenerateReportDetail {
 
 export default function BoardPanel() {
   const boardRef = useRef<ChessBoardHandle>(null);
+  const boardRowRef = useRef<HTMLDivElement>(null);
   const authEnabled = isAuthEnabled();
   const [loadedFen, setLoadedFen] = useState<string | undefined>(() => readInitialPersistedFen());
   const [boardNonce, setBoardNonce] = useState(0);
+  const [boardFlipped, setBoardFlipped] = useState(false);
+  const [liveEval, setLiveEval] = useState<LiveEvalState>({ evalCp: null, mate: null });
+  const [evalBarHeight, setEvalBarHeight] = useState<number | null>(null);
+
+  const activeEngineJobId = useWorkspaceStore((s) => s.activeEngineJobId);
+  const currentFen = useWorkspaceStore((s) => s.currentFen);
 
   // Keep workspace store FEN aligned with the rendered board if a stale/invalid
   // persisted FEN was ignored on mount (e.g. corrupted localStorage).
@@ -50,6 +88,97 @@ export default function BoardPanel() {
       useWorkspaceStore.getState().setCurrentFen(actualFen);
     }
   }, []);
+
+  // Reset live eval when navigating to a new position without an active analysis job.
+  useEffect(() => {
+    if (!activeEngineJobId) {
+      setLiveEval({ evalCp: null, mate: null });
+    }
+  }, [currentFen, activeEngineJobId]);
+
+  // Subscribe to live Stockfish analysis updates for the active engine job.
+  useEffect(() => {
+    if (!activeEngineJobId) return;
+    let cancelled = false;
+    let gotStreamUpdate = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+    const applyJob = (data: AnalysisJob | null | undefined) => {
+      if (cancelled || !data) return;
+      const topLine = Array.isArray(data.lines) ? data.lines[0] : undefined;
+      if (topLine?.eval != null) {
+        setLiveEval(parseEngineEvalString(topLine.eval));
+      }
+      if (data.status === 'complete' || data.status === 'stopped' || data.status === 'unknown') {
+        if (pollTimer !== null) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+    };
+
+    let unsubscribe: (() => void) | null = null;
+    try {
+      unsubscribe = subscribeToAnalysis(activeEngineJobId, (msg) => {
+        gotStreamUpdate = true;
+        applyJob(msg as AnalysisJob);
+      });
+    } catch {
+      // Fall back to HTTP polling when WebSocket is unavailable.
+    }
+
+    const fetchOnce = () => {
+      if (cancelled) return;
+      api
+        .getAnalysis(activeEngineJobId)
+        .then((job) => applyJob(job))
+        .catch(() => {
+          // Ignore transient network errors while engine warms up.
+        });
+    };
+
+    fetchOnce();
+    pollTimer = setInterval(() => {
+      if (!gotStreamUpdate) fetchOnce();
+    }, 900);
+
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+      if (pollTimer !== null) clearInterval(pollTimer);
+    };
+  }, [activeEngineJobId]);
+
+  // Allow direct eval push events (e.g., from analysis overlays or tests).
+  useEffect(() => {
+    const onDirectEval = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ evalCp?: number | null; mate?: number | null }>).detail;
+      if (!detail) return;
+      setLiveEval({
+        evalCp: detail.evalCp ?? null,
+        mate: detail.mate ?? null,
+      });
+    };
+    window.addEventListener('scidb:engine-eval', onDirectEval);
+    return () => window.removeEventListener('scidb:engine-eval', onDirectEval);
+  }, []);
+
+  // Keep the vertical EvalBar matched to the exact rendered board wrapper height.
+  useEffect(() => {
+    const rowEl = boardRowRef.current;
+    if (!rowEl || typeof ResizeObserver !== 'function') return;
+    const wrapperEl = rowEl.querySelector('.scidb-board-wrapper') as HTMLElement | null;
+    if (!wrapperEl) return;
+
+    const syncHeight = () => {
+      const h = Math.round(wrapperEl.getBoundingClientRect().height);
+      if (h > 0) setEvalBarHeight(h);
+    };
+    syncHeight();
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(wrapperEl);
+    return () => ro.disconnect();
+  }, [boardNonce]);
 
   // Listen for programmatic FEN loads (e.g. "Analyze Position" from Puzzles) and
   // UCI move applications (e.g. clicking a candidate move in Opening Explorer / Tablebase).
@@ -68,6 +197,7 @@ export default function BoardPanel() {
       const fen = (ev as CustomEvent<{ fen?: string }>).detail?.fen?.trim();
       if (!fen) return;
       setLoadedFen(fen);
+      setBoardFlipped(false);
       setBoardNonce((n) => n + 1);
       useWorkspaceStore.getState().setCurrentFen(fen);
     };
@@ -87,6 +217,11 @@ export default function BoardPanel() {
       }
     };
   }, []);
+
+  const handleKeyboardMove = useCallback(
+    (input: string): boolean => boardRef.current?.submitTextMove(input) ?? false,
+    [],
+  );
 
   const handleGenerate = useCallback(() => {
     const moves = boardRef.current?.getMoves() ?? [];
@@ -135,12 +270,33 @@ export default function BoardPanel() {
         </div>
       </div>
 
-      <ChessBoard
-        key={boardNonce}
-        ref={boardRef}
-        startFen={loadedFen}
-        onPositionChange={(fen) => window.ScidbWorkspace?.setCurrentFen(fen)}
-      />
+      <div
+        className="scidb-analysis-board-row"
+        ref={boardRowRef}
+        style={
+          evalBarHeight
+            ? ({ '--eval-bar-height': `${evalBarHeight}px` } as CSSProperties)
+            : undefined
+        }
+      >
+        <EvalBar
+          evalCp={liveEval.evalCp}
+          mate={liveEval.mate}
+          flipped={boardFlipped}
+        />
+        <div className="scidb-analysis-board-main">
+          <ChessBoard
+            key={boardNonce}
+            ref={boardRef}
+            startFen={loadedFen}
+            onPositionChange={(fen) => window.ScidbWorkspace?.setCurrentFen(fen)}
+            onFlipChange={setBoardFlipped}
+          />
+          <div className="scidb-analysis-kbd-wrap">
+            <KeyboardMoveInput onSubmitMove={handleKeyboardMove} />
+          </div>
+        </div>
+      </div>
 
       <div id="report-controls">
         <div className="section-heading">

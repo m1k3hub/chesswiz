@@ -88,6 +88,16 @@ except ImportError:
     puzzles = None  # type: ignore[assignment]
 
 try:
+    import puzzle_racer  # type: ignore
+except ImportError:
+    puzzle_racer = None  # type: ignore[assignment]
+
+try:
+    import inbox  # type: ignore
+except ImportError:
+    inbox = None  # type: ignore[assignment]
+
+try:
     import tablebase  # type: ignore
 except ImportError:
     tablebase = None  # type: ignore[assignment]
@@ -677,6 +687,20 @@ def _attach_phase1_play_services() -> None:
             account_service=accounts.account_service,
             session_factory=shared_sf,
         )
+    if inbox is not None and hasattr(inbox, "attach_inbox_services"):
+        inbox.attach_inbox_services(
+            play_service=play_service,
+            account_service=accounts.account_service,
+            session_factory=shared_sf,
+            is_online_fn=play_ws.is_user_online,
+        )
+    if puzzle_racer is not None and hasattr(puzzle_racer, "attach_racer_services"):
+        puzzle_racer.attach_racer_services(
+            play_service=play_service,
+            puzzle_service=puzzles.puzzle_service if puzzles is not None else None,
+            account_service=accounts.account_service,
+            session_factory=shared_sf,
+        )
 
 
 @asynccontextmanager
@@ -731,8 +755,14 @@ if play_ai is not None and hasattr(play_ai, "router"):
     app.include_router(play_ai.router)
 if game_review is not None and hasattr(game_review, "router"):
     app.include_router(game_review.router)
+if puzzle_racer is not None and hasattr(puzzle_racer, "router"):
+    # Mount strictly BEFORE puzzles.router so /api/puzzles/racer* is never
+    # swallowed by /api/puzzles/{puzzleId}.
+    app.include_router(puzzle_racer.router)
 if puzzles is not None and hasattr(puzzles, "router"):
     app.include_router(puzzles.router)
+if inbox is not None and hasattr(inbox, "router"):
+    app.include_router(inbox.router)
 if tablebase is not None and hasattr(tablebase, "router"):
     app.include_router(tablebase.router)
 if tournaments is not None and hasattr(tournaments, "router"):
@@ -759,6 +789,8 @@ _PUBLIC_API_METHOD_PATHS = frozenset({
 _CSRF_EXEMPT_PATHS = frozenset({
     "/api/auth/login",
     "/api/auth/register",
+    # Pure stateless HMAC guest-token minter (never reads or mutates account state).
+    "/api/play/guest",
 })
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _PUBLIC_API_PREFIXES = ("/api/play/",)
@@ -779,8 +811,9 @@ def _is_public_beta_allowed(method: str, path: str) -> bool:
     """Return True for free read/study/analysis routes allowed in SCIDB_PUBLIC_BETA=1.
 
     Mutating database/game/job/search endpoints, archiving, rated play,
-    social follow/following, account mutations, and billing checkout/portal
-    routes remain strictly locked without authentication.
+    social follow/following, direct inbox DMs (/api/inbox/*), account
+    mutations, and billing checkout/portal routes remain strictly locked
+    without authentication. /api/puzzles/racer* is allowed for signed guests.
     """
     if ".." in path.split("/"):
         return False

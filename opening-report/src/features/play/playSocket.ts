@@ -14,9 +14,61 @@ import { createApiClient } from '@/api/client';
 import { mockPlay } from './mockPlayBackend';
 import { setAuthoritativePlayUserId } from './playIdentity';
 
+export interface RacerWsEvent {
+  type: 'racer.state' | 'racer.progress' | 'racer.finish';
+  raceId?: string;
+  race?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface InboxWsMessage {
+  id: string;
+  senderId: string;
+  senderUsername: string;
+  recipientId: string;
+  recipientUsername: string;
+  body: string;
+  readAt: number | null;
+  createdAt: number;
+}
+
+export interface InboxWsEvent {
+  type: 'inbox.message';
+  recipientId?: string;
+  message?: InboxWsMessage;
+  [key: string]: unknown;
+}
+
+export type Phase5SocketEvent = RacerWsEvent | InboxWsEvent;
+export type PlaySocketEvent = PlayEvent | Phase5SocketEvent;
+
+export const INBOX_MESSAGE_DOM_EVENT = 'scidb:inbox-message';
+export const RACER_WS_DOM_EVENT = 'scidb:racer-event';
+
+export function isPhase5SocketEvent(event: { type?: unknown } | null | undefined): event is Phase5SocketEvent {
+  const t = event?.type;
+  return (
+    t === 'inbox.message' ||
+    t === 'racer.state' ||
+    t === 'racer.progress' ||
+    t === 'racer.finish'
+  );
+}
+
+export function dispatchPhase5DomEvent(event: Phase5SocketEvent): void {
+  if (typeof window === 'undefined' || typeof CustomEvent === 'undefined') return;
+  if (event.type === 'inbox.message') {
+    window.dispatchEvent(new CustomEvent(INBOX_MESSAGE_DOM_EVENT, { detail: event }));
+  } else {
+    window.dispatchEvent(new CustomEvent(RACER_WS_DOM_EVENT, { detail: event }));
+  }
+}
+
 export interface PlaySocket {
   /** Subscribe to play events. Returns an unsubscribe function. */
   subscribe(handler: (event: PlayEvent) => void): () => void;
+  /** Subscribe to all socket events including Phase 5 Racer and Inbox events. */
+  subscribeAny(handler: (event: PlaySocketEvent) => void): () => void;
   /** Subscribe to connection-state transitions; invoked immediately with current state. */
   onStatusChange(handler: (connected: boolean) => void): () => void;
   /** Current connection state. */
@@ -29,13 +81,17 @@ export interface PlaySocket {
   watchMatch(matchId: string): void;
   /** Unsubscribe from spectator updates for a match (`match.unwatch`). */
   unwatchMatch(matchId: string): void;
+  /** Subscribe to live Puzzle Racer updates for a race (`racer.watch`). */
+  watchRacer(raceId: string): void;
+  /** Unsubscribe from live Puzzle Racer updates for a race (`racer.unwatch`). */
+  unwatchRacer(raceId: string): void;
   /** Re-request a ticket and reconnect (used after login/register/logout identity transitions). */
   reconnect(): void;
   /** Close the connection and cancel any pending reconnect timers. */
   close(): void;
 }
 
-const FORWARDED_EVENT_TYPES = new Set<PlayEvent['type']>([
+const FORWARDED_EVENT_TYPES = new Set<string>([
   'seek.list',
   'seek.created',
   'seek.cancelled',
@@ -56,6 +112,10 @@ const FORWARDED_EVENT_TYPES = new Set<PlayEvent['type']>([
   'match.error',
   'tournament.paired',
   'match.berserk',
+  'racer.state',
+  'racer.progress',
+  'racer.finish',
+  'inbox.message',
 ]);
 
 const BASE_RECONNECT_MS = 1000;
@@ -93,6 +153,7 @@ class WsPlaySocket implements PlaySocket {
   readonly isRealTransport = true;
   private socket: WebSocket | null = null;
   private handlers: Array<(e: PlayEvent) => void> = [];
+  private anyHandlers: Array<(e: PlaySocketEvent) => void> = [];
   private statusHandlers: Array<(connected: boolean) => void> = [];
   private _connected = false;
   private closed = false;
@@ -100,6 +161,7 @@ class WsPlaySocket implements PlaySocket {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private connectSeq = 0;
   private watchedMatches = new Set<string>();
+  private watchedRaces = new Set<string>();
   private readonly requestTicket: () => Promise<PlayWsTicket>;
   private readonly maxReconnectAttempts: number;
   private readonly baseReconnectMs: number;
@@ -180,10 +242,17 @@ class WsPlaySocket implements PlaySocket {
         }
         this.reconnectAttempts = 0;
         this.setConnected(true);
-        // Replay any pending spectator subscriptions across initial connect or reconnect.
+        // Replay any pending spectator & Puzzle Racer subscriptions across initial connect or reconnect.
         for (const matchId of this.watchedMatches) {
           try {
             ws.send(JSON.stringify({ type: 'match.watch', matchId }));
+          } catch {
+            // Ignore transient send errors.
+          }
+        }
+        for (const raceId of this.watchedRaces) {
+          try {
+            ws.send(JSON.stringify({ type: 'racer.watch', raceId }));
           } catch {
             // Ignore transient send errors.
           }
@@ -216,7 +285,18 @@ class WsPlaySocket implements PlaySocket {
         }
         if (!data || typeof data !== 'object' || !('type' in data)) return;
         const t = (data as { type: unknown }).type;
-        if (typeof t === 'string' && FORWARDED_EVENT_TYPES.has(t as PlayEvent['type'])) {
+        if (typeof t === 'string' && FORWARDED_EVENT_TYPES.has(t)) {
+          const event = data as PlaySocketEvent;
+          if (isPhase5SocketEvent(event)) {
+            dispatchPhase5DomEvent(event);
+          }
+          for (const h of [...this.anyHandlers]) {
+            try {
+              h(event);
+            } catch {
+              // Isolate subscriber errors.
+            }
+          }
           for (const h of [...this.handlers]) {
             try {
               h(data as PlayEvent);
@@ -240,6 +320,13 @@ class WsPlaySocket implements PlaySocket {
     this.handlers.push(handler);
     return () => {
       this.handlers = this.handlers.filter((h) => h !== handler);
+    };
+  }
+
+  subscribeAny(handler: (e: PlaySocketEvent) => void): () => void {
+    this.anyHandlers.push(handler);
+    return () => {
+      this.anyHandlers = this.anyHandlers.filter((h) => h !== handler);
     };
   }
 
@@ -277,6 +364,22 @@ class WsPlaySocket implements PlaySocket {
     }
   }
 
+  watchRacer(raceId: string): void {
+    if (!raceId) return;
+    this.watchedRaces.add(raceId);
+    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify({ type: 'racer.watch', raceId }));
+    }
+  }
+
+  unwatchRacer(raceId: string): void {
+    if (!raceId) return;
+    this.watchedRaces.delete(raceId);
+    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify({ type: 'racer.unwatch', raceId }));
+    }
+  }
+
   reconnect(): void {
     if (this.closed) return;
     this.clearReconnectTimer();
@@ -303,6 +406,7 @@ class WsPlaySocket implements PlaySocket {
     this.closed = true;
     this.connectSeq += 1;
     this.watchedMatches.clear();
+    this.watchedRaces.clear();
     this.clearReconnectTimer();
     const ws = this.socket;
     this.socket = null;
@@ -319,6 +423,7 @@ class WsPlaySocket implements PlaySocket {
     }
     this.setConnected(false);
     this.handlers = [];
+    this.anyHandlers = [];
     this.statusHandlers = [];
   }
 }
@@ -349,6 +454,11 @@ class MockPlaySocket implements PlaySocket {
     return mockPlay.subscribe(handler);
   }
 
+  subscribeAny(handler: (e: PlaySocketEvent) => void): () => void {
+    this.setConnected(true);
+    return mockPlay.subscribe((e) => handler(e));
+  }
+
   onStatusChange(handler: (connected: boolean) => void): () => void {
     this.statusHandlers.push(handler);
     try {
@@ -371,6 +481,14 @@ class MockPlaySocket implements PlaySocket {
 
   unwatchMatch(matchId: string): void {
     if (matchId) mockPlay.unwatchMatch(matchId);
+  }
+
+  watchRacer(_raceId: string): void {
+    // Puzzle Racer uses REST + polling fallback in offline mock mode.
+  }
+
+  unwatchRacer(_raceId: string): void {
+    // Puzzle Racer uses REST + polling fallback in offline mock mode.
   }
 
   reconnect(): void {

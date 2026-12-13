@@ -6,7 +6,9 @@ import { PuzzlesPage } from './PuzzlesPage';
 import { PuzzleTrainer } from './PuzzleTrainer';
 import { PuzzleStreak } from './PuzzleStreak';
 import { PuzzleStorm } from './PuzzleStorm';
+import { PuzzleRacer } from './PuzzleRacer';
 import { PuzzleDashboard } from './PuzzleDashboard';
+import { RACER_WS_DOM_EVENT } from '@/features/play/playSocket';
 import {
   PuzzleApiError,
   getNextPuzzle,
@@ -15,6 +17,7 @@ import {
   submitPuzzleStep,
   type PuzzleCurrentUser,
   type PuzzlePayload,
+  type RaceSummary,
 } from './puzzleApi';
 
 const mounted: Array<{ root: Root; container: HTMLDivElement }> = [];
@@ -1060,5 +1063,379 @@ describe('PuzzleDashboard — rating summary, badges, theme drill & recent puzzl
     clickEl(forkPill ?? null);
     await flushMicrotasks();
     expect(nextUrls.some((u) => u.includes('theme=fork'))).toBe(true);
+  });
+});
+
+describe('PuzzleRacer — Lobby, Join/Start, Live Track, Solve Step, Skip & Finish', () => {
+  function makeRace(overrides: Partial<RaceSummary> = {}): RaceSummary {
+    return {
+      id: 'race-001',
+      hostId: 'u-alice',
+      hostUsername: 'AliceTactician',
+      status: 'lobby',
+      durationSec: 90,
+      startsAt: null,
+      endsAt: null,
+      totalPuzzles: 60,
+      players: [
+        {
+          userId: 'u-alice',
+          username: 'AliceTactician',
+          score: 0,
+          combo: 0,
+          puzzleIndex: 0,
+          solvedCount: 0,
+          mistakes: 0,
+          skipped: false,
+          isHost: true,
+        },
+      ],
+      myPlayer: {
+        userId: 'u-alice',
+        username: 'AliceTactician',
+        score: 0,
+        combo: 0,
+        puzzleIndex: 0,
+        solvedCount: 0,
+        mistakes: 0,
+        skipped: false,
+        isHost: true,
+      },
+      currentPuzzle: null,
+      ...overrides,
+    };
+  }
+
+  it('routes /puzzles/racer and /puzzles/racer/:id via PuzzlesPage and creates a race from the lobby', async () => {
+    const openRace = makeRace({
+      id: 'race-open-9',
+      hostId: 'u-bob',
+      hostUsername: 'BobSpeed',
+      myPlayer: null,
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.endsWith('/api/puzzles/racer') && method === 'GET') {
+        return jsonResponse({ races: [openRace] });
+      }
+      if (url.endsWith('/api/puzzles/racer') && method === 'POST') {
+        expect(init?.credentials).toBe('include');
+        expect((init?.headers as Record<string, string>)['X-CW-CSRF']).toBe('puzzle-csrf-token-99');
+        return jsonResponse({ race: makeRace({ id: 'race-new-55' }) }, 201);
+      }
+      if (url.endsWith('/api/puzzles/racer/race-new-55') && method === 'GET') {
+        return jsonResponse({ race: makeRace({ id: 'race-new-55' }) });
+      }
+      return jsonResponse({ detail: 'Not found' }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onNavigate = vi.fn();
+    const container = await mount(
+      createElement(PuzzlesPage, {
+        subRoute: 'racer',
+        currentUser: signedInUser,
+        onNavigate,
+        onAnalyzeFen: vi.fn(),
+        onOpenAuth: vi.fn(),
+      }),
+    );
+
+    expect(container.querySelector('[data-testid="puzzle-racer-lobby"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="racer-open-race-open-9"]')).toBeTruthy();
+
+    clickEl(container.querySelector('[data-testid="racer-create-btn"]'));
+    await flushMicrotasks();
+    expect(onNavigate).toHaveBeenCalledWith('/puzzles/racer/race-new-55');
+
+    // Direct race room subRoute mounts PuzzleRacer room lobby.
+    const roomEl = await mount(
+      createElement(PuzzlesPage, {
+        subRoute: 'racer/race-new-55',
+        currentUser: signedInUser,
+        onNavigate,
+        onAnalyzeFen: vi.fn(),
+        onOpenAuth: vi.fn(),
+      }),
+    );
+    expect(roomEl.querySelector('[data-testid="puzzle-racer-room-lobby"]')).toBeTruthy();
+    expect(
+      (roomEl.querySelector('[data-testid="racer-invite-input"]') as HTMLInputElement)?.value,
+    ).toContain('/puzzles/racer/race-new-55');
+  });
+
+  it('supports join, host start, live WS track progress, multi-ply solve, skip (1 free), and finish podium', async () => {
+    const now = Date.now();
+    let currentRace = makeRace({
+      id: 'race-live-1',
+      hostId: 'u-alice',
+      hostUsername: 'AliceTactician',
+      players: [
+        {
+          userId: 'u-alice',
+          username: 'AliceTactician',
+          score: 0,
+          combo: 0,
+          puzzleIndex: 0,
+          solvedCount: 0,
+          mistakes: 0,
+          skipped: false,
+          isHost: true,
+        },
+      ],
+      myPlayer: null, // Start unjoined to test Join button first
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url.endsWith('/api/puzzles/racer/race-live-1') && method === 'GET') {
+        return jsonResponse({ race: currentRace });
+      }
+      if (url.endsWith('/api/puzzles/racer/race-live-1/join') && method === 'POST') {
+        currentRace = {
+          ...currentRace,
+          myPlayer: currentRace.players[0],
+        };
+        return jsonResponse({ race: currentRace });
+      }
+      if (url.endsWith('/api/puzzles/racer/race-live-1/start') && method === 'POST') {
+        currentRace = {
+          ...currentRace,
+          status: 'racing',
+          startsAt: now - 1000,
+          endsAt: now + 89_000,
+          players: [
+            currentRace.players[0],
+            {
+              userId: 'u-bob',
+              username: 'BobRacer',
+              score: 1,
+              combo: 1,
+              puzzleIndex: 1,
+              solvedCount: 1,
+              mistakes: 0,
+              skipped: false,
+              isHost: false,
+            },
+          ],
+          myPlayer: currentRace.players[0],
+          currentPuzzle: MULTI_PLY_PUZZLE,
+        };
+        return jsonResponse({ race: currentRace });
+      }
+      if (url.endsWith('/api/puzzles/racer/race-live-1/step') && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}')) as { uci: string; plyIndex: number };
+        if (body.plyIndex === 0 && body.uci === 'e2e8') {
+          return jsonResponse({
+            correct: true,
+            complete: false,
+            failed: false,
+            replyUci: 'f8e8',
+            replySan: 'Rxe8',
+            fenAfter: MULTI_PLY_AFTER_REPLY_FEN,
+            nextPlyIndex: 2,
+            race: currentRace,
+          });
+        }
+        if (body.plyIndex === 2 && body.uci === 'e1e8') {
+          const updatedAlice = {
+            ...currentRace.players[0],
+            score: 2,
+            combo: 2,
+            puzzleIndex: 1,
+            solvedCount: 1,
+          };
+          currentRace = {
+            ...currentRace,
+            players: [updatedAlice, currentRace.players[1]],
+            myPlayer: updatedAlice,
+            currentPuzzle: WHITE_M1_PUZZLE,
+          };
+          return jsonResponse({
+            correct: true,
+            complete: true,
+            failed: false,
+            replyUci: null,
+            fenAfter: null,
+            nextPlyIndex: 3,
+            nextPuzzle: WHITE_M1_PUZZLE,
+            race: currentRace,
+          });
+        }
+        return jsonResponse({ detail: `Unexpected move ${body.uci}` }, 400);
+      }
+      if (url.endsWith('/api/puzzles/racer/race-live-1/skip') && method === 'POST') {
+        const skippedAlice = {
+          ...currentRace.players[0],
+          skipped: true,
+          puzzleIndex: 2,
+        };
+        currentRace = {
+          ...currentRace,
+          players: [skippedAlice, currentRace.players[1]],
+          myPlayer: skippedAlice,
+          currentPuzzle: BLACK_PUZZLE,
+        };
+        return jsonResponse({
+          race: currentRace,
+          nextPuzzle: BLACK_PUZZLE,
+        });
+      }
+      if (url.endsWith('/api/puzzles/racer/race-live-1/finish') && method === 'POST') {
+        currentRace = {
+          ...currentRace,
+          status: 'finished',
+        };
+        return jsonResponse({ race: currentRace });
+      }
+      return jsonResponse({ detail: `Unexpected ${method} ${url}` }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onNavigate = vi.fn();
+    const container = await mount(
+      createElement(PuzzleRacer, {
+        raceId: 'race-live-1',
+        currentUser: { id: 'u-viewer-nonhost', username: 'GuestJoiner' },
+        onNavigate,
+      }),
+    );
+
+    // Non-joined user sees Join Race button.
+    const joinBtn = container.querySelector('[data-testid="racer-join-btn"]');
+    expect(joinBtn).toBeTruthy();
+    clickEl(joinBtn);
+    await flushMicrotasks();
+
+    // After joining as host player in payload, Start Race appears.
+    const startBtn = container.querySelector('[data-testid="racer-start-btn"]');
+    expect(startBtn).toBeTruthy();
+    clickEl(startBtn);
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-testid="puzzle-racer-active"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="racer-track"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="racer-timer"]')).toBeTruthy();
+
+    // Multi-ply solve: 1. Qe8 Rxe8 (auto-reply) 2. Rxe8#
+    await playBoardMove(container, 'e2', 'e8');
+    expect(container.textContent).toContain('Good move! Keep going');
+    await playBoardMove(container, 'e1', 'e8');
+    expect(container.querySelector('[data-testid="racer-my-score"]')?.textContent).toBe('2');
+    expect(container.querySelector('[data-testid="racer-combo-u-alice"]')?.textContent).toContain('2');
+
+    // WS racer.progress updates BobRacer's score live on the track.
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(RACER_WS_DOM_EVENT, {
+          detail: {
+            type: 'racer.progress',
+            raceId: 'race-live-1',
+            race: {
+              ...currentRace,
+              players: [
+                currentRace.players[0],
+                { ...currentRace.players[1], score: 5, combo: 5, solvedCount: 4 },
+              ],
+            },
+          },
+        }),
+      );
+    });
+    expect(container.querySelector('[data-testid="racer-score-u-bob"]')?.textContent).toBe('5');
+    expect(container.querySelector('[data-testid="racer-combo-u-bob"]')?.textContent).toContain('×2');
+
+    // Use 1 free skip -> advances puzzle and disables Skip button.
+    const skipBtn = container.querySelector('[data-testid="racer-skip-btn"]') as HTMLButtonElement;
+    expect(skipBtn.disabled).toBe(false);
+    clickEl(skipBtn);
+    await flushMicrotasks();
+    expect((container.querySelector('[data-testid="racer-skip-btn"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(container.querySelector('[data-testid="racer-skip-btn"]')?.textContent).toContain('Skip Used');
+
+    // Finish race -> shows Podium Standings & Race Again button.
+    clickEl(container.querySelector('[data-testid="racer-finish-btn"]'));
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="puzzle-racer-finished"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="racer-podium"]')?.textContent).toContain('🥇');
+    expect(container.querySelector('[data-testid="racer-again-btn"]')).toBeTruthy();
+  });
+
+  it('fetches currentPuzzle and renders the board when WS racer.state transitions countdown -> racing without currentPuzzle', async () => {
+    const now = Date.now();
+    const countdownRace = makeRace({
+      id: 'race-cd-1',
+      status: 'countdown',
+      startsAt: now + 3000,
+      endsAt: now + 93_000,
+      currentPuzzle: null,
+    });
+    const racingRaceWithPuzzle = makeRace({
+      id: 'race-cd-1',
+      status: 'racing',
+      startsAt: now - 500,
+      endsAt: now + 89_500,
+      currentPuzzle: WHITE_M1_PUZZLE,
+    });
+
+    let getCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.endsWith('/api/puzzles/racer/race-cd-1') && method === 'GET') {
+        getCount += 1;
+        return jsonResponse({
+          race: getCount === 1 ? countdownRace : racingRaceWithPuzzle,
+        });
+      }
+      return jsonResponse({ detail: `Unexpected ${method} ${url}` }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const container = await mount(
+      createElement(PuzzleRacer, {
+        raceId: 'race-cd-1',
+        currentUser: signedInUser,
+        onNavigate: vi.fn(),
+      }),
+    );
+
+    // Initially in countdown overlay with no board yet.
+    expect(container.querySelector('[data-testid="racer-countdown-overlay"]')).toBeTruthy();
+    expect(container.querySelector('.scidb-board')).toBeNull();
+    expect(getCount).toBe(1);
+
+    // Server broadcasts public WS racer.state (countdown -> racing) WITHOUT currentPuzzle.
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(RACER_WS_DOM_EVENT, {
+          detail: {
+            type: 'racer.state',
+            raceId: 'race-cd-1',
+            race: {
+              id: 'race-cd-1',
+              hostId: 'u-alice',
+              hostUsername: 'AliceTactician',
+              status: 'racing',
+              durationSec: 90,
+              startsAt: now - 500,
+              endsAt: now + 89_500,
+              totalPuzzles: 60,
+              players: countdownRace.players,
+            },
+          },
+        }),
+      );
+    });
+    await flushMicrotasks();
+
+    // Must have re-fetched GET /api/puzzles/racer/race-cd-1 and mounted the active ChessBoard!
+    expect(getCount).toBeGreaterThanOrEqual(2);
+    expect(container.querySelector('[data-testid="racer-countdown-overlay"]')).toBeNull();
+    expect(container.querySelector('.scidb-board')).toBeTruthy();
+    expect(container.querySelector('[data-square="e1"]')).toBeTruthy();
   });
 });

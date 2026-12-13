@@ -587,3 +587,48 @@ class IcsModReport(Base):
     moderator_note = Column(Text, nullable=True)
     created_at = Column(BigInteger, nullable=False, index=True)
     resolved_at = Column(BigInteger, nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 (migration 0010_phase5_polish): Direct Inbox DMs & Multiplayer
+# Puzzle Racer. Portable across SQLite and PostgreSQL.
+# ---------------------------------------------------------------------------
+
+
+class IcsMessage(Base):
+    __tablename__ = "ics_messages"
+
+    id = Column(String(64), primary_key=True)
+    sender_id = Column(String(64), nullable=False, index=True)
+    sender_username = Column(String(64), nullable=False)
+    recipient_id = Column(String(64), nullable=False, index=True)
+    recipient_username = Column(String(64), nullable=False)
+    body = Column(Text, nullable=False)
+    read_at = Column(BigInteger, nullable=True)
+    created_at = Column(BigInteger, nullable=False, index=True)
+
+    __table_args__ = (
+        Index("ix_ics_messages_recipient_read", "recipient_id", "read_at"),
+        Index("ix_ics_messages_sender_recipient_created", "sender_id", "recipient_id", "created_at"),
+        Index("ix_ics_messages_recipient_sender_created", "recipient_id", "sender_id", "created_at"),
+    )
+
+
+class IcsPuzzleRace(Base):
+    __tablename__ = "ics_puzzle_races"
+
+    id = Column(String(64), primary_key=True)
+    host_id = Column(String(64), nullable=False, index=True)
+    host_username = Column(String(64), nullable=False)
+    status = Column(String(16), nullable=False, default="lobby", index=True)  # lobby|countdown|racing|finished
+    duration_sec = Column(Integer, nullable=False, default=90)
+    is_public = Column(Boolean, nullable=False, default=True)
+    puzzle_ids_json = Column(Text, nullable=False, default="[]")
+    players_json = Column(Text, nullable=False, default="[]")
+    starts_at = Column(BigInteger, nullable=True)
+    ends_at = Column(BigInteger, nullable=True)
+    created_at = Column(BigInteger, nullable=False, index=True)
+
+    __table_args__ = (
+        Index("ix_ics_puzzle_races_status_created", "status", "created_at"),
+    )

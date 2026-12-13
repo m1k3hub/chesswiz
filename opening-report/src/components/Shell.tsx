@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import Header, { type HeaderPhase4Section } from './Header';
+import { createApiClient } from '@/api/client';
+import Header, { type HeaderPhase4Section, type InboxUnreadSync } from './Header';
 import DatabaseRail from './DatabaseRail';
 import BoardPanel from './BoardPanel';
 import ReportPanel from './ReportPanel';
@@ -8,6 +9,8 @@ import { useAccount } from '@/features/auth/AccountProvider';
 import type { AuthModalTab } from '@/features/auth/AuthModal';
 import { useWorkspaceStore } from '@/state/workspace';
 import { navigateToPath, navigateToRoute, parseAppRoute } from '@/features/play/playRouting';
+
+const api = createApiClient();
 
 // Feature modals & views are lazy-loaded so they only enter the bundle when first opened.
 const DatabaseModal = lazy(() => import('@/features/database/DatabaseModal'));
@@ -37,6 +40,8 @@ const TeamsPage = lazy(() => import('@/features/community/TeamsPage'));
 const SimulsPage = lazy(() => import('@/features/community/SimulsPage'));
 const BroadcastsPage = lazy(() => import('@/features/community/BroadcastsPage'));
 const ModerationPage = lazy(() => import('@/features/community/ModerationPage'));
+const BoardEditorPage = lazy(() => import('@/features/board/BoardEditorPage'));
+const InboxPage = lazy(() => import('@/features/inbox/InboxPage'));
 
 type Phase4Route =
   | { kind: 'tournaments'; tournamentId: string | null }
@@ -44,7 +49,9 @@ type Phase4Route =
   | { kind: 'teams'; slug: string | null }
   | { kind: 'simuls'; simulId: string | null }
   | { kind: 'broadcasts'; broadcastId: string | null }
-  | { kind: 'mod' };
+  | { kind: 'mod' }
+  | { kind: 'editor' }
+  | { kind: 'inbox'; peerUsername: string | null };
 
 function decodeRouteSegment(raw: string): string {
   try {
@@ -72,6 +79,10 @@ function parsePhase4Route(pathname: string): Phase4Route | null {
   const bMatch = clean.match(/^\/broadcasts\/([^/]+)$/);
   if (bMatch) return { kind: 'broadcasts', broadcastId: decodeRouteSegment(bMatch[1]) };
   if (clean === '/mod' || clean.startsWith('/mod/')) return { kind: 'mod' };
+  if (clean === '/editor' || clean.startsWith('/editor/')) return { kind: 'editor' };
+  if (clean === '/inbox') return { kind: 'inbox', peerUsername: null };
+  const inboxMatch = clean.match(/^\/inbox\/([^/]+)$/);
+  if (inboxMatch) return { kind: 'inbox', peerUsername: decodeRouteSegment(inboxMatch[1]) };
   return null;
 }
 
@@ -89,13 +100,18 @@ function buildPhase4Path(route: Phase4Route): string {
       return route.broadcastId ? `/broadcasts/${encodeURIComponent(route.broadcastId)}` : '/broadcasts';
     case 'mod':
       return '/mod';
+    case 'editor':
+      return '/editor';
+    case 'inbox':
+      return route.peerUsername ? `/inbox/${encodeURIComponent(route.peerUsername)}` : '/inbox';
   }
 }
 
 /**
  * Parse `/puzzles`, `/puzzles/daily`, `/puzzles/streak`, `/puzzles/storm`,
- * `/puzzles/dashboard`, and `/puzzles/:id` (preserving optional `?query`) into
- * the `subRoute` prop consumed by `PuzzlesPage`, or `null` for non-puzzle paths.
+ * `/puzzles/racer`, `/puzzles/racer/:id`, `/puzzles/dashboard`, and
+ * `/puzzles/:id` (preserving optional `?query`) into the `subRoute` prop
+ * consumed by `PuzzlesPage`, or `null` for non-puzzle paths.
  */
 function parsePuzzlesSubRoute(pathname: string, search = ''): string | null {
   const clean = (pathname || '/').replace(/\/+$/, '') || '/';
@@ -105,12 +121,7 @@ function parsePuzzlesSubRoute(pathname: string, search = ''): string | null {
   }
   if (clean.startsWith('/puzzles/')) {
     const rest = clean.slice('/puzzles/'.length);
-    let decoded = rest;
-    try {
-      decoded = decodeURIComponent(rest);
-    } catch {
-      decoded = rest;
-    }
+    const decoded = rest.split('/').map(decodeRouteSegment).join('/');
     return `${decoded}${query}`;
   }
   return null;
@@ -131,14 +142,16 @@ function buildPuzzlesPath(subRoute: string): string {
  * Default `/` landing is the Lichess-style Play Lobby (`activePlayMode = 'play'`).
  * Supported SPA routes: `/`, `/play`, `/game/:id`, `/challenge/:id`, `/tv`,
  * `/puzzles`, `/puzzles/daily`, `/puzzles/streak`, `/puzzles/storm`,
- * `/puzzles/dashboard`, `/puzzles/:id`, `/@/:username`, `/players`, `/friends`,
+ * `/puzzles/racer`, `/puzzles/racer/:id`, `/puzzles/dashboard`, `/puzzles/:id`,
+ * `/editor`, `/inbox`, `/inbox/:username`, `/tournaments`, `/studies`, `/teams`,
+ * `/simuls`, `/broadcasts`, `/mod`, `/@/:username`, `/players`, `/friends`,
  * `/analysis`, `/workspace` (plus backwards-compatible `?mode=play` / `#play`).
  *
  * PlayCenter stays mounted once entered so its WebSocket subscription and live
  * match/seek/challenge state survive temporary switches to Puzzles/Profile/
- * Players/Friends/Analysis; similarly, DatabaseRail, BoardPanel, and ReportPanel
- * stay mounted (hidden via CSS in play/puzzles mode) so unsaved analysis state
- * is preserved.
+ * Players/Friends/Analysis/Inbox; similarly, DatabaseRail, BoardPanel, and
+ * ReportPanel stay mounted (hidden via CSS in play/overlay modes) so unsaved
+ * analysis state is preserved.
  */
 export default function Shell() {
   const account = useAccount();
@@ -160,6 +173,7 @@ export default function Shell() {
   );
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab | null>(null);
   const [challengeTargetUser, setChallengeTargetUser] = useState<string | null>(null);
+  const [inboxUnreadSync, setInboxUnreadSync] = useState<InboxUnreadSync | null>(null);
 
   // Synchronize SPA route from initial URL and browser back/forward navigation.
   useEffect(() => {
@@ -199,7 +213,7 @@ export default function Shell() {
   }, [activePlayMode, puzzlesSubRoute]);
 
   // If another subsystem (e.g. live match or tournament pairing WS) navigates away from
-  // `/puzzles*` or Phase 4 overlay paths, leave that overlay immediately.
+  // `/puzzles*` or overlay paths, leave that overlay immediately.
   const prevAppRouteRef = useRef(appRoute);
   useEffect(() => {
     if (prevAppRouteRef.current === appRoute) return;
@@ -312,6 +326,66 @@ export default function Shell() {
     navigateToRoute({ kind: 'analysis' });
   }, []);
 
+  const handlePlayAiFen = useCallback((fen: string) => {
+    const trimmed = (fen || '').trim();
+    const toast = window.ScidbWorkspace?.toast || console.log;
+    const turn = trimmed.split(/\s+/)[1];
+    const color: 'white' | 'black' = turn === 'b' ? 'black' : 'white';
+    void api
+      .createAiMatch({
+        level: 3,
+        color,
+        variant: 'standard',
+        timeControl: { kind: 'unlimited', baseSeconds: 0, incrementSeconds: 0 },
+        ...(trimmed ? { startFen: trimmed } : {}),
+      })
+      .then((match) => {
+        setPuzzlesSubRoute(null);
+        setPhase4Route(null);
+        setPlayMounted(true);
+        const store = useWorkspaceStore.getState();
+        store.setPoolSearch(null);
+        store.setActiveMatch(match);
+        store.setActiveMatchMoves([]);
+        navigateToRoute({ kind: 'game', matchId: match.id });
+        toast('Started custom position vs Stockfish Level 3', 'success');
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast(`Could not start AI game: ${msg}`, 'warning');
+      });
+  }, []);
+
+  const handleChallengeFen = useCallback((fen: string) => {
+    const trimmed = (fen || '').trim();
+    const toast = window.ScidbWorkspace?.toast || console.log;
+    void api
+      .createChallenge({
+        timeControl: { kind: 'blitz', baseSeconds: 300, incrementSeconds: 3 },
+        variant: 'standard',
+        color: 'random',
+        rated: false,
+        ...(trimmed ? { startFen: trimmed } : {}),
+      })
+      .then((challenge) => {
+        setPuzzlesSubRoute(null);
+        setPhase4Route(null);
+        setPlayMounted(true);
+        useWorkspaceStore.getState().setActiveChallenge(challenge);
+        navigateToRoute({ kind: 'challenge', challengeId: challenge.id });
+        toast('Challenge link created from custom position!', 'success');
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast(`Could not create challenge: ${msg}`, 'warning');
+      });
+  }, []);
+
+  const handleInboxUnreadChange = useCallback((count: number) => {
+    const safe = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    setInboxUnreadSync((prev) => ({ count: safe, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
   const handleWatchMatch = useCallback((matchId: string) => {
     setPuzzlesSubRoute(null);
     setPhase4Route(null);
@@ -371,6 +445,13 @@ export default function Shell() {
     .filter(Boolean)
     .join(' ');
 
+  const overlayLabel =
+    phase4Route?.kind === 'editor'
+      ? 'Board editor'
+      : phase4Route?.kind === 'inbox'
+        ? 'Direct messages inbox'
+        : 'Community and tournaments';
+
   return (
     <>
       <Header
@@ -380,6 +461,7 @@ export default function Shell() {
         onLeavePuzzles={handleLeavePuzzles}
         activePhase4Section={activePhase4Section}
         onNavigatePath={handleNavigatePath}
+        inboxUnreadSync={inboxUnreadSync}
       />
       <div id="main-layout" className={layoutClass}>
         <DatabaseRail />
@@ -404,7 +486,7 @@ export default function Shell() {
           </main>
         )}
         {isPhase4Route && phase4Route && (
-          <main className="community-route-shell" aria-label="Community and tournaments">
+          <main className="community-route-shell" aria-label={overlayLabel}>
             <Suspense fallback={<ShellFallback />}>
               {phase4Route.kind === 'tournaments' && (
                 <TournamentsPage
@@ -452,6 +534,22 @@ export default function Shell() {
                   currentUser={account.user}
                   onNavigate={handleNavigatePath}
                   onOpenAuth={handleOpenAuth}
+                />
+              )}
+              {phase4Route.kind === 'editor' && (
+                <BoardEditorPage
+                  onAnalyzeFen={handleAnalyzeFen}
+                  onPlayAiFen={handlePlayAiFen}
+                  onChallengeFen={handleChallengeFen}
+                />
+              )}
+              {phase4Route.kind === 'inbox' && (
+                <InboxPage
+                  peerUsername={phase4Route.peerUsername}
+                  currentUser={account.user}
+                  onNavigate={handleNavigatePath}
+                  onOpenAuth={(mode) => handleOpenAuth(mode)}
+                  onUnreadChange={handleInboxUnreadChange}
                 />
               )}
             </Suspense>

@@ -293,25 +293,39 @@ export function FriendsPanel({
                       <div className="social-friend-actions">
                         {isSelf ? (
                           <span className="social-rating-muted">You</span>
-                        ) : alreadyFollowing ? (
-                          <button
-                            type="button"
-                            className="social-btn social-btn-ghost"
-                            disabled={busy}
-                            onClick={() => void handleUnfollow(user.username)}
-                          >
-                            Following ✓
-                          </button>
                         ) : (
-                          <button
-                            type="button"
-                            className="social-btn social-btn-primary"
-                            data-testid={`follow-search-${user.username}`}
-                            disabled={busy}
-                            onClick={() => void handleFollowFromSearch(user)}
-                          >
-                            {busy ? 'Following…' : '+ Follow'}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="social-btn social-btn-secondary"
+                              data-testid={`message-search-${user.username}`}
+                              onClick={() =>
+                                onNavigate(`/inbox/${encodeURIComponent(user.username)}`)
+                              }
+                            >
+                              ✉ Message
+                            </button>
+                            {alreadyFollowing ? (
+                              <button
+                                type="button"
+                                className="social-btn social-btn-ghost"
+                                disabled={busy}
+                                onClick={() => void handleUnfollow(user.username)}
+                              >
+                                Following ✓
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="social-btn social-btn-primary"
+                                data-testid={`follow-search-${user.username}`}
+                                disabled={busy}
+                                onClick={() => void handleFollowFromSearch(user)}
+                              >
+                                {busy ? 'Following…' : '+ Follow'}
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </li>
@@ -413,6 +427,14 @@ export function FriendsPanel({
                       onClick={() => onChallengeUser(entry.username)}
                     >
                       ⚔ Challenge
+                    </button>
+                    <button
+                      type="button"
+                      className="social-btn social-btn-secondary"
+                      data-testid={`message-friend-${entry.username}`}
+                      onClick={() => onNavigate(`/inbox/${encodeURIComponent(entry.username)}`)}
+                    >
+                      ✉ Message
                     </button>
                     <button
                       type="button"

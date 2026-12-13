@@ -217,7 +217,7 @@ def test_alembic_0007_upgrade_downgrade_and_postgres_sql(monkeypatch, tmp_path, 
         insp = sa.inspect(engine)
         assert puzzle_tables <= set(insp.get_table_names())
         with engine.begin() as conn:
-            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0009_puzzle_scale_indexes"
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0010_phase5_polish"
 
         command.downgrade(cfg, "0006_phase2_accounts")
         tables_after = set(sa.inspect(engine).get_table_names())
@@ -808,7 +808,7 @@ def test_alembic_0009_puzzle_scale_indexes_sqlite_and_postgres_sql(monkeypatch, 
         idx_names = {ix["name"] for ix in insp.get_indexes("ics_puzzles")}
         assert "ix_ics_puzzles_rating_id" in idx_names
         with engine.begin() as conn:
-            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0009_puzzle_scale_indexes"
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0010_phase5_polish"
 
         command.downgrade(cfg, "0008_phase4_ics")
         insp2 = sa.inspect(engine)

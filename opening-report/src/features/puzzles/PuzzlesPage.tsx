@@ -3,6 +3,7 @@ import type { PuzzleCurrentUser } from './puzzleApi';
 import { PuzzleTrainer } from './PuzzleTrainer';
 import { PuzzleStreak } from './PuzzleStreak';
 import { PuzzleStorm } from './PuzzleStorm';
+import { PuzzleRacer } from './PuzzleRacer';
 import { PuzzleDashboard } from './PuzzleDashboard';
 import './puzzles.css';
 
@@ -14,7 +15,7 @@ export interface PuzzlesPageProps {
   onOpenAuth: (mode: 'login' | 'register') => void;
 }
 
-type PuzzleNavKey = 'trainer' | 'daily' | 'streak' | 'storm' | 'dashboard';
+type PuzzleNavKey = 'trainer' | 'daily' | 'streak' | 'storm' | 'racer' | 'dashboard';
 
 interface NavTab {
   key: PuzzleNavKey;
@@ -28,12 +29,14 @@ const NAV_TABS: readonly NavTab[] = [
   { key: 'daily', label: 'Daily Puzzle', icon: '☀', path: '/puzzles/daily' },
   { key: 'streak', label: 'Puzzle Streak', icon: '🔥', path: '/puzzles/streak' },
   { key: 'storm', label: 'Puzzle Storm', icon: '⚡', path: '/puzzles/storm' },
+  { key: 'racer', label: 'Racer', icon: '🏁', path: '/puzzles/racer' },
   { key: 'dashboard', label: 'Dashboard', icon: '📊', path: '/puzzles/dashboard' },
 ] as const;
 
 function parseSubRoute(raw: string): {
   activeNav: PuzzleNavKey;
   puzzleId?: string;
+  raceId?: string;
   queryTheme?: string;
 } {
   const [pathPart, queryPart] = (raw || '').split('?');
@@ -52,6 +55,17 @@ function parseSubRoute(raw: string): {
   if (lower === 'daily') return { activeNav: 'daily' };
   if (lower === 'streak') return { activeNav: 'streak' };
   if (lower === 'storm') return { activeNav: 'storm' };
+  if (lower === 'racer') return { activeNav: 'racer' };
+  if (lower.startsWith('racer/')) {
+    const rawRaceId = cleaned.slice('racer/'.length);
+    let decodedRaceId = rawRaceId;
+    try {
+      decodedRaceId = decodeURIComponent(rawRaceId);
+    } catch {
+      decodedRaceId = rawRaceId;
+    }
+    return { activeNav: 'racer', raceId: decodedRaceId || undefined };
+  }
   if (lower === 'dashboard') return { activeNav: 'dashboard' };
 
   let decoded = cleaned;
@@ -145,6 +159,16 @@ export function PuzzlesPage({
 
         {parsed.activeNav === 'storm' && (
           <PuzzleStorm
+            currentUser={currentUser}
+            onNavigate={onNavigate}
+            onAnalyzeFen={onAnalyzeFen}
+            onOpenAuth={onOpenAuth}
+          />
+        )}
+
+        {parsed.activeNav === 'racer' && (
+          <PuzzleRacer
+            raceId={parsed.raceId}
             currentUser={currentUser}
             onNavigate={onNavigate}
             onAnalyzeFen={onAnalyzeFen}

@@ -316,6 +316,17 @@ export function ProfilePage({
           {currentUser && !isOwnProfile && (
             <button
               type="button"
+              className="social-btn social-btn-secondary"
+              data-testid="message-user-btn"
+              onClick={() => onNavigate(`/inbox/${encodeURIComponent(profile.username)}`)}
+            >
+              ✉ Message
+            </button>
+          )}
+
+          {currentUser && !isOwnProfile && (
+            <button
+              type="button"
               className={`social-btn ${profile.isFollowing ? 'social-btn-secondary' : 'social-btn-ghost'}`}
               data-testid="follow-toggle-btn"
               disabled={followBusy}

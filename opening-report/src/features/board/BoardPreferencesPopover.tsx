@@ -190,6 +190,15 @@ export default function BoardPreferencesPopover({
               />
               <span>Zen mode</span>
             </label>
+            <label className="scidb-pref-toggle">
+              <input
+                type="checkbox"
+                data-pref-toggle="animatePieces"
+                checked={prefs.animatePieces}
+                onChange={(e) => onUpdatePref('animatePieces', e.target.checked)}
+              />
+              <span>Animate pieces</span>
+            </label>
           </div>
         </div>
       )}

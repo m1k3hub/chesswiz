@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import ChessBoard, { type ChessBoardHandle } from '@/features/board/ChessBoard';
+import { EvalBar } from '../board/EvalBar';
+import { KeyboardMoveInput } from '../board/KeyboardMoveInput';
 import { createApiClient } from '@/api/client';
 import { useWorkspaceStore } from '@/state/workspace';
 import { getSharedPlaySocket } from './playSocket';
@@ -77,6 +79,8 @@ function renderRatingBadge(rc: PlayRatingChange | undefined, labelPrefix?: strin
 type ExtendedBoardHandle = ChessBoardHandle & {
   jumpToPly?: (ply: number | null) => void;
   toggleFlip?: () => void;
+  submitTextMove?: (text: string) => boolean;
+  isFlipped?: () => boolean;
 };
 
 /**
@@ -87,6 +91,7 @@ type ExtendedBoardHandle = ChessBoardHandle & {
  */
 export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoardPanelProps) {
   const boardRef = useRef<ExtendedBoardHandle>(null);
+  const boardRowRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const activeMatch = useWorkspaceStore((s) => s.activeMatch);
   const activeMatchMoves = useWorkspaceStore((s) => s.activeMatchMoves);
@@ -97,6 +102,9 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
   const gameReviews = useWorkspaceStore((s) => s.gameReviews);
 
   const [viewPly, setViewPly] = useState<number | null>(null);
+  const [boardFlipped, setBoardFlipped] = useState(false);
+  const [evalBarHeight, setEvalBarHeight] = useState<number | null>(null);
+  const [kbdInputOpen, setKbdInputOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
   const [reviewTrigger, setReviewTrigger] = useState(0);
   const [condOpen, setCondOpen] = useState(false);
@@ -136,6 +144,7 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
   useEffect(() => {
     submittedRef.current = 0;
     setViewPly(null);
+    setBoardFlipped(myColor === 'b');
     setConditions(activeMatchRef.current?.conditionalPremoves ?? {});
     setCondError(null);
     setOppUciInput('');
@@ -144,6 +153,26 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
     setReportNote('');
     setReportStatus(null);
     prevPlyRef.current = activeMatchRef.current?.ply ?? 0;
+  }, [activeMatchId, myColor]);
+
+  // Keep post-game EvalBar height synced with the rendered board square height.
+  useEffect(() => {
+    const row = boardRowRef.current;
+    if (!row) return;
+    const measure = () => {
+      const boardEl = row.querySelector('.scidb-board') as HTMLElement | null;
+      if (boardEl) {
+        const h = Math.round(boardEl.getBoundingClientRect().height);
+        if (h > 0) setEvalBarHeight(h);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(row);
+    const boardEl = row.querySelector('.scidb-board');
+    if (boardEl) ro.observe(boardEl);
+    return () => ro.disconnect();
   }, [activeMatchId]);
 
   // Hydrate private conditional premoves from GET /api/play/match/{id}/conditional-premoves
@@ -353,10 +382,19 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
   const handleFlipBoard = useCallback(() => {
     if (boardRef.current?.toggleFlip) {
       boardRef.current.toggleFlip();
+      if (typeof boardRef.current.isFlipped === 'function') {
+        setBoardFlipped(boardRef.current.isFlipped());
+      } else {
+        setBoardFlipped((f) => !f);
+      }
       return;
     }
     const flipBtn = panelRef.current?.querySelector('.scidb-controls [title="Flip board"]') as HTMLButtonElement | null;
     flipBtn?.click();
+  }, []);
+
+  const handleKeyboardMove = useCallback((input: string): boolean => {
+    return boardRef.current?.submitTextMove?.(input) ?? false;
   }, []);
 
   const handleNewOpponent = useCallback(() => {
@@ -445,11 +483,34 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
     }
   }, [condBusy]);
 
-  if (!activeMatch) return null;
-  const finished = activeMatch.status === 'finished';
-  const spectatorCount = matchSpectators[activeMatch.id] ?? activeMatch.spectators ?? 0;
-  const review = gameReviews[activeMatch.id];
+  const finished = activeMatch?.status === 'finished';
+  const review = activeMatch ? gameReviews[activeMatch.id] : undefined;
   const reviewPlies = review?.status === 'complete' ? review.plies : undefined;
+  const showReviewEvalBar = review?.status === 'complete';
+
+  const activeReviewEval = useMemo(() => {
+    if (!showReviewEvalBar || !reviewPlies || reviewPlies.length === 0) {
+      return { evalCp: 0 as number | null, mate: null as number | null };
+    }
+    if (viewPly === 0) {
+      return { evalCp: 0 as number | null, mate: null as number | null };
+    }
+    const targetPly =
+      viewPly !== null
+        ? viewPly
+        : activeMatchMoves.length > 0
+          ? activeMatchMoves[activeMatchMoves.length - 1].ply
+          : reviewPlies[reviewPlies.length - 1].ply;
+    const hit =
+      reviewPlies.find((p) => p.ply === targetPly) ?? reviewPlies[reviewPlies.length - 1];
+    return {
+      evalCp: typeof hit?.evalCp === 'number' ? hit.evalCp : null,
+      mate: hit?.mate ?? null,
+    };
+  }, [showReviewEvalBar, reviewPlies, viewPly, activeMatchMoves]);
+
+  if (!activeMatch) return null;
+  const spectatorCount = matchSpectators[activeMatch.id] ?? activeMatch.spectators ?? 0;
 
   const opponent = myColor === 'w' ? activeMatch.black : activeMatch.white;
   const selfPlayer = myColor === 'w' ? activeMatch.white : activeMatch.black;
@@ -488,25 +549,90 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
   return (
     <div ref={panelRef} className={`play-board-panel ${zenMode ? 'zen' : ''}`}>
       <div className="play-board-side">
-        <ChessBoard
-          key={activeMatch.id}
-          ref={boardRef}
-          mode="play"
-          myColor={myColor}
-          startFen={activeMatch.startFen}
-          variant={activeMatch.variant}
-          variantState={activeMatch.variantState}
-          readOnly={finished || isSpectator}
-          syncGlobalState={false}
-          onPositionChange={handlePositionChange}
-          onPlayMove={handleNativePlayMove}
-          canPremove={!finished && !isSpectator}
-          viewPly={viewPly}
-          onViewPlyChange={setViewPly}
-          reviewPlies={reviewPlies}
-          zenMode={zenMode}
-          onZenModeChange={setZenMode}
-        />
+        <div
+          ref={boardRowRef}
+          className="scidb-analysis-board-row play-board-eval-row"
+          style={
+            {
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'center',
+              gap: '10px',
+              width: '100%',
+              minWidth: 0,
+              ...(evalBarHeight ? { '--eval-bar-height': `${evalBarHeight}px` } : {}),
+            } as CSSProperties
+          }
+        >
+          {showReviewEvalBar && (
+            <EvalBar
+              evalCp={activeReviewEval.evalCp}
+              mate={activeReviewEval.mate}
+              flipped={boardFlipped}
+            />
+          )}
+          <div
+            className="scidb-analysis-board-main"
+            style={{
+              flex: '1 1 auto',
+              minWidth: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: '8px',
+            }}
+          >
+            <ChessBoard
+              key={activeMatch.id}
+              ref={boardRef}
+              mode="play"
+              myColor={myColor}
+              startFen={activeMatch.startFen}
+              variant={activeMatch.variant}
+              variantState={activeMatch.variantState}
+              readOnly={finished || isSpectator}
+              syncGlobalState={false}
+              onPositionChange={handlePositionChange}
+              onPlayMove={handleNativePlayMove}
+              canPremove={!finished && !isSpectator}
+              viewPly={viewPly}
+              onViewPlyChange={setViewPly}
+              reviewPlies={reviewPlies}
+              zenMode={zenMode}
+              onZenModeChange={setZenMode}
+              onFlipChange={setBoardFlipped}
+            />
+            {!finished && !isSpectator && (
+              <div
+                className="play-kbd-move-section"
+                style={{
+                  width: 'min(100%, 680px)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="ghost-btn small-action"
+                    data-testid="toggle-kbd-move-btn"
+                    aria-expanded={kbdInputOpen}
+                    onClick={() => setKbdInputOpen((open) => !open)}
+                  >
+                    ⌨ {kbdInputOpen ? 'Hide keyboard input' : 'Keyboard move input'}
+                  </button>
+                </div>
+                {kbdInputOpen && (
+                  <KeyboardMoveInput
+                    disabled={finished || isSpectator}
+                    onSubmitMove={handleKeyboardMove}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
       <div className="play-board-aside">
         <div className="play-match-meta-bar">

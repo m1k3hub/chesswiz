@@ -18,7 +18,7 @@ def test_migrate_runner_reaches_head(tmp_path, monkeypatch):
     engine = sa.create_engine(url)
     try:
         with engine.begin() as conn:
-            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0009_puzzle_scale_indexes"
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0010_phase5_polish"
     finally:
         engine.dispose()
 
@@ -45,7 +45,7 @@ def test_bare_postgres_migration_uses_installed_sync_driver(monkeypatch):
     engine = sa.create_engine(url)
     try:
         with engine.begin() as conn:
-            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0009_puzzle_scale_indexes"
+            assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0010_phase5_polish"
     finally:
         engine.dispose()
 
