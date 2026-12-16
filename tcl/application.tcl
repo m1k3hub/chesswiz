@@ -862,6 +862,7 @@ proc WindowResized {w} {
 
 	if {$w ne ".application" || !$Vars(ready)} { return }
 	if {[info exists Vars(after:fit)]} { after cancel $Vars(after:fit) }
+	if {[info exists Vars(after:floats)]} { after cancel $Vars(after:floats) }
 	set Vars(after:fit) [after 20 [namespace code [list KeepInWorkArea $w]]]
 	set Vars(after:floats) [after 20 [namespace code KeepFloatingInWorkArea]]
 	# A move sends the same event as a resize; open dialogs are re-planned
@@ -2949,6 +2950,7 @@ proc Startup2 {} {
 	#::util::photos::checkForUpdate [namespace current]::InformAboutUpdates
 	reflow::Startup
 	startDisplayWatch
+	::automation::start
 	# Mapping the assistant also paints the board for the first time. Let
 	# startup settle and process user input before doing that optional work.
 	# Both the option and the pane are checked again by Startup at execution.
