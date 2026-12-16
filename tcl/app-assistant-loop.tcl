@@ -634,6 +634,7 @@ proc ::application::assistant::Resolve {token reply} {
 		# A workflow step or queued command (not an assistant turn) may own this token.
 		if {[llength [info commands ::application::assistant::workflow::ResolveLater]]
 		 && [::application::assistant::workflow::ResolveLater $token $reply]} { return 1 }
+		if {[llength [info commands ::automation::resolved]] && [::automation::resolved $token $reply]} { return 1 }
 		if {[llength [info commands ::commandline::ResolveLater]] && [::commandline::ResolveLater $token $reply]} { return 1 }
 		return 0
 	}

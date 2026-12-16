@@ -766,7 +766,9 @@ Codec::mapPlayerName(mstl::string& str)
 			result.append(chunk);
 		}
 
-		str.swap(result);
+		// The namebase readers reuse this buffer for the next fixed-width
+		// record. Swapping in a short name discards their reserved space.
+		str.assign(result);
 	}
 }
 

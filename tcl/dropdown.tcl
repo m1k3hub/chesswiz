@@ -104,6 +104,7 @@ namespace eval menu::mc {
 	set ReportTimeControl			"Time-Control Profile…"
 	set ReportTrends					"Trends…"
 	set Maintenance						"Maintenance"
+	set MaintAutomate "Automate maintenance…"
 	set MaintFixNames "Fix player names…"
 set NationalLists "National / correspondence lists…"
 	set MaintCompact					"Compact…"
@@ -181,6 +182,7 @@ set NationalLists "National / correspondence lists…"
 	set CheckGameResults				"Check Game Results…"
 
 	# Tools
+	set AutomationCenter "Automation Center…"
 	set PlayerDictionary				"Player Dictionary…"
 	set PlayerCard						"Player Card…"
 	set EngineConsole					"Engine Console…"
@@ -431,6 +433,7 @@ proc ::menu::DefineTree {} {
 				[list cmd menu.db.reports.trends ReportTrends "" {::menu::DbOpen} {::menu::ModulePresent trend}] \
 			]] \
 			[list cascade Maintenance "" [list \
+				[list cmd menu.db.maintenance.automate MaintAutomate "" {::menu::DbOpen}] \
 				[list cmd menu.db.maintenance.fix_names MaintFixNames "" {::menu::DbOpen}] \
 				[list cmd menu.db.maintenance.compact MaintCompact "" {::menu::DbOpen} {::menu::DbWritable}] \
 				[list cmd menu.db.maintenance.strip_moves MaintStripMoves "" {expr {[::menu::DbOpen] && ![::menu::TrialMode]}} {::menu::DbWritable}] \
@@ -550,6 +553,7 @@ proc ::menu::DefineTree {} {
 			[list cmd menu.tools.onboarding QuickSetup "" {::menu::ModulePresent onboarding}] \
 			[list cmd menu.tools.update_master UpdateMasterDb "" {::menu::ModulePresent migrate}] \
 			[list sep] \
+			[list cmd menu.tools.automation AutomationCenter] \
 			[list cmd menu.tools.assistant Assistant "" {::menu::ModulePresent assistant}] \
 			[list cmd menu.tools.choose_model ChooseModel "" {::menu::ModulePresent models}] \
 			[list cmd menu.tools.voice VoiceAssistant "" {::menu::ModulePresent voice}] \
@@ -3174,6 +3178,7 @@ proc ::menu::Do {id} {
 		menu.db.reports.result { return [::application::assistant::runTool check_results {}] }
 		menu.db.reports.timecontrol { return [::application::assistant::runTool event_types {}] }
 		menu.db.reports.trends { return [::application::assistant::runTool database_trend {}] }
+		menu.db.maintenance.automate { return [::application::database::OpenMaintenanceReport .application [CurrentBase] [CurrentVariant] automate] }
 		menu.db.maintenance.fix_names { return [::playerdata::fixNames .application [CurrentBase]] }
 		menu.db.player.lists { return [::playerdata::ratingLists .application] }
 		menu.db.maintenance.compact { return [::application::assistant::runTool compact_database {}] }
@@ -3300,6 +3305,7 @@ proc ::menu::Do {id} {
 		menu.file.share_card { return [::share::exportCurrentGame .application] }
 		menu.help.check_updates { return [::share::checkUpdates .application] }
 		menu.help.copy_diagnostics { return [::share::copyDiagnostics .application] }
+		menu.tools.automation { return [::automation::show] }
 		menu.tools.assistant { return [::application::assistant::show] }
 		menu.tools.choose_model { return [::application::ai::models::show .application] }
 		menu.tools.voice { return [::application::voice::toggle] }

@@ -385,12 +385,13 @@ proc ::application::assistant::workflow::RunInternalStep {tool stepArgs} {
 }
 
 
-proc ::application::assistant::workflow::run {workflow params} {
+proc ::application::assistant::workflow::run {workflow params {waitForSteps 0}} {
 	variable Active
 	variable Cancelled
 	variable Gen
 	variable ::application::assistant::Priv
 
+	if {$Active} { error "Another workflow is running." }
 	set me ""
 	catch { set me [string trim $::application::ai::Settings(me)] }
 	set steps [BuildSteps $workflow $params $me]
@@ -417,11 +418,11 @@ proc ::application::assistant::workflow::run {workflow params} {
 	set Active 1
 	set Cancelled 0
 	set myGen [incr Gen]
-	return [RunSteps $workflow $steps 0 $total $myGen $approved {} ""]
+	return [RunSteps $workflow $steps 0 $total $myGen $approved {} "" $waitForSteps]
 }
 
 
-proc ::application::assistant::workflow::RunSteps {workflow steps idx total myGen approved report outerToken} {
+proc ::application::assistant::workflow::RunSteps {workflow steps idx total myGen approved report outerToken {waitForSteps 0}} {
 	variable Active
 	variable Cancelled
 	variable Gen
@@ -464,7 +465,7 @@ proc ::application::assistant::workflow::RunSteps {workflow steps idx total myGe
 				break
 			}
 			set asyncCapable [expr {[info exists ::application::assistant::Priv(busy)] && $::application::assistant::Priv(busy)}]
-			if {$asyncCapable} {
+			if {$asyncCapable || $waitForSteps || $outerToken ne ""} {
 				set token [expr {$outerToken ne "" ? $outerToken : [::application::assistant::Later]}]
 				set Pending [dict create \
 					innerToken $res outerToken $token workflow $workflow \

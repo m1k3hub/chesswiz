@@ -67,5 +67,37 @@ tcltest::test duplicate-normalize-options {invalid options and booleans are reje
 	::scidb::test::duplicate::cleanup $db
 } -result {1 1}
 
+tcltest::test duplicate-normalize-large-block {initials and unknown results keep their original matching order in indexed blocks} -setup {
+	set dir $::scidb::test::duplicate::Dir
+	file mkdir $dir
+	set db [file join $dir many.pgn]
+	set f [open $db w]
+	for {set i 0} {$i < 32} {incr i} {
+		foreach {name result} {{Smith, Jane} 1-0 {Smith, J.} * {Smith, Jim} 0-1 {Smith, James} 1-0} {
+			puts $f [format {[Event "Open"]
+[Site "London"]
+[Date "2024.03.01"]
+[Round "1"]
+[White "%s"]
+[Black "Other%d, John"]
+[Result "%s"]
+
+1. e4 e5 %s
+} $name $i $result $result]
+		}
+	}
+	close $f
+	::scidb::db::open $db ::scidb::test::duplicate::nop {} ::scidb::test::duplicate::nop {}
+} -body {
+	set groups [::scidb::db::findDuplicates $db Normal]
+	set expected {}
+	for {set i 0} {$i < 128} {incr i 4} {
+		lappend expected [list $i [expr {$i+1}] [expr {$i+3}]]
+	}
+	expr {$groups eq $expected}
+} -cleanup {
+	::scidb::test::duplicate::cleanup $db
+} -result 1
+
 ::tcltest::cleanupTests
 return

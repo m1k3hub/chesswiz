@@ -15,6 +15,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "sys_info.h"
@@ -294,13 +295,21 @@ playerKey(mstl::string const& name)
 static bool
 compatibleName(std::string const& a, std::string const& b)
 {
-	if (a.empty() || b.empty()) return true;
-	std::vector<std::string> x = words(a), y = words(b);
-	if (x[0] != y[0]) return false;
-	for (unsigned i = 1; i < std::min(x.size(), y.size()); ++i)
+	if (a.empty() || b.empty() || a == b) return true;
+	// playerKey already joins nonempty words with single spaces. Walk those
+	// slices directly, without allocating streams and vectors for every pair.
+	size_t x = 0, y = 0;
+	while (x < a.size() && y < b.size())
 	{
-		if (x[i] != y[i] && !(x[i][0] == y[i][0] && (x[i].size() == 1 || y[i].size() == 1)))
+		if (a[x] != b[y]) return false;
+		size_t nx = std::min(a.find(' ', x), a.size()) - x;
+		size_t ny = std::min(b.find(' ', y), b.size()) - y;
+		// Only given names can match by initial. Missing trailing words
+		// are compatible, just as for an abbreviated player header.
+		if ((!x || (nx > 1 && ny > 1)) && (nx != ny || a.compare(x, nx, b, y, ny) != 0))
 			return false;
+		x += nx + 1;
+		y += ny + 1;
 	}
 	return true;
 }
@@ -439,6 +448,55 @@ struct NormalizedWorker
 	}
 };
 
+// Large blocks occur for short games and common opening lines. A compatible
+// pair must agree on the surname and the initial of each shared given name.
+// Only index words present throughout the block. An ID can override a name,
+// so omit that side entirely when any record on it has an ID.
+static void
+indexCandidates(std::vector<unsigned>& next, std::vector<NormalizedGame> const& games,
+					 mstl::vector<DuplicateEntry> const& entries, unsigned first)
+{
+	unsigned size = next.size();
+	unsigned wordsInCommon[2] = {~0u, ~0u};
+	for (unsigned i = 0; i < size; ++i)
+	{
+		NormalizedGame const& game = games[entries[first + i].second];
+		for (unsigned c = 0; c < 2; ++c)
+		{
+			std::string const& name = game.players[c];
+			unsigned const* ids = game.ids[c];
+			if (name.empty() || ids[0] || ids[1] || ids[2] || ids[3])
+				wordsInCommon[c] = 0;
+			else
+				wordsInCommon[c] = std::min(wordsInCommon[c], 1u + unsigned(std::count(name.begin(), name.end(), ' ')));
+		}
+	}
+	// Build forward links backwards to keep the original traversal order.
+	// That order matters when an unknown result can match two decided ones.
+	std::unordered_map<std::string, unsigned> heads;
+	for (unsigned i = size; i-- > 0; )
+	{
+		NormalizedGame const& game = games[entries[first + i].second];
+		std::string key;
+		for (unsigned c = 0; c < 2; ++c)
+		{
+			if (!wordsInCommon[c]) continue;
+			std::string const& name = game.players[c];
+			size_t end = name.find(' ');
+			key.append(name, 0, end);
+			key += '\0';
+			for (unsigned w = 1; w < wordsInCommon[c]; ++w)
+			{
+				key += name[end + 1];
+				end = name.find(' ', end + 1);
+			}
+		}
+		auto slot = heads.emplace(key, size).first;
+		next[i] = slot->second;
+		slot->second = i;
+	}
+}
+
 static DuplicateGroups
 findNormalizedDuplicates(Database& db)
 {
@@ -472,14 +530,22 @@ findNormalizedDuplicates(Database& db)
 		std::vector<unsigned> parent(size), results(size);
 		for (unsigned i = 0; i < size; ++i) { parent[i] = i; results[i] = games[entries[first + i].second].result; }
 		auto root = [&parent](unsigned i) { while (parent[i] != i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
-		for (unsigned i = 0; i < size; ++i)
-			for (unsigned j = i + 1; j < size; ++j)
+		unsigned components = size;
+		std::vector<unsigned> next;
+		if (size >= 64)
+		{
+			next.resize(size);
+			indexCandidates(next, games, entries, first);
+		}
+		for (unsigned i = 0; i < size && components > 1; ++i)
+			for (unsigned j = next.empty() ? i + 1 : next[i]; j < size; j = next.empty() ? j + 1 : next[j])
 			{
 				unsigned a = root(i), b = root(j);
 				if (a == b || !knownEqual(results[a], results[b])) continue;
 				if (!compatibleHeaders(games[entries[first + i].second], games[entries[first + j].second])) continue;
 				if (a > b) std::swap(a, b);
 				parent[b] = a;
+				--components;
 				if (!results[a]) results[a] = results[b];
 			}
 		mstl::map<unsigned, DuplicateGroup> groups;

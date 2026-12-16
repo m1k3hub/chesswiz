@@ -165,8 +165,235 @@ proc SaveMaintenanceEcoWorkingSet {dlg} {
 }
 
 
-proc CollectMaintenanceData {file variant} {
-	set groups [::scidb::db::findDuplicates $file $variant]
+# Both jobs use saved data in a separate instance of the native database code.
+# One pipe per job keeps scans and copy progress independent.
+proc MaintenanceWorker {dlg job args} {
+	variable ReportData
+	set script [file join [file dirname [info nameofexecutable]] .. scripts chesswiz-maintain.tcl]
+	if {![file isfile $script]} {
+		set script [file join $::scidb::dir::share scripts chesswiz-maintain.tcl]
+	}
+	if {![file isfile $script]} { error "Cannot find the maintenance script." }
+	set file $ReportData($dlg,file)
+	if {![file isfile $file] || [::scidb::db::get unsaved? $file]} {
+		error "Save the database before running maintenance on a copy."
+	}
+	set cmd [list [info nameofexecutable] -encoding utf-8 $script --pipe]
+	set ch [open [list | {*}$cmd 2>@stderr] r+]
+	try {
+		fconfigure $ch -blocking 0 -buffering line -encoding utf-8
+		set request [list $file {*}$args expected [::scidb::db::count total $file]]
+		lappend request eco [file join $::scidb::dir::data eco.bin]
+		puts $ch [binary encode base64 -maxlen 0 [encoding convertto utf-8 $request]]
+		set ReportData($dlg,$job) $ch
+		fileevent $ch readable [namespace code [list MaintenanceReply $dlg $job $ch]]
+	} on error {msg opts} {
+		catch {close $ch}
+		return -options $opts $msg
+	}
+}
+
+proc CloseMaintenanceWorker {dlg job} {
+	variable ReportData
+	if {[info exists ReportData($dlg,$job)]} {
+		set ch $ReportData($dlg,$job)
+		unset ReportData($dlg,$job)
+		fileevent $ch readable {}
+		catch {close $ch}
+	}
+}
+
+proc MaintenanceReply {dlg job ch} {
+	variable ReportData
+	if {[gets $ch line] < 0} {
+		if {![eof $ch]} { return }
+		set kind error
+		set value "Maintenance stopped unexpectedly."
+	} else {
+		if {![regexp {^(done|stage|error) (.*)$} $line -> kind payload]} { return }
+		set value [encoding convertfrom utf-8 [binary decode base64 $payload]]
+	}
+	if {$kind ne "stage"} { CloseMaintenanceWorker $dlg $job }
+	if {$job eq "scan"} {
+		if {$kind eq "stage"} { return }
+		if {$kind eq "done" && [MaintenanceStamp $dlg] ne $ReportData($dlg,stamp)} {
+			set kind error
+			set value "Database changed. Refresh to scan again."
+		}
+		if {$kind eq "error"} {
+			MaintenanceScanError $dlg $value
+		} else {
+			SetDuplicateCounts ReportData($dlg,data) $value
+			PopulateMaintenanceReport $dlg 1
+		}
+		return
+	}
+	set w $dlg.nb.automate
+	if {$kind ne "stage"} { MaintenanceRunning $w 0 }
+	if {$kind eq "done"} {
+		set files [dict get $value databases]
+		$w.open configure -state normal -command [namespace code [list OpenMaintenanceCopies $files]]
+		set location [lindex $files 0]
+		if {[llength $files] > 1} { set location "[llength $files] files in [file dirname $location]" }
+		set value [format "Games verified  %s     Exact duplicates marked  %s     Names corrected  %s\n%s" \
+			[dict get $value saved] [dict get $value duplicates] [dict get $value renamed] $location]
+	}
+	$w.status configure -text $value
+}
+
+proc OpenMaintenanceCopies {files} {
+	foreach file $files { openBase .application $file no }
+}
+
+proc BuildAutomation {dlg file} {
+	variable ReportData
+	variable MoveInfoAttrs
+	variable Types
+	set w [ttk::frame $dlg.nb.automate -padding 12]
+	$dlg.nb add $w -text "Automate"
+	set prefix [namespace current]::ReportData
+	set ReportData($dlg,out) "[file rootname $file]-clean"
+	set ReportData($dlg,encoding) [::scidb::db::get usedencoding $file]
+	set ReportData($dlg,type) [::scidb::db::get type $file]
+	if {$ReportData($dlg,type) ni $Types(sci) || $ReportData($dlg,type) eq "PGNFile"} {
+		set ReportData($dlg,type) Unspecific
+	}
+	set ReportData($dlg,version) 96
+	set ReportData($dlg,tags) {}
+	ttk::label $w.title -text "Create a clean copy of the saved database" -font TkHeadingFont
+	ttk::label $w.note -text "Choose a new folder for one file per variant. The original stays unchanged."
+	grid $w.title -row 0 -columnspan 4 -sticky w
+	grid $w.note -row 1 -columnspan 4 -sticky w -pady {3 10}
+	set row 2
+	foreach {key label} {out {New folder} encoding {Source encoding} type {Database icon} version {Native version} tags {Extra PGN tags to remove}} {
+		ttk::label $w.l$key -text $label
+		set var ${prefix}($dlg,$key)
+		switch $key {
+			out - tags { ttk::entry $w.$key -textvariable $var }
+			type { ttk::combobox $w.$key -textvariable $var -values $Types(sci) -state readonly }
+			version { ttk::combobox $w.$key -textvariable $var -values {96 95} -state readonly }
+			encoding { ttk::combobox $w.$key -textvariable $var -values {auto utf-8 iso8859-1 cp1252} }
+		}
+		grid $w.l$key -row $row -column 0 -sticky w -pady 3
+		grid $w.$key -row $row -column 1 -columnspan 3 -sticky ew -padx 6
+		incr row
+	}
+	ttk::label $w.hint -text "Separate tag names with spaces. Leave blank to keep all tags."
+	grid $w.hint -row $row -column 1 -columnspan 3 -sticky w -padx 6
+	ttk::labelframe $w.moves -text "Move information to remove" -padding 6
+	grid $w.moves -row [incr row] -columnspan 4 -sticky ew -pady 8
+	set i 0
+	foreach key $MoveInfoAttrs {
+		set ReportData($dlg,$key) 0
+		ttk::checkbutton $w.moves.$key -text $mc::MoveInfo($key) -variable ${prefix}($dlg,$key)
+		grid $w.moves.$key -row [expr {$i / 3}] -column [expr {$i % 3}] -sticky w
+		incr i
+	}
+	grid columnconfigure $w.moves {0 1 2} -weight 1
+	foreach {key label} {
+		names {Apply linked player spellings with matching surnames}
+		dedup {Mark exact duplicate games, keeping the first copy}
+		compact {Compact the copy and permanently remove marked games}
+	} {
+		set ReportData($dlg,$key) [expr {$key eq "compact"}]
+		ttk::checkbutton $w.$key -text $label -variable ${prefix}($dlg,$key)
+		grid $w.$key -row [incr row] -columnspan 4 -sticky w -pady 2
+	}
+	ttk::button $w.schedule -text "Create routine…" -command [namespace code [list ScheduleMaintenance $dlg]]
+	ttk::button $w.run -text "Run maintenance" -command [namespace code [list RunMaintenance $dlg]]
+	ttk::button $w.stop -text "Cancel" -state disabled -command [namespace code [list CancelMaintenance $dlg]]
+	ttk::button $w.open -text "Open copy" -state disabled
+	grid $w.run -row [incr row] -column 0 -sticky w -pady 10
+	grid $w.stop -row $row -column 1 -sticky w
+	grid $w.schedule -row $row -column 2
+	grid $w.open -row $row -column 3 -sticky e
+	grid columnconfigure $w 2 -weight 1
+	ttk::label $w.status -text "Ready" -wraplength 700 -anchor w
+	grid $w.status -row [incr row] -columnspan 4 -sticky ew
+}
+
+proc MaintenanceRunning {w active} {
+	set state [expr {$active ? "disabled" : "!disabled"}]
+	foreach field {run schedule out encoding type version tags names dedup compact} {
+		$w.$field state $state
+	}
+	foreach child [winfo children $w.moves] { $child state $state }
+	$w.stop state [expr {$active ? "!disabled" : "disabled"}]
+}
+
+proc CancelMaintenance {dlg} {
+	variable ReportData
+	if {[info exists ReportData($dlg,copy)]} {
+		catch {puts $ReportData($dlg,copy) cancel}
+		$dlg.nb.automate.stop configure -state disabled
+		$dlg.nb.automate.status configure -text "Cancelling…"
+	}
+}
+
+proc MaintenanceOptions {dlg} {
+	variable ReportData
+	variable MoveInfoAttrs
+	set opts {}
+	foreach key {encoding type version compact dedup} {
+		dict set opts $key $ReportData($dlg,$key)
+	}
+	dict set opts tags [regexp -all -inline {\S+} $ReportData($dlg,tags)]
+	foreach attr $MoveInfoAttrs {
+		if {$ReportData($dlg,$attr)} { dict lappend opts moveInfo $attr }
+	}
+	if {$ReportData($dlg,names)} {
+		foreach row [::playerdata::NameProposals $ReportData($dlg,file)] {
+			lassign $row variant index old new games source tick
+			if {$tick} { dict set opts linked $variant $old $new }
+		}
+	}
+	return $opts
+}
+
+proc ScheduleMaintenance {dlg} {
+	variable ReportData
+	if {[catch {
+		::automation::fromMaintenance $ReportData($dlg,file) $ReportData($dlg,out) [MaintenanceOptions $dlg]
+	} msg]} { $dlg.nb.automate.status configure -text $msg }
+}
+
+proc RunMaintenance {dlg} {
+	variable ReportData
+	if {[info exists ReportData($dlg,copy)]} { return }
+	set w $dlg.nb.automate
+	$w.open configure -state disabled
+	try {
+		set opts [MaintenanceOptions $dlg]
+		MaintenanceWorker $dlg copy $ReportData($dlg,out) {*}$opts
+		MaintenanceRunning $w 1
+		$w.status configure -text "Starting maintenance…"
+	} on error {msg} {
+		$w.status configure -text $msg
+	}
+}
+
+proc MaintenanceStamp {dlg} {
+	variable ReportData
+	set file $ReportData($dlg,file)
+	return [list $file $ReportData($dlg,variant) [::scidb::db::get lastChange $file $ReportData($dlg,variant)] \
+		[::scidb::db::count total $file] [::scidb::db::get unsaved? $file]]
+}
+
+proc SetDuplicateCounts {var groups} {
+	upvar 1 $var data
+	set count 0
+	set largest 0
+	foreach group $groups {
+		incr count [llength $group]
+		set largest [expr {max($largest, [llength $group])}]
+	}
+	dict set data groups $groups
+	dict set data duplicateGroups [llength $groups]
+	dict set data duplicateGames $count
+	dict set data largestGroup $largest
+}
+
+proc CollectMaintenanceData {file variant {scan 1}} {
 	set rows [::scidb::db::ecoStats $file $variant]
 	set deleted [lindex [::scidb::db::get stats $file] 0]
 	set active [::scidb::db::count games $file $variant]
@@ -175,14 +402,6 @@ proc CollectMaintenanceData {file variant} {
 		set compact $mc::CompactionNeeded
 	} else {
 		set compact $mc::CompactionNotNeeded
-	}
-
-	set duplicateGames 0
-	set largestGroup 0
-	foreach group $groups {
-		set n [llength $group]
-		incr duplicateGames $n
-		if {$n > $largestGroup} { set largestGroup $n }
 	}
 
 	set topEco "?"
@@ -200,20 +419,19 @@ proc CollectMaintenanceData {file variant} {
 		set topEco $mc::NoOpeningsFound
 	}
 
-	return [dict create \
+	set data [dict create \
 		file $file \
 		variant $variant \
-		groups $groups \
 		rows $rows \
 		deleted $deleted \
 		active $active \
 		total $total \
-		duplicateGroups [llength $groups] \
-		duplicateGames $duplicateGames \
-		largestGroup $largestGroup \
 		openings [llength $rows] \
 		topEco $topEco \
 		compact $compact]
+	SetDuplicateCounts data {}
+	if {$scan} { SetDuplicateCounts data [::scidb::db::findDuplicates $file $variant] }
+	return $data
 }
 
 
@@ -274,6 +492,9 @@ proc OpenMaintenanceReport {parent file variant {tab overview}} {
 		$nb add $overview -text $mc::MaintenanceOverview
 		$nb add $duplicates -text $mc::MaintenanceDuplicates
 		$nb add $openings -text $mc::MaintenanceOpenings
+		bind $nb <<NotebookTabChanged>> [namespace code [list ResumeDuplicateRows $dlg]]
+
+		BuildAutomation $dlg $file
 
 		set summary [ttk::labelframe $overview.summary -text $mc::MaintenanceOverview]
 		pack $summary -fill x -expand no -padx 2 -pady 2
@@ -397,7 +618,6 @@ proc OpenMaintenanceReport {parent file variant {tab overview}} {
 		set ReportData($dlg,ecoView) \
 			[::scidb::view::new $file $variant unused unused unused unused master slave]
 	}
-	set ReportData($dlg,data) [CollectMaintenanceData $file $variant]
 	$dlg.nb.duplicates.buttons.browse configure \
 		-command [namespace code [list BrowseDuplicateSelection $ReportData($dlg,dupTv) $file $variant]]
 	$dlg.nb.duplicates.buttons.mark configure \
@@ -412,7 +632,7 @@ proc OpenMaintenanceReport {parent file variant {tab overview}} {
 	bind $ReportData($dlg,dupTv) <Return> \
 		[namespace code [list BrowseDuplicateSelection $ReportData($dlg,dupTv) $file $variant]]
 
-	PopulateMaintenanceReport $dlg
+	RefreshMaintenanceReport $dlg
 	SelectMaintenanceTab $dlg $tab
 
 	wm title $dlg [format $mc::MaintenanceReportTitle [::util::databaseName $file]]
@@ -431,6 +651,8 @@ proc CloseMaintenanceReport {dlg} {
 	variable ReportData
 
 	if {![string match .maintenance_* $dlg]} { return }
+	foreach job {scan copy} { CloseMaintenanceWorker $dlg $job }
+	if {[info exists ReportData($dlg,fill)]} { after cancel $ReportData($dlg,fill) }
 	if {[info exists ReportData($dlg,ecoView)]} {
 		catch {
 			::scidb::view::close \
@@ -450,6 +672,7 @@ proc SelectMaintenanceTab {dlg tab} {
 
 	set nb $ReportData($dlg,nb)
 	switch -- $tab {
+		automate { $nb select $nb.automate }
 		duplicates	{ $nb select $nb.duplicates }
 		openings		{ $nb select $nb.openings }
 		default		{ $nb select $nb.overview }
@@ -629,6 +852,13 @@ proc LogConvert {sink arguments} {
 }
 
 
+proc MaintenanceScanError {dlg msg} {
+	$dlg.nb.duplicates.summary configure -text $msg
+	foreach field {groups dupgames largest} {
+		$dlg.nb.overview.summary.v_$field configure -text "Scan unavailable"
+	}
+}
+
 proc RefreshMaintenanceReport {dlg} {
 	variable ReportData
 
@@ -636,17 +866,30 @@ proc RefreshMaintenanceReport {dlg} {
 
 	set file $ReportData($dlg,file)
 	set variant $ReportData($dlg,variant)
-	set ReportData($dlg,data) [CollectMaintenanceData $file $variant]
+	CloseMaintenanceWorker $dlg scan
+	set ReportData($dlg,stamp) [MaintenanceStamp $dlg]
+	set async [expr {[::scidb::db::count games $file $variant] >= 1000
+		&& [file isfile $file] && ![::scidb::db::get unsaved? $file]}]
+	set ReportData($dlg,data) [CollectMaintenanceData $file $variant [expr {!$async}]]
 	PopulateMaintenanceReport $dlg
+	if {$async} {
+		foreach field {groups dupgames largest} {
+			$dlg.nb.overview.summary.v_$field configure -text "Scanning…"
+		}
+		$dlg.actions.copy configure -state disabled
+		$dlg.nb.duplicates.summary configure -text "Scanning games in the background…"
+		if {[catch {MaintenanceWorker $dlg scan {} scan $variant encoding [::scidb::db::get usedencoding $file]} msg]} {
+			MaintenanceScanError $dlg $msg
+		}
+	}
 }
 
 
-proc PopulateMaintenanceReport {dlg} {
+proc PopulateMaintenanceReport {dlg {scanComplete 0}} {
 	variable ReportData
 
 	set data $ReportData($dlg,data)
 	set dupTv $ReportData($dlg,dupTv)
-	set ecoTv $ReportData($dlg,ecoTv)
 
 	$dlg.nb.overview.summary.v_total configure \
 		-text [::locale::formatNumber [dict get $data total]]
@@ -668,40 +911,87 @@ proc PopulateMaintenanceReport {dlg} {
 		[::locale::formatNumber [dict get $data duplicateGames]]]
 
 	$dupTv delete [$dupTv children {}]
-	set g 1
-	foreach group [dict get $data groups] {
-		set n [llength $group]
-		set gameList {}
-		foreach idx $group {
-			lappend gameList "#[expr {$idx + 1}]"
-		}
-		set gid [$dupTv insert {} end \
-			-text [format $mc::DuplicatesGroup $g $n] \
-			-values [list {} $n [join $gameList { }]] \
-			-open true]
-		foreach idx $group {
-			$dupTv insert $gid end \
-				-text "Game [expr {$idx + 1}]" \
-				-values [list [expr {$idx + 1}] {} "#[expr {$idx + 1}]"]
-		}
-		incr g
-	}
+	$dlg.actions.copy configure -state normal
+	if {[info exists ReportData($dlg,fill)]} { after cancel $ReportData($dlg,fill) }
+	unset -nocomplain ReportData($dlg,resume)
+	FillDuplicateRows $dlg 0 0
 
-	SortMaintenanceEco $dlg $ReportData($dlg,ecoSortColumn) 1
+	# Preserve a selection made while the background scan was running.
+	if {!$scanComplete} { SortMaintenanceEco $dlg $ReportData($dlg,ecoSortColumn) 1 }
 
-	set state [expr {[dict get $data deleted] > 0 ? "normal" : "disabled"}]
+	set writable [expr {![::scidb::db::get readonly? $ReportData($dlg,file)]}]
+	set state [expr {$writable && [dict get $data deleted] > 0 ? "normal" : "disabled"}]
 	$dlg.actions.compact configure -state $state
 	set state [expr {[dict get $data duplicateGroups] > 0 ? "normal" : "disabled"}]
 	$dlg.actions.duplicates configure -state $state
 	$dlg.nb.duplicates.buttons.browse configure -state $state
-	$dlg.nb.duplicates.buttons.select configure -state $state
-	$dlg.nb.duplicates.buttons.mark configure -state $state
-	if {[winfo exists $dlg.nb.duplicates.buttons.check]} {
-		$dlg.nb.duplicates.buttons.check configure -state $state
+	if {$state eq "disabled" || [info exists ReportData($dlg,fill)] || [info exists ReportData($dlg,resume)]} {
+		foreach button {select mark check} {
+			if {[winfo exists $dlg.nb.duplicates.buttons.$button]} {
+				$dlg.nb.duplicates.buttons.$button configure -state disabled
+			}
+		}
 	}
 	set state [expr {[llength [dict get $data rows]] > 0 ? "normal" : "disabled"}]
 	$dlg.nb.openings.buttons.switcher configure -state $state
 	$dlg.nb.openings.buttons.savews configure -state $state
+}
+
+
+proc ResumeDuplicateRows {dlg} {
+	variable ReportData
+	if {[info exists ReportData($dlg,resume)] && [$dlg.nb select] eq "$dlg.nb.duplicates"} {
+		set cursor $ReportData($dlg,resume)
+		unset ReportData($dlg,resume)
+		FillDuplicateRows $dlg {*}$cursor
+	}
+}
+
+# Bound tree work even for a single enormous group. Keep bulk actions
+# unavailable until every row in the selection has been materialised.
+proc FillDuplicateRows {dlg g offset {gid {}}} {
+	variable ReportData
+	unset -nocomplain ReportData($dlg,fill)
+	set groups [dict get $ReportData($dlg,data) groups]
+	if {![llength $groups]} { return }
+	if {[dict get $ReportData($dlg,data) duplicateGames] > 2000 && [$dlg.nb select] ne "$dlg.nb.duplicates"} {
+		set ReportData($dlg,resume) [list $g $offset $gid]
+		return
+	}
+	set tv $ReportData($dlg,dupTv)
+	set budget 200
+	set deadline [expr {[clock microseconds] + 4000}]
+	while {$g < [llength $groups] && $budget > 0} {
+		set group [lindex $groups $g]
+		set n [llength $group]
+		if {!$offset} {
+			set labels [lmap i [lrange $group 0 11] {format "#%d" [expr {$i+1}]}]
+			if {$n > 12} { lappend labels … }
+			set gid [$tv insert {} end -text [format $mc::DuplicatesGroup [expr {$g+1}] $n] \
+				-values [list {} $n [join $labels]] -open true]
+		}
+		while {$offset < $n && $budget > 0} {
+			set number [expr {[lindex $group $offset]+1}]
+			$tv insert $gid end -text "Game $number" -values [list $number {} "#$number"]
+			incr offset
+			incr budget -1
+			if {($budget % 16) == 0 && [clock microseconds] >= $deadline} { set budget 0 }
+		}
+		if {$offset == $n} { incr g; set offset 0 }
+	}
+	if {$g < [llength $groups]} {
+		set ReportData($dlg,fill) [after 1 [namespace code [list FillDuplicateRows $dlg $g $offset $gid]]]
+		return
+	}
+	set buttons $dlg.nb.duplicates.buttons
+	foreach name {select check mark} {
+		if {![winfo exists $buttons.$name]} { continue }
+		if {$name eq "mark" && [::scidb::db::get readonly? $ReportData($dlg,file)]} {
+			$buttons.mark configure -state disabled
+			continue
+		}
+		$buttons.$name configure -state normal
+	}
 }
 
 
@@ -768,14 +1058,11 @@ proc SortMaintenanceEco {dlg column {preserveDirection 0}} {
 
 
 proc SelectDuplicateExtras {tv} {
-	$tv selection set {}
+	set selected {}
 	foreach group [$tv children {}] {
-		set children [$tv children $group]
-		set extra [lrange $children 1 end]
-		if {[llength $extra]} {
-			$tv selection add $extra
-		}
+		lappend selected {*}[lrange [$tv children $group] 1 end]
 	}
+	$tv selection set $selected
 }
 
 

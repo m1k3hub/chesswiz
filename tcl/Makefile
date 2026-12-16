@@ -317,6 +317,7 @@ SOURCES = \
 	menu.tcl \
 	inventory-controls.tcl \
 	inventory-actions.tcl \
+	app-automation.tcl \
 	dropdown.tcl \
 	end.tcl \
 
@@ -373,12 +374,16 @@ install-scripts: $(SCRIPTS)
 	@install -m 755 -p $(SCRIPT) "$(BINDIR)"
 	@install -m 755 -d "$(SHAREDIR)/scripts"
 	@install -m 644 -p ../scripts/stt-transcribe.py "$(SHAREDIR)/scripts"
+	@install -m 644 -p ../scripts/chesswiz-study.py ../scripts/chesswiz_movie.py "$(SHAREDIR)/scripts"
+	@install -m 644 -p ../scripts/chesswiz-maintain.tcl "$(SHAREDIR)/scripts"
 	@install -m 644 -p ai-thresholds.tsv "$(SHAREDIR)"
 
 uninstall-scripts:
 	@echo "Uninstall Tcl scripts"
 	@rm -f "$(BINDIR)/$(SCRIPT)"
 	@rm -f "$(SHAREDIR)/scripts/stt-transcribe.py"
+	@rm -f "$(SHAREDIR)/scripts/chesswiz-study.py" "$(SHAREDIR)/scripts/chesswiz_movie.py"
+	@rm -f "$(SHAREDIR)/scripts/chesswiz-maintain.tcl"
 	@rm -f "$(SHAREDIR)/ai-thresholds.tsv"
 
 install-pieces:
