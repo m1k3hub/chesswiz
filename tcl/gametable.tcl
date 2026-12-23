@@ -1912,7 +1912,12 @@ proc CopySelection {path} {
 	set variant [::scidb::db::get variant?]
 	set view [{*}$Vars(viewcmd) $base $variant]
 	set numbers [::game::clipboard::selection $path $base $variant $view]
-	if {![llength $numbers]} { return }
+	if {![llength $numbers]} {
+		# A click only outlines its row. Copy that game, not silently nothing.
+		set index [::scrolledtable::active $path]
+		if {$index < 0 || $index >= [::scidb::view::count games $base $variant $view]} { return }
+		set numbers [list [::scidb::db::get gameNumber $base $variant $index $view]]
+	}
 	catch { ::game::clipboard::copy $base $variant $numbers }
 	return
 }
