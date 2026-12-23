@@ -1954,7 +1954,9 @@ proc DeleteSelection {path} {
 proc PasteSelection {path} {
 	set base [base $path]
 	set variant [::scidb::db::get variant?]
-	catch { ::game::clipboard::paste $base $variant }
+	if {[catch { ::game::clipboard::paste $base $variant } why] && $why ne "declined"} {
+		::ui::message $why warning
+	}
 	return
 }
 
