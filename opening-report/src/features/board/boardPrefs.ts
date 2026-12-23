@@ -28,8 +28,8 @@ export type BoardPrefs = BoardPreferences;
 export const BOARD_PREFS_STORAGE_KEY = 'chesswiz.boardPrefs.v1';
 
 export const DEFAULT_BOARD_PREFS: BoardPreferences = {
-  pieceSet: 'merida',
-  boardTheme: 'brown',
+  pieceSet: 'burnett',
+  boardTheme: 'lagoon',
   soundEnabled: true,
   showCoordinates: true,
   confirmMove: false,

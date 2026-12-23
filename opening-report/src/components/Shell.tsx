@@ -1,9 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createApiClient } from '@/api/client';
 import Header, { type HeaderPhase4Section, type InboxUnreadSync } from './Header';
-import DatabaseRail from './DatabaseRail';
-import BoardPanel from './BoardPanel';
-import ReportPanel from './ReportPanel';
 import ShellFallback from './ShellFallback';
 import { useAccount } from '@/features/auth/AccountProvider';
 import type { AuthModalTab } from '@/features/auth/AuthModal';
@@ -13,20 +10,7 @@ import { navigateToPath, navigateToRoute, parseAppRoute } from '@/features/play/
 const api = createApiClient();
 
 // Feature modals & views are lazy-loaded so they only enter the bundle when first opened.
-const DatabaseModal = lazy(() => import('@/features/database/DatabaseModal'));
-const GameSwitcherModal = lazy(() => import('@/features/games/GameSwitcherModal'));
-const SearchCenterModal = lazy(() => import('@/features/search/SearchCenterModal'));
-const OpeningTreeModal = lazy(() => import('@/features/tree/OpeningTreeModal'));
-const WorkingSetsModal = lazy(() => import('@/features/working-sets/WorkingSetsModal'));
-const IndexBrowserModal = lazy(() => import('@/features/indexes/IndexBrowserModal'));
-const RepertoireStudio = lazy(() => import('@/features/repertoire/RepertoireStudio'));
-const PlayerCenter = lazy(() => import('@/features/players/PlayerCenter'));
-const MaintenanceCenter = lazy(() => import('@/features/maintenance/MaintenanceCenter'));
-const CrosstableModal = lazy(() => import('@/features/crosstable/CrosstableModal'));
-const GameEditorModal = lazy(() => import('@/features/games/GameEditorModal'));
-const TacticsModal = lazy(() => import('@/features/tactics/TacticsModal'));
-const GameViewerModal = lazy(() => import('@/features/games/GameViewerModal'));
-const JobCenter = lazy(() => import('@/features/jobs/JobCenter'));
+const AnalysisWorkspace = lazy(() => import('./AnalysisWorkspace'));
 const PlayCenter = lazy(() => import('@/features/play/PlayCenter'));
 const CustomSeekModal = lazy(() => import('@/features/play/CustomSeekModal'));
 const AuthModal = lazy(() => import('@/features/auth/AuthModal'));
@@ -168,8 +152,9 @@ export default function Shell() {
   const [phase4Route, setPhase4Route] = useState<Phase4Route | null>(() =>
     typeof window !== 'undefined' ? parsePhase4Route(window.location.pathname) : null,
   );
-  const [playMounted, setPlayMounted] = useState(
-    activePlayMode === 'play' && puzzlesSubRoute === null,
+  const [playMounted, setPlayMounted] = useState(() =>
+    activePlayMode === 'play' && puzzlesSubRoute === null && phase4Route === null &&
+    parseAppRoute(window.location.pathname, window.location.search, window.location.hash).kind !== 'analysis',
   );
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab | null>(null);
   const [challengeTargetUser, setChallengeTargetUser] = useState<string | null>(null);
@@ -209,8 +194,10 @@ export default function Shell() {
   }, [setAppRoute]);
 
   useEffect(() => {
-    if (activePlayMode === 'play' && puzzlesSubRoute === null) setPlayMounted(true);
-  }, [activePlayMode, puzzlesSubRoute]);
+    if (useWorkspaceStore.getState().activePlayMode === 'play' && !phase4Route && puzzlesSubRoute === null) {
+      setPlayMounted(true);
+    }
+  }, [activePlayMode, puzzlesSubRoute, phase4Route]);
 
   // If another subsystem (e.g. live match or tournament pairing WS) navigates away from
   // `/puzzles*` or overlay paths, leave that overlay immediately.
@@ -430,6 +417,13 @@ export default function Shell() {
     (appRoute.kind === 'profile' || appRoute.kind === 'players' || appRoute.kind === 'friends');
   const isAnalysisVisible = !isOverlayRoute && activePlayMode === 'analysis';
 
+  // Defer the database, engine, charts and 14 dialog listeners until the
+  // first visit. Keep them mounted afterward to preserve unsaved variations.
+  const [analysisMounted, setAnalysisMounted] = useState(false);
+  useEffect(() => {
+    if (isAnalysisVisible) setAnalysisMounted(true);
+  }, [isAnalysisVisible]);
+
   const layoutClass = [
     isPuzzlesRoute
       ? 'puzzles-mode'
@@ -464,12 +458,14 @@ export default function Shell() {
         inboxUnreadSync={inboxUnreadSync}
       />
       <div id="main-layout" className={layoutClass}>
-        <DatabaseRail />
-        <BoardPanel />
-        <ReportPanel active={isAnalysisVisible} />
+        {(analysisMounted || isAnalysisVisible) && (
+          <Suspense fallback={isAnalysisVisible ? <ShellFallback /> : null}>
+            <AnalysisWorkspace active={isAnalysisVisible} />
+          </Suspense>
+        )}
         {playMounted && (
           <Suspense fallback={<ShellFallback />}>
-            <PlayCenter />
+            <PlayCenter onAnalyzeFen={handleAnalyzeFen} />
           </Suspense>
         )}
         {isPuzzlesRoute && (
@@ -609,22 +605,6 @@ export default function Shell() {
           />
         </Suspense>
       )}
-      <Suspense fallback={<ShellFallback />}>
-        <DatabaseModal />
-        <GameSwitcherModal />
-        <SearchCenterModal />
-        <OpeningTreeModal />
-        <WorkingSetsModal />
-        <IndexBrowserModal />
-        <RepertoireStudio />
-        <PlayerCenter />
-        <MaintenanceCenter />
-        <CrosstableModal />
-        <GameEditorModal />
-        <TacticsModal />
-        <GameViewerModal />
-        <JobCenter />
-      </Suspense>
     </>
   );
 }

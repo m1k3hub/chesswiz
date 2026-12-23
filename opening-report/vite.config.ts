@@ -27,7 +27,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          vendor: ['react', 'react-dom', 'zustand', 'chess.js', 'chart.js'],
+          vendor: ['react', 'react-dom', 'zustand', 'chess.js'],
         },
       },
     },

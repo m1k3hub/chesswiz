@@ -7,7 +7,7 @@ allowed to masquerade as a Chess960 result.
 To prevent head-of-line blocking under concurrent Chess960 / tree requests,
 each running event loop manages a bounded pool (`PLAY_TCL_POOL_SIZE`, default 2)
 of persistent `TclBridge` instances behind an `asyncio.Queue`. Bridges are
-spawned lazily up to the pool limit and reaped automatically on loop close or
+warmed once at adapter startup, then spawned on demand up to the pool limit and reaped automatically on loop close or
 process exit.
 """
 from __future__ import annotations
@@ -376,6 +376,25 @@ def _tcl_bridge_configured() -> bool:
     interp = os.environ.get("TCL_INTERP", "").strip()
     script = os.environ.get("TCL_BRIDGE_PATH", "").strip()
     return bool(interp and script and os.path.isfile(interp) and os.path.isfile(script))
+
+
+async def warm_rules_worker() -> bool:
+    """Complete one interpreter handshake before the first native move.
+
+    Hold a normal pool lease until the handshake completes. A cancelled or
+    failed start must never leave a half-ready interpreter in the queue.
+    """
+    if not _tcl_bridge_configured():
+        return False
+    async with get_bridge_pool().acquire() as bridge:
+        try:
+            return await asyncio.wait_for(bridge._ensure_proc(), timeout=5)
+        except asyncio.CancelledError:
+            await bridge.aclose()
+            raise
+        except Exception:
+            await bridge.aclose()
+            return False
 
 
 def _move_result_to_variant_dict(res: MoveResult) -> dict[str, Any]:

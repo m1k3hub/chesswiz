@@ -716,9 +716,13 @@ async def _lifespan(app: FastAPI):
     play_routes.configure_ws_ticket_store(redis_url=os.environ.get("REDIS_URL", REDIS_URL))
     _attach_phase1_play_services()
     play_ws.start_clock_loop()
+    # Standard games and health checks need not wait for a Chess960 interpreter.
+    warmup = asyncio.create_task(native_play.warm_rules_worker())
     try:
         yield
     finally:
+        warmup.cancel()
+        await asyncio.gather(warmup, return_exceptions=True)
         await play_ws.stop_clock_loop()
         await close_http_client()
         closers: list[Any] = [

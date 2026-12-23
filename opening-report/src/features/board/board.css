@@ -213,9 +213,9 @@
   position: fixed;
   pointer-events: none;
   z-index: 1200;
-  transform: translate(-50%, -50%) scale(1.08);
-  filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.45));
-  will-change: left, top;
+  left: 0;
+  top: 0;
+  will-change: transform;
 }
 
 .scidb-drag-ghost img {

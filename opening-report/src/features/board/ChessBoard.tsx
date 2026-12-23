@@ -41,6 +41,7 @@ import {
   playBoardSound,
   unlockBoardAudio,
 } from './soundEngine';
+import Icon from '@/components/Icon';
 import './board.css';
 
 /* ---------- types ---------- */
@@ -69,6 +70,7 @@ export interface ReviewPly {
 
 export interface ChessBoardHandle {
   getMoves: () => GameMove[];
+  getPly: () => number;
   getCurrentFen: () => string;
   /** Apply a move by UCI (e.g. "e2e4", "e7e8q") programmatically — used by the
    * hotseat controller and the live WebSocket play channel. Returns false on
@@ -157,18 +159,8 @@ interface DragCandidate {
   startY: number;
   pointerId: number;
   moved: boolean;
+  radius: number;
   captureEl: HTMLElement | null;
-}
-
-interface DragGhostState {
-  from: string;
-  color: 'w' | 'b';
-  pieceType: string;
-  pieceCode: string;
-  x: number;
-  y: number;
-  size: number;
-  hoverSquare: string | null;
 }
 
 interface PendingConfirm {
@@ -802,7 +794,20 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
     const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
     const [highlights, setHighlights] = useState<SquareHighlight[]>([]);
     const [arrows, setArrows] = useState<BoardArrow[]>([]);
-    const [dragGhost, setDragGhost] = useState<DragGhostState | null>(null);
+    const ghostRef = useRef<HTMLDivElement>(null);
+    const hoverRef = useRef<HTMLElement | null>(null);
+    const dragCandidateRef = useRef<DragCandidate | null>(null);
+    const clearDrag = useCallback(() => {
+      const drag = dragCandidateRef.current;
+      dragCandidateRef.current = null;
+      drag?.captureEl?.querySelector('.scidb-piece')?.classList.remove('dragging-origin');
+      hoverRef.current?.classList.remove('drag-over');
+      hoverRef.current = null;
+      if (ghostRef.current) {
+        ghostRef.current.hidden = true;
+        delete ghostRef.current.dataset.dragGhost;
+      }
+    }, []);
     const [failedPieces, setFailedPieces] = useState<Record<string, boolean>>({});
     const [localZen, setLocalZen] = useState<boolean>(zenMode ?? prefs.zenMode);
     const [selectedDrop, setSelectedDrop] = useState<PocketPiece | null>(null);
@@ -852,10 +857,10 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         setQueuedPremove(null);
         setPendingPromotion(null);
         setPendingConfirm(null);
-        setDragGhost(null);
+        clearDrag();
         setSelectedDrop(null);
       }
-    }, [readOnly]);
+    }, [readOnly, clearDrag]);
 
     // Refs to prevent stale closures inside imperative handle / event handlers.
     const gameHistoryRef = useRef(gameHistory);
@@ -877,7 +882,6 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
     flippedRef.current = flipped;
 
     // Pointer interaction refs.
-    const dragCandidateRef = useRef<DragCandidate | null>(null);
     const rightDragRef = useRef<{ from: string; color: ArrowColorKey; captureEl: HTMLElement | null; pointerId: number } | null>(null);
     const selectedOnPointerDownRef = useRef<string | null>(null);
     const suppressClickUntilRef = useRef<number>(0);
@@ -1212,11 +1216,10 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
     );
 
     const toggleFlip = useCallback(() => {
-      setFlipped((f) => {
-        const next = !f;
-        onFlipChangeRef.current?.(next);
-        return next;
-      });
+      const next = !flippedRef.current;
+      flippedRef.current = next;
+      setFlipped(next);
+      onFlipChangeRef.current?.(next);
     }, []);
 
     const submitTextMoveRef = useRef<(text: string) => boolean>(() => false);
@@ -1225,6 +1228,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
 
     const boardApi = useMemo<ChessBoardHandle>(
       () => ({
+        getPly: () => isPlay ? gameHistoryRef.current.length : currentPlyRef.current,
         getMoves: () =>
           isPlay
             ? gameHistoryRef.current.slice()
@@ -1386,6 +1390,8 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.altKey || e.ctrlKey || e.metaKey) return;
+        // Background workspaces stay mounted to preserve their history.
+        if (boardElRef.current?.closest('#board-panel') && useWorkspaceStore.getState().activePlayMode !== 'analysis') return;
         if (isEditableTarget(e.target)) return;
 
         if (e.key === 'Escape') {
@@ -1395,7 +1401,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
           setQueuedPremove(null);
           setPendingPromotion(null);
           setPendingConfirm(null);
-          setDragGhost(null);
+          clearDrag();
           setSelectedDrop(null);
           clearAnnotations();
           return;
@@ -1419,7 +1425,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
       };
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
-    }, [goPrev, goNext, goStart, goEnd, clearAnnotations]);
+    }, [goPrev, goNext, goStart, goEnd, clearAnnotations, clearDrag]);
 
     /* ----- legal targets & move commit helpers ----- */
 
@@ -1883,10 +1889,10 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
     /* ----- coordinate hit-testing for pointer drag-and-drop & right-drag ----- */
 
     const resolveSquareFromPoint = useCallback(
-      (clientX: number, clientY: number, eventTarget: EventTarget | null): string | null => {
+      (clientX: number, clientY: number, eventTarget: EventTarget | null, bounds?: DOMRect): string | null => {
         const boardEl = boardElRef.current;
         if (boardEl) {
-          const rect = boardEl.getBoundingClientRect();
+          const rect = bounds ?? boardEl.getBoundingClientRect();
           if (rect.width > 0 && rect.height > 0) {
             if (
               clientX < rect.left ||
@@ -2059,13 +2065,12 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
       (e: PointerEvent) => {
         const drag = dragCandidateRef.current;
         if (!drag) return;
-        dragCandidateRef.current = null;
         try {
           drag.captureEl?.releasePointerCapture?.(drag.pointerId);
         } catch {
           // Ignore if pointer capture wasn't set.
         }
-        setDragGhost(null);
+        clearDrag();
 
         const targetSq = resolveSquareFromPoint(e.clientX, e.clientY, e.target);
         if (drag.moved || (targetSq && targetSq !== drag.from)) {
@@ -2090,7 +2095,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
           }
         }
       },
-      [resolveSquareFromPoint, attemptQueuePremove, attemptLocalMove],
+      [resolveSquareFromPoint, attemptQueuePremove, attemptLocalMove, clearDrag],
     );
 
     const finishRightDrag = useCallback(
@@ -2116,56 +2121,64 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
     useEffect(() => {
       const onPointerMove = (e: PointerEvent) => {
         const drag = dragCandidateRef.current;
-        if (!drag) return;
-        const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
-        if (!drag.moved && dist >= 3) {
+        const board = boardElRef.current;
+        const ghost = ghostRef.current;
+        if (!drag || drag.pointerId !== e.pointerId || !board || !ghost) return;
+        if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 3) return;
+
+        // The pointer can move faster than the display refreshes. Translate
+        // one composited image without rebuilding the board and move list.
+        const rect = board.getBoundingClientRect();
+        if (!drag.moved) {
           drag.moved = true;
+          ghost.dataset.dragGhost = drag.pieceCode;
+          drag.radius = Math.round((rect.width / 8 || 56) * 0.53);
+          ghost.style.width = ghost.style.height = drag.radius * 2 + 'px';
+          const image = ghost.firstElementChild as HTMLImageElement;
+          image.src = getPieceSvgUrl(prefsRef.current.pieceSet, drag.color, drag.pieceType);
+          ghost.hidden = false;
+          drag.captureEl?.querySelector('.scidb-piece')?.classList.add('dragging-origin');
         }
-        if (drag.moved) {
-          const rect = boardElRef.current?.getBoundingClientRect();
-          const sqSize = rect && rect.width > 0 ? rect.width / 8 : 56;
-          const hoverSquare = resolveSquareFromPoint(e.clientX, e.clientY, e.target);
-          setDragGhost({
-            from: drag.from,
-            color: drag.color,
-            pieceType: drag.pieceType,
-            pieceCode: drag.pieceCode,
-            x: e.clientX,
-            y: e.clientY,
-            size: sqSize,
-            hoverSquare,
-          });
+        ghost.style.transform = `translate3d(${e.clientX - drag.radius}px,${e.clientY - drag.radius}px,0)`;
+        const square = resolveSquareFromPoint(e.clientX, e.clientY, e.target, rect);
+        if ((hoverRef.current?.dataset.square ?? null) !== square) {
+          hoverRef.current?.classList.remove('drag-over');
+          hoverRef.current = square ? board.querySelector(`[data-square="${square}"]`) : null;
+          hoverRef.current?.classList.add('drag-over');
         }
       };
 
       const onPointerUp = (e: PointerEvent) => {
-        if (rightDragRef.current && (e.button === 2 || e.button === 0)) {
+        if (rightDragRef.current && rightDragRef.current.pointerId === e.pointerId && (e.button === 2 || e.button === 0)) {
           finishRightDrag(e);
           return;
         }
-        if (dragCandidateRef.current) {
+        if (dragCandidateRef.current && dragCandidateRef.current.pointerId === e.pointerId) {
           finishLeftDrag(e);
         }
       };
 
-      const onPointerCancel = () => {
-        dragCandidateRef.current = null;
+      const onPointerCancel = (event: Event) => {
+        if ('pointerId' in event && dragCandidateRef.current && event.pointerId !== dragCandidateRef.current.pointerId) return;
         rightDragRef.current = null;
-        setDragGhost(null);
+        clearDrag();
       };
 
       window.addEventListener('pointermove', onPointerMove);
       window.addEventListener('pointerup', onPointerUp);
       window.addEventListener('pointercancel', onPointerCancel);
+      window.addEventListener('blur', onPointerCancel);
       return () => {
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
         window.removeEventListener('pointercancel', onPointerCancel);
+        window.removeEventListener('blur', onPointerCancel);
       };
-    }, [resolveSquareFromPoint, finishLeftDrag, finishRightDrag]);
+    }, [resolveSquareFromPoint, finishLeftDrag, finishRightDrag, clearDrag]);
 
     const handleSquarePointerDown = useCallback(
       (square: string, e: ReactPointerEvent<HTMLDivElement>) => {
+        if (dragCandidateRef.current || rightDragRef.current) return;
         unlockBoardAudio();
 
         // Right-click: cancel queued premove & start highlight/arrow gesture.
@@ -2241,6 +2254,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
           startY: e.clientY,
           pointerId: e.pointerId,
           moved: false,
+          radius: 0,
           captureEl: el,
         };
       },
@@ -2403,8 +2417,6 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
         const isPremoveFrom = !isViewingPast && queuedPremove?.from === square;
         const isPremoveTo = !isViewingPast && queuedPremove?.to === square;
         const isInCheck = checkSquare === square;
-        const isDragOver = dragGhost?.hoverSquare === square;
-        const isDraggingOrigin = dragGhost?.from === square;
         const hasPiece = piece !== null && piece !== undefined;
         const pieceCode = hasPiece ? `${piece.color}${piece.type.toUpperCase()}` : '';
         const pieceImgKey = `${prefs.pieceSet}:${pieceCode}`;
@@ -2427,7 +2439,6 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
               isValidTarget && hasPiece ? 'valid-capture' : '',
               isPremoveTarget ? 'premove-target' : '',
               isInCheck ? 'in-check' : '',
-              isDragOver ? 'drag-over' : '',
               isKothCenter ? 'koth-center' : '',
               isDropTarget ? 'drop-target' : '',
             ]
@@ -2449,7 +2460,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
             )}
             {hasPiece && (
               <span
-                className={`scidb-piece ${piece.color === 'w' ? 'white' : 'black'}${isDraggingOrigin ? ' dragging-origin' : ''}`}
+                className={`scidb-piece ${piece.color === 'w' ? 'white' : 'black'}`}
                 data-piece={pieceCode}
               >
                 {!failedPieces[pieceImgKey] ? (
@@ -2778,7 +2789,7 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
             title="Flip board"
             onClick={toggleFlip}
           >
-            ⇅
+            <Icon name="flip" size={17} />
           </button>
           <BoardPreferencesPopover
             prefs={prefs}
@@ -2807,24 +2818,9 @@ const ChessBoard = forwardRef<ChessBoardHandle, ChessBoardProps>(
           </div>
         )}
 
-        {dragGhost && (
-          <div
-            className="scidb-drag-ghost"
-            data-drag-ghost={dragGhost.pieceCode}
-            style={{
-              left: `${dragGhost.x}px`,
-              top: `${dragGhost.y}px`,
-              width: `${dragGhost.size}px`,
-              height: `${dragGhost.size}px`,
-            }}
-          >
-            <img
-              src={getPieceSvgUrl(prefs.pieceSet, dragGhost.color, dragGhost.pieceType)}
-              alt=""
-              draggable={false}
-            />
-          </div>
-        )}
+        <div ref={ghostRef} className="scidb-drag-ghost" hidden aria-hidden="true">
+          <img alt="" draggable={false} />
+        </div>
 
         {pendingPromotion && !readOnly && (
           <PromotionPicker

@@ -1,12 +1,14 @@
 import {
   createContext,
+  lazy,
+  Suspense,
   useContext,
   useEffect,
   useMemo,
   useState,
   type ReactNode,
 } from 'react';
-import { UserManager, type User } from 'oidc-client-ts';
+import type { UserManager, User } from 'oidc-client-ts';
 import { getOidcConfig, isAuthEnabled } from '@/config';
 import { setAccessToken, setUserManager } from '@/api/auth';
 import { setAuthenticatedUserId } from '@/features/play/playIdentity';
@@ -39,13 +41,29 @@ const AuthContext = createContext<AuthContextValue>(AuthDisabledContext);
  * unconditionally.
  */
 export function AuthProvider({ children }: { children: ReactNode }) {
+  if (!isAuthEnabled()) return <AuthContext.Provider value={AuthDisabledContext}>{children}</AuthContext.Provider>;
+  return <Suspense fallback={null}><OidcProvider>{children}</OidcProvider></Suspense>;
+}
+
+// Load the OIDC client only on deployments that use an external identity provider.
+// Mount children once their auth context is available, including on redirects.
+const OidcProvider = lazy(async () => {
+  const { UserManager } = await import('oidc-client-ts');
+  return {
+    default: ({ children }: { children: ReactNode }) => (
+      <ManagedAuth managerClass={UserManager}>{children}</ManagedAuth>
+    ),
+  };
+});
+
+function ManagedAuth({ children, managerClass: Manager }: { children: ReactNode; managerClass: typeof UserManager }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(isAuthEnabled());
 
   const userManager = useMemo<UserManager | null>(() => {
     const cfg = getOidcConfig();
     if (!cfg) return null;
-    const mgr = new UserManager({
+    const mgr = new Manager({
       authority: cfg.authority,
       client_id: cfg.clientId,
       redirect_uri: cfg.redirectUri,
@@ -54,7 +72,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Register the manager so auth.ts can trigger silent refresh
     setUserManager(mgr);
     return mgr;
-  }, []);
+  }, [Manager]);
 
   useEffect(() => {
     if (!userManager) {

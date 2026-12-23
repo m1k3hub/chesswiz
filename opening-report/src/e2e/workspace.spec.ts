@@ -22,7 +22,7 @@ const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:8765';
 
 test.describe('Workspace shell', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto(BASE_URL);
+    await page.goto(BASE_URL + '/analysis');
     // Wait for the React app to render the header.
     await page.waitForSelector('#app-header', { timeout: 10_000 });
   });

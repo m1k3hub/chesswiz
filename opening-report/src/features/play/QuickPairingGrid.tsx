@@ -1,3 +1,4 @@
+import Icon from '@/components/Icon';
 import { useState } from 'react';
 import { createApiClient } from '@/api/client';
 import { isAuthEnabled } from '@/config';
@@ -17,7 +18,6 @@ export interface QuickPairingPreset {
   incrementSeconds: number;
 }
 
-// eslint-disable-next-line react-refresh/only-export-components
 export const QUICK_PAIRING_PRESETS: readonly QuickPairingPreset[] = [
   { id: '1+0', clock: '1+0', category: 'Bullet', baseSeconds: 60, incrementSeconds: 0 },
   { id: '2+1', clock: '2+1', category: 'Bullet', baseSeconds: 120, incrementSeconds: 1 },
@@ -118,6 +118,7 @@ export default function QuickPairingGrid({ onOpenCustom }: QuickPairingGridProps
         <div className="qp-toggle-group" role="group" aria-label="Variant">
           <button
             type="button"
+            aria-pressed={variant === 'standard'}
             className={`qp-pill ${variant === 'standard' ? 'active' : ''}`}
             onClick={() => setVariant('standard')}
             disabled={Boolean(poolSearch)}
@@ -126,6 +127,7 @@ export default function QuickPairingGrid({ onOpenCustom }: QuickPairingGridProps
           </button>
           <button
             type="button"
+            aria-pressed={variant === 'chess960'}
             className={`qp-pill ${variant === 'chess960' ? 'active' : ''}`}
             onClick={() => setVariant('chess960')}
             disabled={Boolean(poolSearch)}
@@ -136,6 +138,7 @@ export default function QuickPairingGrid({ onOpenCustom }: QuickPairingGridProps
         <div className="qp-toggle-group" role="group" aria-label="Rating mode">
           <button
             type="button"
+            aria-pressed={!rated || !canRate}
             className={`qp-pill ${!rated || !canRate ? 'active' : ''}`}
             onClick={() => setRated(false)}
             disabled={Boolean(poolSearch)}
@@ -144,17 +147,15 @@ export default function QuickPairingGrid({ onOpenCustom }: QuickPairingGridProps
           </button>
           <button
             type="button"
+            aria-pressed={rated && canRate}
             className={`qp-pill ${rated && canRate ? 'active' : ''}`}
             onClick={() => canRate && setRated(true)}
             disabled={!canRate || Boolean(poolSearch)}
             title={canRate ? 'Play a rated game' : 'Sign in for rated games'}
           >
-            Rated
+            {!canRate && <Icon name="lock" size={13} />} Rated
           </button>
         </div>
-        {!canRate && (
-          <span className="qp-rated-hint">Sign in for rated games</span>
-        )}
       </div>
 
       {poolSearch && (
@@ -195,12 +196,13 @@ export default function QuickPairingGrid({ onOpenCustom }: QuickPairingGridProps
               key={preset.id}
               type="button"
               className={`qp-tile qp-${preset.category.toLowerCase()} ${isSearchingThis ? 'searching' : ''}`}
+              title={`${preset.baseSeconds / 60} min + ${preset.incrementSeconds} sec per move`}
               data-preset={preset.id}
               disabled={busyKey !== null || (poolSearch !== null && !isSearchingThis)}
               onClick={() => (isSearchingThis ? void handleCancel() : void handleJoin(preset))}
             >
               <span className="qp-clock">{preset.clock}</span>
-              <span className="qp-category">{isSearchingThis ? 'Searching…' : preset.category}</span>
+              <span className="qp-category"><Icon name={preset.category} size={15} />{isSearchingThis ? 'Searching…' : preset.category}</span>
             </button>
           );
         })}
@@ -212,7 +214,7 @@ export default function QuickPairingGrid({ onOpenCustom }: QuickPairingGridProps
           onClick={onOpenCustom}
         >
           <span className="qp-clock">Custom</span>
-          <span className="qp-category">Create seek</span>
+          <span className="qp-category"><Icon name="sliders" size={15} />Settings</span>
         </button>
       </div>
     </div>

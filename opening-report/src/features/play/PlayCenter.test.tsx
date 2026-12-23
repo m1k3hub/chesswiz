@@ -1,3 +1,5 @@
+import { Chess } from 'chess.js';
+import openings from './spotlight.json';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act, createElement } from 'react';
@@ -38,22 +40,28 @@ describe('PlayCenter', () => {
 
   it('is hidden until the scidb:open-play event fires', async () => {
     const { container } = await renderToDiv(createElement(PlayCenter));
-    expect(container.textContent).not.toContain('Online play');
+    expect(container.textContent).not.toContain('Quick pairing');
     await act(async () => {
       window.dispatchEvent(new CustomEvent('scidb:open-play'));
     });
-    expect(container.textContent).toContain('Online play');
+    expect(container.textContent).toContain('Quick pairing');
   });
 
-  it('closes on the close button', async () => {
-    const { container } = await renderToDiv(createElement(PlayCenter));
+  it('verifies all four opening positions and opens the selected position for analysis', async () => {
+    const seen: string[] = [];
+    const { container } = await renderToDiv(createElement(PlayCenter, { onAnalyzeFen: (fen: string) => seen.push(fen) }));
     await act(async () => {
       window.dispatchEvent(new CustomEvent('scidb:open-play'));
     });
-    const closeBtn = container.querySelector('.play-close') as HTMLButtonElement;
-    expect(closeBtn).toBeTruthy();
-    await act(async () => { closeBtn.click(); });
-    expect(useWorkspaceStore.getState().activePlayMode).toBe('analysis');
+    for (const { line, name } of openings) {
+      const chess = new Chess();
+      chess.loadPgn(line + ' *');
+      expect(container.querySelector('.opening-link')?.textContent).toContain(name);
+      act(() => container.querySelector<HTMLButtonElement>('.opening-link')!.click());
+      expect(seen.pop()).toBe(chess.fen());
+      act(() => container.querySelector<HTMLButtonElement>('[aria-label="Next opening"]')!.click());
+    }
+    expect(container.querySelector('.opening-link')?.textContent).toContain('Italian Game');
   });
 
   it('renders the Lichess-style Play Lobby with 12-tile Quick Pairing grid, preview board, action sidebar, and Lobby tab', async () => {
@@ -98,20 +106,20 @@ describe('PlayCenter', () => {
     expect(container.querySelector('.seek-lobby')).toBeTruthy();
   });
 
-  it('opens in play mode and the toolbar toggles the board-mode flag', async () => {
+  it('opens in play mode and the opening link switches to analysis', async () => {
     const { container } = await renderToDiv(createElement(PlayCenter));
     await act(async () => {
       window.dispatchEvent(new CustomEvent('scidb:open-play'));
     });
     await act(async () => {});
     expect(useWorkspaceStore.getState().activePlayMode).toBe('play');
-    expect(container.textContent).toContain('Board mode: play');
+    expect(container.querySelector('.opening-link')).toBeTruthy();
 
-    const analysisBtn = container.querySelector('.play-close') as HTMLButtonElement;
+    const analysisBtn = container.querySelector('.opening-link') as HTMLButtonElement;
     await act(async () => { analysisBtn.click(); });
     await act(async () => {});
     expect(useWorkspaceStore.getState().activePlayMode).toBe('analysis');
-    expect(container.textContent).not.toContain('Online play');
+    expect(container.textContent).not.toContain('Quick pairing');
 
     await act(async () => {
       window.dispatchEvent(new CustomEvent('scidb:open-play'));

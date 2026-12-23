@@ -1,3 +1,4 @@
+import Icon from './Icon';
 import { useEffect, useRef, useState } from 'react';
 import * as appConfig from '@/config';
 import { createApiClient } from '@/api/client';
@@ -97,20 +98,19 @@ export default function Header({
 
   const [theme, setTheme] = useState(() => {
     if (typeof document === 'undefined') return 'dark';
+    try {
+      const saved = localStorage.getItem('scidb-beta.theme');
+      if (saved === 'light' || saved === 'dark') return saved;
+    } catch { /* Storage may be disabled. */ }
     return document.body.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
   });
 
   useEffect(() => {
     document.body.setAttribute('data-theme', theme);
-    localStorage.setItem('scidb-beta.theme', theme);
+    try {
+      localStorage.setItem('scidb-beta.theme', theme);
+    } catch { /* Still allow theme switching for this visit. */ }
   }, [theme]);
-
-  useEffect(() => {
-    const saved = localStorage.getItem('scidb-beta.theme');
-    if (saved === 'light' || saved === 'dark') {
-      setTheme(saved);
-    }
-  }, []);
 
   // Hydrate pending direct challenges whenever an account user signs in.
   useEffect(() => {
@@ -404,16 +404,11 @@ export default function Header({
         type="button"
         className="header-left header-brand-btn"
         onClick={handleOpenPlay}
-        title="Chesswiz Play Lobby"
-        aria-label="Chesswiz Play Lobby"
+        title="Calabar Play Lobby"
+        aria-label="Calabar Play Lobby"
       >
-        <span className="brand-mark">♞</span>
-        <div>
-          <h1>
-            Chesswiz<span> Play</span>
-          </h1>
-          <small>online chess &amp; analysis</small>
-        </div>
+        <img className="brand-mark" src="/calabar.svg" alt="" width="38" height="38" />
+        <h1>Calabar</h1>
       </button>
       <nav className="top-nav" aria-label="Primary navigation">
         <button
@@ -437,7 +432,7 @@ export default function Header({
         </button>
         <button
           type="button"
-          className={`top-nav-item ${tournamentsNavActive ? 'active' : ''}`}
+          className={`top-nav-item wide-nav ${tournamentsNavActive ? 'active' : ''}`}
           aria-current={tournamentsNavActive ? 'page' : undefined}
           title="Arena & Swiss Tournaments"
           onClick={() => navigatePhase4Path('/tournaments')}
@@ -446,7 +441,7 @@ export default function Header({
         </button>
         <button
           type="button"
-          className={`top-nav-item ${studiesNavActive ? 'active' : ''}`}
+          className={`top-nav-item wide-nav ${studiesNavActive ? 'active' : ''}`}
           aria-current={studiesNavActive ? 'page' : undefined}
           title="Collaborative Studies & Annotations"
           onClick={() => navigatePhase4Path('/studies')}
@@ -468,7 +463,7 @@ export default function Header({
         </button>
         <button
           type="button"
-          className={`top-nav-item ${playersNavActive ? 'active' : ''}`}
+          className={`top-nav-item wide-nav ${playersNavActive ? 'active' : ''}`}
           aria-current={playersNavActive ? 'page' : undefined}
           title="Leaderboards & Player Search"
           onClick={() => {
@@ -482,7 +477,7 @@ export default function Header({
         {account.user && (
           <button
             type="button"
-            className={`top-nav-item ${friendsNavActive ? 'active' : ''}`}
+            className={`top-nav-item wide-nav ${friendsNavActive ? 'active' : ''}`}
             aria-current={friendsNavActive ? 'page' : undefined}
             title="Friends & Following"
             onClick={() => {
@@ -585,6 +580,12 @@ export default function Header({
           </button>
           {communityOpen && (
             <div className="header-popover community-menu-popover" role="menu" aria-label="Community menu">
+              <button type="button" role="menuitem" className="header-menu-item narrow-nav"
+                onClick={() => navigatePhase4Path('/players')}>Players</button>
+              {account.user && (
+                <button type="button" role="menuitem" className="header-menu-item narrow-nav"
+                  onClick={() => navigatePhase4Path('/friends')}>Friends</button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -633,7 +634,7 @@ export default function Header({
       <div className="header-right">
         <span className="sync-status" title={connected ? 'Play WebSocket connected' : 'Connecting…'}>
           <i className={connected ? 'sync-on' : 'sync-idle'}></i>{' '}
-          {authEnabled || account.user ? 'Online' : 'Public beta'}
+          {connected ? 'Connected' : 'Connecting…'}
         </span>
 
         {showChallengesBell && (
@@ -761,7 +762,7 @@ export default function Header({
           aria-label="Toggle dark/light theme"
           onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
         >
-          {theme === 'light' ? '☀️' : '☾'}
+          <Icon name={theme === 'light' ? 'moon' : 'sun'} />
         </button>
 
         {billingEnabled && authEnabled && <BillingControl />}
@@ -856,12 +857,6 @@ export default function Header({
           )
         ) : (
           <>
-            <span
-              className="beta-badge"
-              title="Free public beta — play casual games or sign in for rated play & profiles"
-            >
-              Guest beta
-            </span>
             <button
               type="button"
               className="ghost-btn header-auth-btn header-signin-btn"

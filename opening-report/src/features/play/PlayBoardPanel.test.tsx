@@ -138,7 +138,7 @@ describe('PlayBoardPanel, ClockWidget, and SeekLobby regression tests', () => {
     expect(whiteKingOnD1).toBeTruthy();
   });
 
-  it('prevents interaction on finished match boards and keeps post-game Rematch/PGN/Review controls visible', () => {
+  it('prevents interaction on finished match boards and keeps post-game Rematch/PGN/Review controls visible', async () => {
     useWorkspaceStore.getState().setActiveMatch(
       makeMatch({ status: 'finished', result: { kind: 'resign', winner: 'b' } }),
     );
@@ -150,6 +150,7 @@ describe('PlayBoardPanel, ClockWidget, and SeekLobby regression tests', () => {
     expect(container.querySelector('.match-controls.post-game')).toBeTruthy();
     expect(container.querySelector('.rematch-btn')).toBeTruthy();
     expect(container.querySelector('.pgn-download-btn')).toBeTruthy();
+    await act(async () => { await import('./GameReviewPanel'); });
     expect(container.querySelector('.game-review-panel')).toBeTruthy();
   });
 
@@ -219,18 +220,36 @@ describe('PlayBoardPanel, ClockWidget, and SeekLobby regression tests', () => {
     expect(formatClockMs(-200)).toBe('0.0s');
 
     vi.useFakeTimers();
-    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
     mount(createElement(ClockWidget, {
       match: makeMatch({ status: 'finished', result: { kind: 'resign', winner: 'w' } }),
       myColor: 'w',
     }));
-    expect(setIntervalSpy).not.toHaveBeenCalled();
+    expect(timerSpy).not.toHaveBeenCalled();
 
     mount(createElement(ClockWidget, {
       match: makeMatch({ timeControl: { kind: 'unlimited', baseSeconds: 0, incrementSeconds: 0 } }),
       myColor: 'w',
     }));
-    expect(setIntervalSpy).not.toHaveBeenCalled();
+    expect(timerSpy).not.toHaveBeenCalled();
+  });
+
+  it('wakes on visible clock boundaries and switches to tenths at one minute', () => {
+    vi.useFakeTimers();
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    const container = mount(createElement(ClockWidget, {
+      match: makeMatch({ clocks: { whiteMs: 61_000, blackMs: 61_000 }, clockUpdatedAt: Date.now() }),
+      myColor: 'w',
+    }));
+    const time = () => container.querySelector('.clock-row.mine .clock-time')?.textContent;
+    expect(time()).toBe('1:01');
+    expect(timer).toHaveBeenLastCalledWith(expect.any(Function), 1000);
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(time()).toBe('1:00');
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(time()).toBe('59.9s');
+    act(() => { vi.advanceTimersByTime(100); });
+    expect(time()).toBe('59.8s');
   });
 
   it('SeekLobby.handleAccept immediately enters the returned PlayMatch even without WS match.paired', async () => {

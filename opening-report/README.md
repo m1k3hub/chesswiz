@@ -1,10 +1,57 @@
-# scidb-beta Web Frontend — Opening Report
+# Calabar
 
-A ChessBase 26-style opening report web application being migrated to a
-TypeScript + React + Vite foundation while preserving the existing report
-behavior.
+Play standard chess or Chess960, challenge Stockfish, and explore positions
+in the analysis workspace. The React frontend connects to a FastAPI adapter
+and the native Chesswiz engine.
 
-## Quick start
+## Local preview
+
+From the repository root, run
+
+```bash
+cd opening-report
+./scripts/preview-calabar.sh
+```
+
+Open [Calabar](http://127.0.0.1:4174). The preview builds fresh assets and
+starts the adapter on localhost port 5001. Press Ctrl+C to stop both servers
+and delete the temporary games and accounts. Browser preferences persist.
+
+The launcher expects Node dependencies installed with `npm ci`, a Python
+`.venv` with `requirements.txt` installed, a built `../src/tkchesswiz`,
+`xvfb-run`, Openbox, and curl. It detects Stockfish at
+`/usr/local/games/stockfish-chesswiz`.
+
+## Browser performance
+
+With the preview running and Playwright Chromium installed, run these
+commands from a second terminal in `opening-report`.
+
+```bash
+node scripts/bench-browser.cjs http://127.0.0.1:4174
+PLAYWRIGHT_BASE_URL=http://127.0.0.1:4174 npm run test:e2e
+```
+
+Medians from five fresh Chromium 149 contexts at 1440 × 900 on the same
+machine, using local production builds, were as follows.
+
+| Measure | Previous | Updated |
+|---|---:|---:|
+| Lobby JavaScript requests | 19 | 7 |
+| Decoded lobby JavaScript | 814,747 bytes | 397,344 bytes |
+| First contentful paint | 192 ms | 120 ms |
+| Largest contentful paint | 308 ms | 228 ms |
+| Main-thread time during a drag | 214.17 ms | 137.15 ms |
+| 95th percentile frame interval during a drag | 16.8 ms | 16.7 ms |
+
+The drag test moves a pawn in 60 steps on a 520 px analysis board, excluding
+pickup and release. To compare against an isolated local board, set
+`CHESSGROUND_DIR` to the installed `@lichess-org/chessground` package directory.
+Version 10.5.0 used 117.08 ms of main-thread time with a 16.8 ms frame
+interval at the 95th percentile. These measurements exclude live-site
+network latency and opponent response times.
+
+## Development
 
 ```bash
 cd opening-report

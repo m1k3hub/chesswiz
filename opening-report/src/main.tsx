@@ -7,6 +7,7 @@ import { AccountProvider } from './features/auth/AccountProvider';
 import { installGlobalWorkspaceBridge } from './state/workspace';
 import { createApiClient } from './api/client';
 import './index.css';
+import './calabar.css';
 
 // Global configuration for legacy vanilla JS modules.
 declare global {

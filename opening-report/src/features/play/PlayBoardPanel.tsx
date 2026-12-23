@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import ChessBoard, { type ChessBoardHandle } from '@/features/board/ChessBoard';
 import { EvalBar } from '../board/EvalBar';
 import { KeyboardMoveInput } from '../board/KeyboardMoveInput';
@@ -17,8 +17,9 @@ import {
 import ClockWidget from './ClockWidget';
 import MatchControls from './MatchControls';
 import MatchChat from './MatchChat';
-import GameReviewPanel from './GameReviewPanel';
 
+
+const GameReviewPanel = lazy(() => import('./GameReviewPanel'));
 const api = createApiClient();
 
 export interface PlayBoardPanelProps {
@@ -200,11 +201,11 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
   // and separate WS match.move frames increment ply by +1 each).
   const currentPly = activeMatch?.ply ?? 0;
   useEffect(() => {
-    if (currentPly > prevPlyRef.current) {
+    if (showConditionalPremoves && currentPly > prevPlyRef.current) {
       setConditions({});
     }
     prevPlyRef.current = currentPly;
-  }, [currentPly]);
+  }, [currentPly, showConditionalPremoves]);
 
   // Anti-cheat v1 signal (Phase 7): report focus-out while it's the opponent's turn.
   useEffect(() => {
@@ -229,7 +230,7 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
       setViewPly(null);
     }
 
-    let boardMoves = board.getMoves().length;
+    let boardMoves = board.getPly();
 
     // Roll back extra moves if a server takeback reduced activeMatchMoves.
     const isOptimisticInFlight =
@@ -240,7 +241,7 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
     if (!isOptimisticInFlight) {
       while (boardMoves > activeMatchMoves.length) {
         board.rollbackLastMove();
-        const afterLen = board.getMoves().length;
+        const afterLen = board.getPly();
         if (afterLen >= boardMoves) break;
         boardMoves = afterLen;
       }
@@ -255,7 +256,7 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
       if (!next) break;
       const applied = board.applyExternalMove(next.uci, next.fen, next.san);
       if (!applied) break;
-      boardMoves = board.getMoves().length;
+      boardMoves = board.getPly();
     }
 
     // Reconcile tail optimistic move against authoritative server FEN/SAN.
@@ -273,7 +274,7 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
     if (!isLocalPlayer(match.white.id) && !isLocalPlayer(match.black.id)) return;
     const board = boardRef.current;
     if (!board) return;
-    const boardMoves = board.getMoves().length;
+    const boardMoves = board.getPly();
     const storeMoves = movesRef.current.length;
     if (boardMoves === storeMoves + 1) {
       if (submittedRef.current >= boardMoves) return;
@@ -744,49 +745,30 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
           </form>
         )}
 
-        <ClockWidget match={activeMatch} myColor={myColor} />
-
-        {!zenMode && (
-          <div className="play-players-card">
-            <div className="play-opponent">
-              <span className="play-player-name-cell">
-                {myColor === 'w' ? '♚' : '♔'} {renderPlayerName(opponent)}
-                {oppBerserk && (
-                  <span className="berserk-badge" title="Berserk active">
-                    🔥⚡ Berserk
-                  </span>
+        <ClockWidget
+          match={activeMatch}
+          myColor={myColor}
+          renderPlayer={zenMode ? undefined : (mine) => {
+            const player = mine ? selfPlayer : opponent;
+            const change = mine ? selfRatingChange : oppRatingChange;
+            return (
+              <div className={mine ? 'play-self' : 'play-opponent'}>
+                <span className="play-player-name-cell">{renderPlayerName(player)}</span>
+                <small className="play-player-rating-cell">
+                  {player.isAi && 'AI '}{change ? change.after : player.rating}
+                  {change && (
+                    <span className={`rating-delta-inline ${deltaClass(change.delta)}`}>
+                      {' '}({formatDeltaText(change.delta)})
+                    </span>
+                  )}
+                </small>
+                {(mine ? selfBerserk : oppBerserk) && (
+                  <span className="berserk-badge" title="Berserk active">Berserk</span>
                 )}
-              </span>
-              <small className="play-player-rating-cell">
-                {opponent.isAi ? '🤖 AI' : ''} {oppRatingChange ? oppRatingChange.after : opponent.rating}{' '}
-                {oppRatingChange && (
-                  <span className={`rating-delta-inline ${deltaClass(oppRatingChange.delta)}`}>
-                    ({formatDeltaText(oppRatingChange.delta)})
-                  </span>
-                )}{' '}
-                ({activeMatch.timeControl.kind})
-              </small>
-            </div>
-            <div className="play-self">
-              <span className="play-player-name-cell">
-                {myColor === 'w' ? '♔' : '♚'} {renderPlayerName(selfPlayer)}
-                {selfBerserk && (
-                  <span className="berserk-badge" title="Berserk active">
-                    🔥⚡ Berserk
-                  </span>
-                )}
-              </span>
-              <small className="play-player-rating-cell">
-                {selfRatingChange ? selfRatingChange.after : selfPlayer.rating}{' '}
-                {selfRatingChange && (
-                  <span className={`rating-delta-inline ${deltaClass(selfRatingChange.delta)}`}>
-                    ({formatDeltaText(selfRatingChange.delta)})
-                  </span>
-                )}
-              </small>
-            </div>
-          </div>
-        )}
+              </div>
+            );
+          }}
+        />
 
         {finished && resultText && <div className="play-result">{resultText}</div>}
 
@@ -908,13 +890,15 @@ export default function PlayBoardPanel({ isSpectator: isSpectatorProp }: PlayBoa
         )}
 
         {finished && (
-          <GameReviewPanel
-            match={activeMatch}
-            moves={activeMatchMoves}
-            viewPly={viewPly}
-            onSelectPly={handleSelectPly}
-            autoTriggerSignal={reviewTrigger}
-          />
+          <Suspense fallback={null}>
+            <GameReviewPanel
+              match={activeMatch}
+              moves={activeMatchMoves}
+              viewPly={viewPly}
+              onSelectPly={handleSelectPly}
+              autoTriggerSignal={reviewTrigger}
+            />
+          </Suspense>
         )}
       </div>
     </div>

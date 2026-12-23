@@ -3,7 +3,8 @@ import { createApiClient } from '@/api/client';
 import { useAccount } from '@/features/auth/AccountProvider';
 import { useWorkspaceStore } from '@/state/workspace';
 import ShellFallback from '@/components/ShellFallback';
-import ChessBoard from '@/features/board/ChessBoard';
+import OpeningPreview from './OpeningPreview';
+import Icon from '@/components/Icon';
 import { usePlaySocket } from './usePlaySocket';
 import { isLocalPlayer } from './playIdentity';
 import { formatTimeControlLabel, formatTimeControlShort, navigateToRoute } from './playRouting';
@@ -28,14 +29,13 @@ type LobbyTab = 'quick' | 'lobby' | 'live';
  * Shell keeps PlayCenter mounted once opened so the WebSocket subscription and
  * active match/seek state stay alive across temporary switches to Analysis mode.
  */
-export default function PlayCenter() {
+export default function PlayCenter({ onAnalyzeFen }: { onAnalyzeFen?: (fen: string) => void }) {
   const account = useAccount();
   const activePlayMode = useWorkspaceStore((s) => s.activePlayMode);
   const appRoute = useWorkspaceStore((s) => s.appRoute);
   const setPlayMode = useWorkspaceStore((s) => s.setPlayMode);
   const activeMatch = useWorkspaceStore((s) => s.activeMatch);
   const seeks = useWorkspaceStore((s) => s.seeks);
-  const connected = useWorkspaceStore((s) => s.connected);
   const activeChallenge = useWorkspaceStore((s) => s.activeChallenge);
   const zenMode = useWorkspaceStore((s) => s.zenMode);
 
@@ -158,7 +158,7 @@ export default function PlayCenter() {
       })
       .catch((e) => {
         if (!cancelled) {
-          setRouteError(e instanceof Error ? e.message : 'Could not load Chesswiz TV');
+          setRouteError(e instanceof Error ? e.message : 'Could not load Calabar TV');
         }
       })
       .finally(() => {
@@ -209,6 +209,7 @@ export default function PlayCenter() {
   const isTvView = appRoute.kind === 'tv';
   const isChallengeView = appRoute.kind === 'challenge';
 
+  const isLobby = !isGameView && !isTvView && !isChallengeView;
   const handleCloseToAnalysis = () => {
     navigateToRoute({ kind: 'analysis' });
   };
@@ -252,33 +253,12 @@ export default function PlayCenter() {
       className={`play-workspace ${zenMode && activeMatch ? 'play-zen' : ''}`}
       aria-label="Online play"
     >
-      {!(zenMode && activeMatch) && (
+      {!(zenMode && activeMatch) && !isLobby && (
         <div className="play-workspace-header">
-          <div>
-            <span className="eyebrow">
-              {isTvView ? 'CHESSWIZ TV' : isChallengeView ? 'CHALLENGE' : 'PLAY'}
-            </span>
-            <h2>
-              {isTvView
-                ? 'Live Featured Games'
-                : isChallengeView
-                  ? 'Friend Challenge'
-                  : 'Online play'}
-            </h2>
-          </div>
-          <div className="play-workspace-actions">
-            <span className="play-mode-indicator">
-              <i className={connected ? 'dot dot-on' : 'dot dot-off'} /> Board mode:{' '}
-              <code>{activePlayMode}</code>
-            </span>
-            <button
-              type="button"
-              className="ghost-btn play-close"
-              onClick={handleCloseToAnalysis}
-            >
-              × <span>Analysis mode</span>
-            </button>
-          </div>
+          <h2>{isTvView ? 'Calabar TV' : isChallengeView ? 'Friend challenge' : 'Online play'}</h2>
+          <button type="button" className="ghost-btn play-close" onClick={handleCloseToAnalysis}>
+            Analysis <Icon name="open" size={16} />
+          </button>
         </div>
       )}
 
@@ -294,7 +274,7 @@ export default function PlayCenter() {
             )}
             {routeLoading ? (
               <div className="tv-empty-card">
-                <p>Loading Chesswiz TV…</p>
+                <p>Loading Calabar TV…</p>
               </div>
             ) : tvEmpty || !activeMatch ? (
               <div className="tv-empty-card">
@@ -358,176 +338,140 @@ export default function PlayCenter() {
             </Suspense>
           )
         ) : (
-          <div className="lichess-lobby-layout">
-            <div className="play-board-side lobby-board-preview">
-              <ChessBoard mode="play" myColor="w" readOnly syncGlobalState={false} />
-            </div>
-
-            <div className="lobby-main-column">
-              {activeGames.length > 0 && (
-                <section className="your-games-bar" aria-label="Your active games">
-                  <div className="your-games-bar-head">
-                    <strong>Your Games ({activeGames.length})</strong>
-                    {activeGames.some((g) => g.myTurn) && (
-                      <span className="your-turn-summary-pill">
-                        {activeGames.filter((g) => g.myTurn).length} your turn
-                      </span>
-                    )}
-                  </div>
-                  <div className="your-games-strip">
-                    {activeGames.map((g) => {
-                      const amWhite = isLocalPlayer(g.white.id);
-                      const opp = amWhite ? g.black : g.white;
-                      const isCorr = g.timeControl.kind === 'correspondence';
-                      return (
-                        <button
-                          key={g.id}
-                          type="button"
-                          className={`your-game-chip ${g.myTurn ? 'my-turn' : ''}`}
-                          onClick={() => navigateToRoute({ kind: 'game', matchId: g.id })}
-                        >
-                          <span className="your-game-opp">
-                            {amWhite ? '♔' : '♚'} vs {opp.name}
-                          </span>
-                          <span className="your-game-meta">
-                            <span>{formatTimeControlShort(g.timeControl)}</span>
-                            {isCorr && <span className="corr-mini-tag">Corr</span>}
-                            {g.myTurn ? (
-                              <span className="my-turn-pill">Your turn</span>
-                            ) : (
-                              <span className="waiting-turn-pill">Waiting</span>
-                            )}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
-
-              <div className="lobby-tabs" role="tablist" aria-label="Play lobby views">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={lobbyTab === 'quick'}
-                  className={`lobby-tab ${lobbyTab === 'quick' ? 'active' : ''}`}
-                  onClick={() => setLobbyTab('quick')}
-                >
-                  Quick pairing
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={lobbyTab === 'lobby'}
-                  className={`lobby-tab ${lobbyTab === 'lobby' ? 'active' : ''}`}
-                  onClick={() => setLobbyTab('lobby')}
-                >
-                  Lobby {seeks.length > 0 && <span className="lobby-tab-badge">{seeks.length}</span>}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={lobbyTab === 'live'}
-                  className={`lobby-tab ${lobbyTab === 'live' ? 'active' : ''}`}
-                  onClick={() => setLobbyTab('live')}
-                >
-                  Live games
-                </button>
-              </div>
-
-              <div className="lobby-tab-panel">
-                {lobbyTab === 'quick' && (
-                  <QuickPairingGrid onOpenCustom={() => setCustomModalMode('seek')} />
+          <div className="play-lobby">
+            <OpeningPreview onAnalyze={onAnalyzeFen ?? handleCloseToAnalysis} />
+            <div className="pairing-column">
+              <div className="lobby-main-column">
+                {activeGames.length > 0 && (
+                  <section className="your-games-bar" aria-label="Your active games">
+                    <div className="your-games-bar-head">
+                      <strong>Your Games ({activeGames.length})</strong>
+                      {activeGames.some((g) => g.myTurn) && (
+                        <span className="your-turn-summary-pill">
+                          {activeGames.filter((g) => g.myTurn).length} your turn
+                        </span>
+                      )}
+                    </div>
+                    <div className="your-games-strip">
+                      {activeGames.map((g) => {
+                        const amWhite = isLocalPlayer(g.white.id);
+                        const opp = amWhite ? g.black : g.white;
+                        const isCorr = g.timeControl.kind === 'correspondence';
+                        return (
+                          <button
+                            key={g.id}
+                            type="button"
+                            className={`your-game-chip ${g.myTurn ? 'my-turn' : ''}`}
+                            onClick={() => navigateToRoute({ kind: 'game', matchId: g.id })}
+                          >
+                            <span className="your-game-opp">
+                              {amWhite ? '♔' : '♚'} vs {opp.name}
+                            </span>
+                            <span className="your-game-meta">
+                              <span>{formatTimeControlShort(g.timeControl)}</span>
+                              {isCorr && <span className="corr-mini-tag">Corr</span>}
+                              {g.myTurn ? (
+                                <span className="my-turn-pill">Your turn</span>
+                              ) : (
+                                <span className="waiting-turn-pill">Waiting</span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
                 )}
-                {lobbyTab === 'lobby' && (
-                  <Suspense fallback={<ShellFallback />}>
-                    <SeekLobby />
-                  </Suspense>
-                )}
-                {lobbyTab === 'live' && (
-                  <LiveGamesPanel
-                    onStartQuickPairing={() => setLobbyTab('quick')}
-                    onStartAi={() => setAiModalOpen(true)}
-                  />
-                )}
-              </div>
-            </div>
 
-            <aside className="play-lobby-sidebar" aria-label="Game creation actions">
-              <button
-                type="button"
-                className="lobby-cta-btn"
-                onClick={() => setCustomModalMode('seek')}
-              >
-                <span className="cta-icon" aria-hidden="true">⚔</span>
-                <span>
-                  <strong>Create a game</strong>
-                  <small>Custom time, variant &amp; color</small>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="lobby-cta-btn"
-                onClick={() => setCustomModalMode('friend')}
-              >
-                <span className="cta-icon" aria-hidden="true">🔗</span>
-                <span>
-                  <strong>Play with a friend</strong>
-                  <small>Instant shareable invite link</small>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="lobby-cta-btn"
-                onClick={() => setAiModalOpen(true)}
-              >
-                <span className="cta-icon" aria-hidden="true">🤖</span>
-                <span>
-                  <strong>Play with the computer</strong>
-                  <small>Stockfish 19 · Levels 1–8</small>
-                </span>
-              </button>
-
-              {activeChallenge && activeChallenge.status === 'open' && (
-                <div className="active-challenge-card">
-                  <div className="active-challenge-head">
-                    <span className="pool-pulse-dot" aria-hidden="true" />
-                    <strong>Open friend invite</strong>
-                  </div>
-                  <small>{formatTimeControlLabel(activeChallenge.timeControl)}</small>
-                  <div className="active-challenge-btns">
-                    <button
-                      type="button"
-                      className="small-btn"
-                      onClick={() =>
-                        navigateToRoute({ kind: 'challenge', challengeId: activeChallenge.id })
-                      }
-                    >
-                      Open link
-                    </button>
-                    <button
-                      type="button"
-                      className="ghost-btn small-action"
-                      onClick={() => void handleCancelActiveChallenge()}
-                    >
-                      Cancel
-                    </button>
-                  </div>
+                <div className="lobby-tabs" role="tablist" aria-label="Play lobby views">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={lobbyTab === 'quick'}
+                    className={`lobby-tab ${lobbyTab === 'quick' ? 'active' : ''}`}
+                    onClick={() => setLobbyTab('quick')}
+                  >
+                    Quick pairing
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={lobbyTab === 'lobby'}
+                    className={`lobby-tab ${lobbyTab === 'lobby' ? 'active' : ''}`}
+                    onClick={() => setLobbyTab('lobby')}
+                  >
+                    Lobby {seeks.length > 0 && <span className="lobby-tab-badge">{seeks.length}</span>}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={lobbyTab === 'live'}
+                    className={`lobby-tab ${lobbyTab === 'live' ? 'active' : ''}`}
+                    onClick={() => setLobbyTab('live')}
+                  >
+                    Live games
+                  </button>
                 </div>
-              )}
 
-              <div className="lobby-tv-promo">
-                <button
-                  type="button"
-                  className="ghost-btn lobby-tv-btn"
-                  onClick={() => navigateToRoute({ kind: 'tv' })}
-                >
-                  📺 Watch Chesswiz TV
-                </button>
+                <div className="lobby-tab-panel">
+                  {lobbyTab === 'quick' && (
+                    <QuickPairingGrid onOpenCustom={() => setCustomModalMode('seek')} />
+                  )}
+                  {lobbyTab === 'lobby' && (
+                    <Suspense fallback={<ShellFallback />}>
+                      <SeekLobby />
+                    </Suspense>
+                  )}
+                  {lobbyTab === 'live' && (
+                    <LiveGamesPanel
+                      onStartQuickPairing={() => setLobbyTab('quick')}
+                      onStartAi={() => setAiModalOpen(true)}
+                    />
+                  )}
+                </div>
               </div>
-            </aside>
+
+              <aside className="play-lobby-sidebar" aria-label="Game creation actions">
+                <button type="button" className="lobby-cta-btn create-game" onClick={() => setCustomModalMode('seek')}>
+                  <Icon name="plus" /> Create a game
+                </button>
+                <button type="button" className="lobby-cta-btn" onClick={() => setCustomModalMode('friend')}>
+                  <Icon name="friend" /> Play with a friend
+                </button>
+                <button type="button" className="lobby-cta-btn" onClick={() => setAiModalOpen(true)}>
+                  <Icon name="computer" /> Play with the computer
+                </button>
+
+                {activeChallenge && activeChallenge.status === 'open' && (
+                  <div className="active-challenge-card">
+                    <div className="active-challenge-head">
+                      <span className="pool-pulse-dot" aria-hidden="true" />
+                      <strong>Open friend invite</strong>
+                    </div>
+                    <small>{formatTimeControlLabel(activeChallenge.timeControl)}</small>
+                    <div className="active-challenge-btns">
+                      <button
+                        type="button"
+                        className="small-btn"
+                        onClick={() =>
+                          navigateToRoute({ kind: 'challenge', challengeId: activeChallenge.id })
+                        }
+                      >
+                        Open link
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost-btn small-action"
+                        onClick={() => void handleCancelActiveChallenge()}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              </aside>
+            </div>
           </div>
         )}
       </div>

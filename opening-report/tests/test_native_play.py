@@ -164,3 +164,42 @@ async def test_fastapi_chess960_start_and_move_round_trip():
     assert translated.legal and translated.san == "O-O"
     assert translated.fen.endswith("R4RK1 b kq - 1 1")
     await native_play.close_all_bridges()
+
+
+@pytest.mark.asyncio
+async def test_warm_worker_reuses_process_for_first_native_move():
+    native_bridge()  # Skip when there is no configured interpreter.
+    try:
+        assert await native_play.warm_rules_worker()
+        pool = native_play.get_bridge_pool()
+        async with pool.acquire() as worker:
+            process = worker._proc
+            assert process and process.returncode is None
+        result = await native_play.validate_move("r4k1r/8/8/8/8/8/8/R2K3R w KQkq - 0 1", "d1h1", "chess960")
+        assert result.legal and result.san == "O-O"
+        assert worker._proc is process
+        assert pool.created_count == 1
+    finally:
+        await native_play.close_all_bridges()
+
+
+@pytest.mark.asyncio
+async def test_warm_worker_can_retry_after_failure_and_cancellation(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(native_play, "_tcl_bridge_configured", lambda: False)
+    assert not await native_play.warm_rules_worker()
+    monkeypatch.setattr(native_play, "_tcl_bridge_configured", lambda: True)
+    worker = AsyncMock()
+    worker._ensure_proc.side_effect = [TimeoutError(), asyncio.CancelledError(), True]
+    pool = native_play.TclBridgePool(size=1, bridge_factory=lambda: worker)
+    monkeypatch.setattr(native_play, "get_bridge_pool", lambda: pool)
+    try:
+        assert not await native_play.warm_rules_worker()
+        with pytest.raises(asyncio.CancelledError):
+            await native_play.warm_rules_worker()
+        assert worker.aclose.await_count == 2
+        assert await native_play.warm_rules_worker()
+        assert pool.created_count == 1
+    finally:
+        await pool.aclose()

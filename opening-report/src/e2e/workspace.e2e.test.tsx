@@ -141,16 +141,19 @@ describe('Shell workspace e2e (jsdom)', () => {
   });
 
   /** Render Shell and flush all pending async effects (DatabaseRail API call, etc.). */
-  async function renderShell() {
+  async function renderShell(analysis = false) {
+    if (analysis) window.history.replaceState({}, '', '/analysis');
     await act(async () => {
       root.render(<Shell />);
     });
-    // Flush the async useEffect from DatabaseRail (listDatabases promise).
+    if (analysis) {
+      await act(async () => { await import('@/components/AnalysisWorkspace'); });
+    }
     await act(async () => {});
   }
 
   it('renders the header and main layout', async () => {
-    await renderShell();
+    await renderShell(true);
 
     const header = container.querySelector('#app-header');
     expect(header).toBeTruthy();
@@ -163,7 +166,7 @@ describe('Shell workspace e2e (jsdom)', () => {
   });
 
   it('renders all expected rail buttons', async () => {
-    await renderShell();
+    await renderShell(true);
 
     for (const label of Object.keys(RAIL_EVENT_MAP)) {
       const btn = findButtonByText(container, label);
@@ -178,7 +181,7 @@ describe('Shell workspace e2e (jsdom)', () => {
       const handler = () => { received = true; };
       window.addEventListener(expectedEvent, handler);
 
-      await renderShell();
+      await renderShell(true);
 
       const btn = findButtonByText(container, label);
       expect(btn).toBeTruthy();
@@ -201,7 +204,7 @@ describe('Shell workspace e2e (jsdom)', () => {
       return { evt, h };
     });
 
-    await renderShell();
+    await renderShell(true);
 
     const btn = findButtonByText(container, 'Reports');
     expect(btn).toBeTruthy();
@@ -217,7 +220,8 @@ describe('Shell workspace e2e (jsdom)', () => {
   it('defaults to Play Lobby at / and preserves BoardPanel and PlayCenter mounts across Play <-> TV <-> Analysis toggles', async () => {
     await renderShell();
     expect(container.querySelector('#main-layout.play-mode')).toBeTruthy();
-    expect(lifecycle.boardMounts).toBe(1);
+    expect(lifecycle.boardMounts).toBe(0);
+    expect(container.querySelector('.side-rail')).toBeNull();
     expect(lifecycle.playMounts).toBe(1);
 
     const playBtn = Array.from(container.querySelectorAll('.top-nav-item')).find((b) => b.textContent?.trim() === 'Play') as HTMLButtonElement;
@@ -230,6 +234,7 @@ describe('Shell workspace e2e (jsdom)', () => {
     await act(async () => { analysisBtn.click(); });
     await act(async () => {});
     expect(window.location.pathname).toBe('/analysis');
+    expect(lifecycle.boardMounts).toBe(1);
     expect(container.querySelector('#main-layout.play-mode')).toBeNull();
     expect(lifecycle.boardUnmounts).toBe(0);
     expect(lifecycle.playUnmounts).toBe(0);
@@ -264,12 +269,12 @@ describe('Shell workspace e2e (jsdom)', () => {
     expect(useWorkspaceStore.getState().appRoute).toEqual({ kind: 'game', matchId: 'match-42' });
   });
 
-  it('hides BillingControl when billing is enabled without auth enabled and displays Chesswiz public beta branding', async () => {
+  it('hides BillingControl when billing is enabled without auth enabled and displays Calabar guest controls', async () => {
     configMock.billing = true;
     configMock.auth = false;
     await renderShell();
     expect(container.querySelector('.billing-control')).toBeNull();
-    expect(container.querySelector('#app-header h1')?.textContent).toContain('Chesswiz');
-    expect(container.querySelector('.beta-badge')?.textContent).toBe('Guest beta');
+    expect(container.querySelector('#app-header h1')?.textContent).toContain('Calabar');
+    expect(container.querySelector('.header-signup-btn')?.textContent).toBe('Sign Up');
   });
 });

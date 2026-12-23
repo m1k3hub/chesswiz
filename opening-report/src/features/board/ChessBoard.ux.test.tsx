@@ -110,7 +110,7 @@ describe('ChessBoard — Lichess-grade Phase 1 UX', () => {
     expect(pieceSpan).toBeTruthy();
     const img = pieceSpan.querySelector('img') as HTMLImageElement;
     expect(img).toBeTruthy();
-    expect(img.getAttribute('src')).toBe('/pieces/merida/wP.svg');
+    expect(img.getAttribute('src')).toBe('/pieces/burnett/wP.svg');
     expect(img.getAttribute('draggable')).toBe('false');
 
     // Simulate broken SVG load -> gracefully falls back to Unicode glyph.

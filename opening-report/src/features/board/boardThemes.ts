@@ -4,6 +4,7 @@
  */
 
 export type BoardThemeId =
+  | 'lagoon'
   | 'brown'
   | 'green'
   | 'blue'
@@ -56,6 +57,23 @@ export const ARROW_COLORS: Record<ArrowColorKey, string> = {
 export const REVIEW_BEST_ARROW_COLOR = '#0d9488';
 
 export const BOARD_THEMES: Record<BoardThemeId, BoardTheme> = {
+  lagoon: {
+    id: 'lagoon',
+    label: 'Lagoon',
+    light: '#e8e9d8',
+    dark: '#61928c',
+    coordLight: '#396962',
+    coordDark: '#f6f8e7',
+    selected: 'rgba(255, 198, 58, 0.52)',
+    lastMoveLight: '#f5e69f',
+    lastMoveDark: '#bfbe66',
+    legalDot: 'rgba(17, 58, 50, 0.38)',
+    legalRing: 'rgba(17, 58, 50, 0.50)',
+    premoveLight: '#d7bfed',
+    premoveDark: '#a88fc9',
+    frameBorder: '#41665f',
+    arrowColors: ARROW_COLORS,
+  },
   brown: {
     id: 'brown',
     label: 'Wood',
@@ -161,6 +179,7 @@ export const BOARD_THEMES: Record<BoardThemeId, BoardTheme> = {
 };
 
 export const BOARD_THEME_LIST: BoardTheme[] = [
+  BOARD_THEMES.lagoon,
   BOARD_THEMES.brown,
   BOARD_THEMES.green,
   BOARD_THEMES.blue,

@@ -109,3 +109,27 @@ describe('useAuth hook', () => {
     unmount();
   });
 });
+it('loads the external auth provider only when enabled and restores the existing session', async () => {
+  vi.stubEnv('VITE_ENABLE_AUTH', '1');
+  vi.stubEnv('VITE_OIDC_AUTHORITY', 'https://idp.example.com');
+  vi.stubEnv('VITE_OIDC_CLIENT_ID', 'calabar-test');
+  const key = 'oidc.user:https://idp.example.com:calabar-test';
+  sessionStorage.setItem(key, JSON.stringify({
+    access_token: 'test-only', token_type: 'Bearer', profile: { sub: 'test-user' },
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+  }));
+  function Identity() {
+    const auth = useAuth();
+    return createElement('span', null, auth.user?.profile.sub || 'guest');
+  }
+  const { container, unmount } = await renderToDiv(createElement(AuthProvider, null, createElement(Identity)));
+  try {
+    await act(async () => { await import('oidc-client-ts'); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    expect(container.textContent).toBe('test-user');
+  } finally {
+    unmount();
+    sessionStorage.removeItem(key);
+    vi.unstubAllEnvs();
+  }
+});

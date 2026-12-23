@@ -36,8 +36,8 @@ async function mintSignedGuest(page: Page): Promise<SignedGuest> {
   return guest;
 }
 
-test.describe('Phase 1 Lichess ICS Play & Analysis Workspace', () => {
-  test('default / landing renders Lichess Play Lobby with 12-tile Quick Pairing grid at desktop & mobile <=720px', async ({ page }, testInfo) => {
+test.describe('Calabar play and analysis', () => {
+  test('default / landing renders the play lobby with 12-tile Quick Pairing grid at desktop & mobile <=720px', async ({ page }, testInfo) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(String(e)));
 
@@ -53,7 +53,7 @@ test.describe('Phase 1 Lichess ICS Play & Analysis Workspace', () => {
     await page.screenshot({ path: testInfo.outputPath('calabar-play-lobby-desktop.png'), fullPage: true });
 
     await page.setViewportSize({ width: 640, height: 1000 });
-    await expect(page.locator('.top-nav-item', { hasText: 'Play' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
     await expect(page.locator('.top-nav-item', { hasText: 'TV' })).toBeVisible();
     await expect(page.locator('.top-nav-item', { hasText: 'Analysis' })).toBeVisible();
     await expect(page.locator('#play-center .quick-pairing-grid .qp-tile')).toHaveCount(12);
@@ -283,4 +283,100 @@ test.describe('Phase 1 Lichess ICS Play & Analysis Workspace', () => {
     await page.locator('.account-menu-popover button', { hasText: 'Profile' }).click();
     await expect(page).toHaveURL(new RegExp(`/@/${handle}$`));
   });
+});
+
+test('lobby defers analysis and preserves the board, theme and workspace through navigation', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const requests: string[] = [];
+  page.on('request', req => requests.push(req.url()));
+  await openPlayLobby(page);
+  await expect(page.locator('#board-panel')).toHaveCount(0);
+  expect(requests.filter(url => /\/api\/databases$|\/assets\/(chart|AnalysisWorkspace)-/.test(url))).toEqual([]);
+  await page.locator('#theme-toggle').click();
+  await page.getByRole('button', { name: 'Board preferences' }).click();
+  await page.locator('[data-theme-option="blue"]').click();
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await expect(page.locator('body')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('.scidb-board')).toHaveAttribute('data-board-theme', 'blue');
+  await page.getByTitle('Flip board').click();
+  await page.getByRole('button', { name: 'Next opening' }).click();
+  await expect(page.locator('.scidb-board')).toHaveAttribute('data-flipped', 'true');
+  await page.getByRole('button', { name: /Analyze Sicilian Defense/ }).click();
+  await expect(page.locator('#board-panel [data-square="g5"] [data-piece="wB"]')).toBeVisible();
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(page.locator('.opening-strip')).toBeVisible();
+  await page.getByRole('button', { name: 'Analysis', exact: true }).click();
+  await expect(page.locator('#board-panel [data-square="g5"] [data-piece="wB"]')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('a drag follows the pointer, cancels on Escape and commits on drop', async ({ page }) => {
+  await page.goto(BASE_URL + '/analysis');
+  const from = page.locator('#board-panel [data-square="e2"]');
+  const to = page.locator('#board-panel [data-square="e4"]');
+  await from.waitFor();
+  const a = (await from.boundingBox())!;
+  const b = (await to.boundingBox())!;
+  for (const cancel of [true, false]) {
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 15 });
+    await expect(page.locator('[data-drag-ghost="wP"]')).toBeVisible();
+    await expect(to).toHaveClass(/drag-over/);
+    if (cancel) await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await expect(page.locator('[data-drag-ghost], .drag-over, .dragging-origin')).toHaveCount(0);
+    await expect((cancel ? from : to).locator('[data-piece="wP"]')).toBeVisible();
+  }
+});
+
+test('phone pairing fits and both clocks stay above the board', async ({ page }) => {
+  for (const width of [320, 390, 640, 1024, 1440]) {
+    await page.setViewportSize({width, height: 844});
+    if (width === 320) await openPlayLobby(page);
+    const clipped = await page.evaluate(() => Array.from(document.querySelectorAll(
+      '#app-header, .top-nav, .play-workspace, .quick-pairing-grid',
+    )).filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.className || el.id));
+    expect(clipped, String(width)).toEqual([]);
+  }
+  await page.setViewportSize({width: 390, height: 844});
+  await page.getByRole('button', { name: 'Play with the computer' }).click();
+  await page.getByRole('button', { name: 'Real time' }).click();
+  await page.locator('dialog.play-dialog button[type="submit"]').click();
+  await expect(page.locator('.clock-row')).toHaveCount(2);
+  const board = (await page.locator('.play-board-panel .scidb-board').boundingBox())!;
+  for (const clock of await page.locator('.clock-row').all()) {
+    const box = (await clock.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(board.y);
+    await expect(clock.locator('.play-player-name-cell')).toBeVisible();
+  }
+  expect(board.y + board.height).toBeLessThan(844);
+});
+
+test('touch drag moves the pawn and preserves scroll outside the playing board', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.goto(BASE_URL + '/analysis');
+    const board = page.locator('#board-panel .scidb-board');
+    await board.waitFor();
+    const a = (await board.locator('[data-square="e2"]').boundingBox())!;
+    const b = (await board.locator('[data-square="e4"]').boundingBox())!;
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart', touchPoints: [{ x: a.x + a.width / 2, y: a.y + a.height / 2 }],
+    });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove', touchPoints: [{ x: b.x + b.width / 2, y: b.y + b.height / 2 }],
+    });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(board.locator('[data-square="e4"] [data-piece="wP"]')).toBeVisible();
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect(page.locator('.opening-strip')).toBeVisible();
+    await expect(page.locator('.lobby-board-preview [data-square="e2"]')).toHaveCSS('touch-action', 'pan-y');
+  } finally {
+    await context.close();
+  }
 });
