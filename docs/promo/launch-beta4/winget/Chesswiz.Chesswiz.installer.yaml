@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: Chesswiz.Chesswiz
+PackageVersion: 1.0.0-beta.7
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: Chesswiz\tkchesswiz.exe
+    PortableCommandAlias: chesswiz
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/m1k3hub/chesswiz/releases/download/v1.0.0-beta.7/Chesswiz-1.0-beta7-windows-x64.zip
+    InstallerSha256: E194782E9C1BE6F9E3087CD4292DC96417E2D0345C4BD5FD5D8AD4288539CF1E
+ManifestType: installer
+ManifestVersion: 1.6.0

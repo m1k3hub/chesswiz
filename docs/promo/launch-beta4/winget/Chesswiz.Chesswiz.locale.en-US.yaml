@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: Chesswiz.Chesswiz
+PackageVersion: 1.0.0-beta.7
+PackageLocale: en-US
+Publisher: Chesswiz
+PublisherUrl: https://chesswizapp.com/
+PublisherSupportUrl: https://chesswizapp.com/support.html
+PackageName: Chesswiz
+PackageUrl: https://chesswizapp.com/
+License: GPL-2.0-or-later
+LicenseUrl: https://github.com/m1k3hub/chesswiz/blob/master/LICENSE
+ShortDescription: Free offline chess study app with unlimited Stockfish Game Review, ChessBase .cbh/.cbv support, and study assistant.
+Description: >-
+  Chesswiz is a free, open-source desktop chess app for Windows, macOS, and Linux.
+  Sync Chess.com and Lichess games in 60 seconds, run unlimited offline Stockfish
+  Visual Game Reviews with Retry My Mistakes drills, open ChessBase .cbh/.cbv/2CBH
+  databases natively, auto-sync TWIC master games, publish 1-click interactive Game
+  Card links (chesswizapp.com/c/...), and export Weekly My Chess Checkup reports & SVG cards.
+Tags:
+  - chess
+  - stockfish
+  - chessbase
+  - pgn
+  - database
+  - training
+ReleaseNotesUrl: https://github.com/m1k3hub/chesswiz/releases/tag/v1.0.0-beta.7
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
