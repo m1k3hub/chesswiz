@@ -50,6 +50,12 @@ make -s -C "$BUILD/tcl" \
 # player cards) inputs first
 make -s -C "$BUILD/src" install-data install-hyphen install-scripts SHAREDIR="$DIST"
 
+# Windows cannot hold two names that differ only in case, and unpacking the
+# zip stops at the second one. Keep the texture the presets use most.
+if [ -f "$DIST/textures/dark/marble/Green-Marble.jpg" ]; then
+	rm -f "$DIST/textures/dark/marble/green-marble.jpg"
+fi
+
 # The generated registry pack ships with the selected source tree. A cross
 # build cannot run install-knowledge's target executable on the build host.
 mkdir -p "$DIST/knowledge"

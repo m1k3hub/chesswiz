@@ -22,4 +22,4 @@ Description: chess database application
  Cramer), itself inspired by Scid. This build
  includes the Stockfish, Reckless and Sjeng engines and the AI assistant.
  .
- Built on the machine that builds the package, for its own CPU.
+ Release packages need a 64-bit processor with AVX2 (x86-64-v3).

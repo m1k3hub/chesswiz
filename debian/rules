@@ -32,6 +32,11 @@ override_dh_auto_install:
 	$(MAKE) $(MAKEVARS) install
 	install -m 755 -d $(DEST)/usr/share/fonts/truetype/Scidb
 	install -m 644 tcl/fonts/*.ttf $(DEST)/usr/share/fonts/truetype/Scidb
+	# Swiss pairing helper, found beside tkchesswiz
+	bash scripts/build-bbp-pairings.sh native $(CURDIR)/build/bbp-native
+	install -m 755 build/bbp-native/bbpPairings $(DEST)/usr/bin/bbpPairings
+	install -m 755 -d $(DEST)/usr/share/doc/chesswiz/bbpPairings
+	install -m 644 build/bbp-native/*.txt $(DEST)/usr/share/doc/chesswiz/bbpPairings
 
 override_dh_auto_test:
 
