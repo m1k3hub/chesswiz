@@ -592,7 +592,7 @@ Encoder::encodeComment(MoveNode const* node, mstl::string const& postExtra)
 	}
 
 	if (flag & comm::Ante)
-		m_text.put(node->comment(move::Ante).content(), node->comment(move::Ante).size() + 1);
+		m_text.put(node->comment(move::Ante).content());
 
 	if ((flag & comm::Post) || !postExtra.empty())
 	{
@@ -615,7 +615,7 @@ Encoder::encodeComment(MoveNode const* node, mstl::string const& postExtra)
 	}
 	else if (flag & comm::Post)
 	{
-		m_text.put(node->comment(move::Post).content(), node->comment(move::Post).size() + 1);
+		m_text.put(node->comment(move::Post).content());
 	}
 
 	m_data.put(flag);
@@ -708,7 +708,7 @@ Encoder::encodeTagSection(TagSet const& tags, tag::TagSet allowedTags, bool allo
 			mstl::string const& value = tags.value(tag);
 
 			m_strm.put(tag);
-			m_strm.put(value, value.size() + 1);
+			m_strm.put(value);
 			haveTags = true;
 		}
 	}
@@ -721,8 +721,8 @@ Encoder::encodeTagSection(TagSet const& tags, tag::TagSet allowedTags, bool allo
 			mstl::string const& value = tags.extra(i).value;
 
 			m_strm.put(tag::ExtraTag);
-			m_strm.put(name, name.size() + 1);
-			m_strm.put(value, value.size() + 1);
+			m_strm.put(name);
+			m_strm.put(value);
 			haveTags = true;
 		}
 	}

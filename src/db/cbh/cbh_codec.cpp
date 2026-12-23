@@ -506,6 +506,21 @@ strippedLen(char const* s, unsigned maxLen)
 }
 
 
+// Read a string of fixed length. Do not read directly into the string buffer,
+// the conversion to UTF-8 is replacing the buffer with a smaller one.
+static void
+readField(mstl::istream& strm, mstl::string& str, unsigned length)
+{
+	char buf[64];
+
+	M_ASSERT(length <= sizeof(buf));
+
+	::memset(buf, 0, sizeof(buf));
+	strm.read(buf, length);
+	str.assign(buf, ::strippedLen(buf, length));
+}
+
+
 Codec::Tournament::Tournament() :category(0) ,rounds(0) ,complete(0) {}
 Codec::Tournament::Tournament(Byte cat, Byte nrounds, Byte comp) :category(cat) ,rounds(nrounds) ,complete(comp) {}
 
@@ -605,7 +620,7 @@ Codec::~Codec() throw()
 	BaseMap::container_type const& sourceList = m_sourceMap2.container();
 
 	for (unsigned i = 0; i < sourceList.size(); ++i)
-		delete sourceList[i].second;
+		delete static_cast<Source*>(sourceList[i].second); // no virtual destructor
 }
 
 
@@ -911,13 +926,10 @@ Codec::readTournamentData(mstl::string const& rootname, util::Progress& progress
 		else
 		{
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(name.data(), 40);
-
-			name.set_size(::strippedLen(name, 40));
+			::readField(strm, name, 40);
 			mapPlayerName(name);
 
-			strm.read(city.data(), 30);
-			city.set_size(::strippedLen(city, 30));
+			::readField(strm, city, 30);
 			toUtf8(city);
 
 			if (city.empty())
@@ -1009,6 +1021,7 @@ Codec::readPlayerData(mstl::string const& rootname, util::Progress& progress)
 
 	mstl::fstream	strm;
 	mstl::string	str;
+	mstl::string	givenName;
 	mstl::string	filename(rootname + ".cbp");
 	Namebase&		base(namebase(Namebase::Player));
 
@@ -1054,17 +1067,14 @@ Codec::readPlayerData(mstl::string const& rootname, util::Progress& progress)
 			uint32_t fideID = 0;
 
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(str.data(), 30);
-			str.set_size(::strippedLen(str, 30));
+			::readField(strm, str, 30);
+			::readField(strm, givenName, 20);
 
-			char* p = str.data() + str.size();
-
-			str.append(", ", 2);
-			strm.read(p + 2, 20);
-			str.set_size(::strippedLen(p + 2, 20) + str.size());
-
-			if (p + 2 == str.end())
-				str.resize(str.size() - 2);
+			if (!givenName.empty())
+			{
+				str.append(", ", 2);
+				str.append(givenName);
+			}
 
 			mapPlayerName(str);
 
@@ -1141,8 +1151,7 @@ Codec::readAnnotatorData(mstl::string const& rootname, util::Progress& progress)
 		else
 		{
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(str.data(), 45);
-			str.set_size(::strippedLen(str, 45));
+			::readField(strm, str, 45);
 
 			if (!str.empty())
 			{
@@ -1213,8 +1222,7 @@ Codec::readSourceData(mstl::string const& rootname, util::Progress& progress)
 		else
 		{
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(str.data(), 25);
-			str.set_size(::strippedLen(str, 25));
+			::readField(strm, str, 25);
 
 			strm.seekg(20, mstl::ios_base::cur);
 
@@ -1349,8 +1357,7 @@ Codec::readTeamData(mstl::string const& rootname, util::Progress& progress)
 			m_teamBase.push_back(team);
 
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(str.data(), 45);
-			str.set_size(::strippedLen(str, 45));
+			::readField(strm, str, 45);
 			toUtf8(str);
 
 			unsigned char buf[10];
@@ -1494,13 +1501,11 @@ Codec::preloadTournamentData(mstl::string const& rootname, util::Progress& progr
 		else
 		{
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(name.data(), 40);
-			name.set_size(::strippedLen(name, 40));
+			::readField(strm, name, 40);
 			::convPlayerName(name);
 			if (size_t n = name.size()) HandleData(name, n);
 
-			strm.read(city.data(), 30);
-			city.set_size(::strippedLen(city, 30));
+			::readField(strm, city, 30);
 			if (size_t n = city.size()) HandleData(city, n);
 
 			strm.seekg(RecordSize - 79, mstl::ios_base::cur);
@@ -1559,13 +1564,11 @@ Codec::preloadPlayerData(mstl::string const& rootname, util::Progress& progress)
 		else
 		{
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(name.data(), 30);
-			name.set_size(::strippedLen(name, 30));
+			::readField(strm, name, 30);
 			::convPlayerName(name);
 			if (size_t n = name.size()) HandleData(name, n);
 
-			strm.read(name.data(), 20);
-			name.set_size(::strippedLen(name, 20));
+			::readField(strm, name, 20);
 			::convPlayerName(name);
 			if (size_t n = name.size()) HandleData(name, n);
 
@@ -1625,8 +1628,7 @@ Codec::preloadAnnotatorData(mstl::string const& rootname, util::Progress& progre
 		else
 		{
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(name.data(), 45);
-			name.set_size(::strippedLen(name, 45));
+			::readField(strm, name, 45);
 			if (size_t n = name.size()) HandleData(name, n);
 
 			strm.seekg(RecordSize - 54, mstl::ios_base::cur);
@@ -1691,9 +1693,7 @@ Codec::reloadTournamentData(mstl::string const& rootname, util::Progress& progre
 		else
 		{
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(name.data(), 40);
-
-			name.set_size(::strippedLen(name, 40));
+			::readField(strm, name, 40);
 			m_codec->toUtf8(name);
 
 			if (!name.is_7bit())
@@ -1704,8 +1704,7 @@ Codec::reloadTournamentData(mstl::string const& rootname, util::Progress& progre
 				eventBase.rename(m_eventMap[i], name);
 			}
 
-			strm.read(city.data(), 30);
-			city.set_size(::strippedLen(city, 30));
+			::readField(strm, city, 30);
 			m_codec->toUtf8(city);
 
 			if (!city.is_7bit())
@@ -1730,6 +1729,7 @@ Codec::reloadPlayerData(mstl::string const& rootname, util::Progress& progress)
 	static unsigned const RecordSize = 67;
 
 	mstl::string	name;
+	mstl::string	givenName;
 	mstl::fstream	strm;
 	mstl::string	filename(rootname + ".cbp");
 	Namebase&		base(namebase(Namebase::Player));
@@ -1773,17 +1773,14 @@ Codec::reloadPlayerData(mstl::string const& rootname, util::Progress& progress)
 		else
 		{
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(name.data(), 30);
-			name.set_size(::strippedLen(name, 30));
+			::readField(strm, name, 30);
+			::readField(strm, givenName, 20);
 
-			char* p = name.data() + name.size();
-
-			name.append(", ", 2);
-			strm.read(p + 2, 20);
-			name.set_size(::strippedLen(p + 2, 20) + name.size());
-
-			if (p + 2 == name.end())
-				name.resize(name.size() - 2);
+			if (!givenName.empty())
+			{
+				name.append(", ", 2);
+				name.append(givenName);
+			}
 
 			mapPlayerName(name);
 			base.rename(m_playerMap[i], name);
@@ -1844,8 +1841,7 @@ Codec::reloadAnnotatorData(mstl::string const& rootname, util::Progress& progres
 		else
 		{
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(name.data(), 45);
-			name.set_size(::strippedLen(name, 45));
+			::readField(strm, name, 45);
 			m_codec->toUtf8(name);
 
 			if (!name.is_7bit())
@@ -1917,8 +1913,7 @@ Codec::reloadSourceData(mstl::string const& rootname, util::Progress& progress)
 		else
 		{
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(name.data(), 25);
-			name.set_size(::strippedLen(name, 25));
+			::readField(strm, name, 25);
 			m_codec->toUtf8(name);
 
 			if (!name.is_7bit())
@@ -1988,8 +1983,7 @@ Codec::reloadTeamData(mstl::string const& rootname, util::Progress& progress)
 		else
 		{
 			strm.seekg(5, mstl::ios_base::cur);
-			strm.read(name.data(), 45);
-			name.set_size(::strippedLen(name, 45));
+			::readField(strm, name, 45);
 			m_codec->toUtf8(name);
 
 			if (!name.is_7bit())
@@ -2100,8 +2094,6 @@ Codec::readIndexData(mstl::string const& rootname, util::Progress& progress)
 	infoList.reserve(m_numGames);
 	if (!m_sourceMap2.empty())
 		m_sourceMap.reserve(m_numGames);
-	if (m_teamRecords)
-		m_gameIndexLookup.reserve(m_numGames);
 
 	unsigned gameIndex = 0;
 
@@ -2126,9 +2118,6 @@ Codec::readIndexData(mstl::string const& rootname, util::Progress& progress)
 
 			decodeIndex(bstrm, info);
 
-			if (m_teamRecords)
-				m_gameIndexLookup.container().push_back(GameIndexLookup::value_type(&info, gameIndex));
-
 			gameIndex += 1;
 		}
 		else
@@ -2143,7 +2132,6 @@ Codec::readIndexData(mstl::string const& rootname, util::Progress& progress)
 
 	strm.close();
 	infoList.resize(gameIndex);
-	m_gameIndexLookup.qsort();
 	m_annotationMap.qsort();
 }
 
@@ -2812,18 +2800,14 @@ Codec::addEventTags(TagSet& tags, GameInfo const& info)
 
 
 void
-Codec::addTeamTags(TagSet& tags, GameInfo const& info)
+Codec::addTeamTags(TagSet& tags, GameInfo const& info, unsigned gameIndex)
 {
-	if (m_teamRecords == 0)
+	if (m_teamRecords == 0 || info.isGuidingText())
 		return;
 
 	// m_teamStream is a shared fstream; guard it so parallel decode workers
 	// do not race on seekg/read.
 	sys::Lock lock(&m_mutex);
-
-	M_ASSERT(m_gameIndexLookup.find(&info) != m_gameIndexLookup.end());
-
-	unsigned gameIndex = m_gameIndexLookup.find(&info)->second;
 
 	if (m_teamRecords <= gameIndex)
 		return;
@@ -2922,7 +2906,7 @@ Codec::doDecoding(GameData& data, GameInfo& info, unsigned gameIndex, mstl::stri
 
 	addSourceTags(data.m_tags, gameIndex);
 	addEventTags(data.m_tags, info);
-	addTeamTags(data.m_tags, info);
+	addTeamTags(data.m_tags, info, gameIndex);
 
 	GameDecoder decoder(gStrm, aStrm, *m_codec, isChess960);
 	info.m_plyCount = mstl::min(GameInfo::MaxPlyCount, decoder.doDecoding(data));
@@ -2967,7 +2951,7 @@ Codec::doDecoding(db::Consumer& consumer, TagSet& tags, GameInfo const& info, un
 
 	addSourceTags(tags, gameIndex);
 	addEventTags(tags, info);
-	addTeamTags(tags, info);
+	addTeamTags(tags, info, gameIndex);
 
 	GameDecoder decoder(gStrm, aStrm, *m_codec, isChess960);
 	save::State state = decoder.doDecoding(consumer, tags, info, m_moveNodeAllocator);

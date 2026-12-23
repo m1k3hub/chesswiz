@@ -487,7 +487,7 @@ Codec::preloadIndexData(unsigned offset)
 	hdr[11] ^= 0x0e + (hdr[4] & 0x3f) + (hdr[5] & 0x3f);
 
 	Byte crc1 = hdr[0]*0x25 + hdr[5] + hdr[9];
-	Byte crc2 = hdr[3]*0x1ec1*(hdr[8] + 1)*hdr[0];
+	Byte crc2 = hdr[3]*0x1ec1u*(hdr[8] + 1)*hdr[0];
 
 	if (crc1 != hdr[13] && crc2 != hdr[13])
 		IO_RAISE(Game, Corrupted, "checksum error");
@@ -598,7 +598,7 @@ Codec::decodeIndexData(GameInfo& info, unsigned offset, NamebaseSite* site)
 	hdr[11] ^= 0x0e + (hdr[4] & 0x3f) + (hdr[5] & 0x3f);
 
 	Byte crc1 = hdr[0]*0x25 + hdr[5] + hdr[9];
-	Byte crc2 = hdr[3]*0x1ec1*(hdr[8] + 1)*hdr[0];
+	Byte crc2 = hdr[3]*0x1ec1u*(hdr[8] + 1)*hdr[0];
 
 	if (crc1 != hdr[13] && crc2 != hdr[13])
 		IO_RAISE(Game, Corrupted, "checksum error");
@@ -775,7 +775,7 @@ Codec::prepareDecoding(GameInfo const& info, unsigned gameIndex, ByteStream& str
 	hdr[11] ^= 0x0e + (hdr[4] & 0x3f) + (hdr[5] & 0x3f);
 
 	Byte crc1 = hdr[0]*0x25 + hdr[5] + hdr[9];
-	Byte crc2 = hdr[3]*0x1ec1*(hdr[8] + 1)*hdr[0];
+	Byte crc2 = hdr[3]*0x1ec1u*(hdr[8] + 1)*hdr[0];
 
 	if (crc1 != hdr[13] && crc2 != hdr[13])
 		IO_RAISE(Game, Corrupted, "checksum error");
@@ -799,7 +799,7 @@ Codec::doDecoding(::util::BlockFileReader* reader, // not used
 	hdr[11] ^= 0x0e + (hdr[4] & 0x3f) + (hdr[5] & 0x3f);
 
 	Byte crc1 = hdr[0]*0x25 + hdr[5] + hdr[9];
-	Byte crc2 = hdr[3]*0x1ec1*(hdr[8] + 1)*hdr[0];
+	Byte crc2 = hdr[3]*0x1ec1u*(hdr[8] + 1)*hdr[0];
 	if (crc1 != hdr[13] && crc2 != hdr[13])
 		return 0;
 

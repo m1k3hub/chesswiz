@@ -107,7 +107,7 @@ tcl-match:
 
 app-tcl: $(TEST_DIR)run_app_tests.tcl $(TEST_DIR)run_app_driver.tcl
 	@echo "Running app-backed Tcl test suite..."
-	@$(MAKE) -C $(ROOT_DIR)/tcl chesswiz
+	@$(MAKE) -C $(ROOT_DIR)/tcl SUFFIX= chesswiz
 	@rm -f $(TEST_DIR)app_test_report.txt
 	@# A fresh home each run: the suite must not depend on the developer's
 	@# saved layout and settings (~/.chesswiz), as on a CI machine.
@@ -273,7 +273,7 @@ ai-annotations:
 		| tee /tmp/scidb-ai-annotations.log | grep -E "PASS|FAIL|SKIP|AI-ANNOTATIONS-FAILURES"
 	@grep -q "AI-ANNOTATIONS-FAILURES: 0" /tmp/scidb-ai-annotations.log
 
-cpp: $(TEST_DIR)test_cpp_backend $(TEST_DIR)test_corr_duration $(TEST_DIR)test_mstl_core $(TEST_DIR)test_lzo_stream $(TEST_DIR)test_zstream_tell $(TEST_DIR)test_parser_bounds tk-rangelist cpp-src 2cbh-elo
+cpp: $(TEST_DIR)test_cpp_backend $(TEST_DIR)test_corr_duration $(TEST_DIR)test_mstl_core $(TEST_DIR)test_lzo_stream $(TEST_DIR)test_zstream_tell $(TEST_DIR)test_parser_bounds $(TEST_DIR)test_board_rules tk-rangelist cpp-src 2cbh-elo
 	@chmod +x "$(TEST_DIR)test_cpp_backend"
 	@echo "Running C++ backend tests..."
 	@"$(TEST_DIR)test_cpp_backend"
@@ -286,6 +286,8 @@ cpp: $(TEST_DIR)test_cpp_backend $(TEST_DIR)test_corr_duration $(TEST_DIR)test_m
 	@"$(TEST_DIR)test_zstream_tell"
 	@echo "Running binary parser bounds tests..."
 	@"$(TEST_DIR)test_parser_bounds"
+	@echo "Running board rules tests (perft and random games)..."
+	@"$(TEST_DIR)test_board_rules"
 
 # 2CBH (ChessBase 17+) index-record Elo decode, checked against ground truth
 # taken from the fixture's own source PGN.  Header-only: it exercises
@@ -391,7 +393,15 @@ $(TEST_DIR)test_parser_bounds: $(TEST_DIR)test_parser_bounds.cpp $(SRC_DIR)/db/l
 		$(SRC_DIR)/util/minizip/libminizip.a \
 		$(TEST_TCL_LIBS) -lpthread -lz $(or $(ZZIPLIB_LIB),-lzzip) $(or $(EXPAT_LIB),-lexpat)
 
-$(TEST_DIR)test_corr_duration: $(TEST_DIR)test_corr_duration.cpp
+$(TEST_DIR)test_board_rules: $(TEST_DIR)test_board_rules.cpp $(SRC_DIR)/db/libdb.a
+	@echo "Compiling board rules tests..."
+	@$(CXX) $(CXXFLAGS) -Wno-terminate \
+		-I$(SRC_DIR) -I$(SRC_DIR)/db -I$(SRC_DIR)/sys -I$(SRC_DIR)/util -I$(SRC_DIR)/mstl $(TEST_TCL_INCLUDE) \
+		-o $@ $< \
+		$(SRC_DIR)/db/libdb.a $(SRC_DIR)/util/libutil.a $(SRC_DIR)/sys/libsys.a $(SRC_DIR)/mstl/libmstl.a \
+		$(TEST_TCL_LIBS) -lpthread -lz
+
+$(TEST_DIR)test_corr_duration: $(TEST_DIR)test_corr_duration.cpp $(SRC_DIR)/db/libdb.a
 	@echo "Compiling correspondence-duration tests..."
 	@$(CXX) $(CXXFLAGS) \
 		-I$(SRC_DIR) -I$(SRC_DIR)/db -I$(SRC_DIR)/sys -I$(SRC_DIR)/util -I$(SRC_DIR)/mstl \
@@ -477,6 +487,7 @@ clean:
 	@rm -f $(TEST_DIR)test_cpp_backend $(TEST_DIR)test_corr_duration \
 		$(TEST_DIR)test_mstl_core $(TEST_DIR)test_lzo_stream \
 		$(TEST_DIR)test_zstream_tell $(TEST_DIR)test_parser_bounds \
+		$(TEST_DIR)test_board_rules \
 		$(TEST_DIR)2cbh_elo_validation
 	@rm -f $(TEST_REPORT) $(TEST_DIR)app_test_report.txt
 	@rm -rf $(COVERAGE_DIR)

@@ -1,5 +1,6 @@
 .svn/
 *.o
+*.d
 *.a
 *.so
 *.so.*
@@ -111,6 +112,7 @@ tests/test_corr_duration
 tests/test_lzo_stream
 tests/test_zstream_tell
 tests/test_parser_bounds
+tests/test_board_rules
 src/cbh1trace
 
 # large ChessBase media fixtures (re-downloadable; media-console e2e

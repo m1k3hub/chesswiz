@@ -83,7 +83,7 @@ matchSuffix(mstl::string const& str, mstl::string const& suffix)
 static void
 removeValue(mstl::string& str, char* p, char delim)
 {
-	while (*p != delim)
+	while (p > str.c_str() && *p != delim && !(delim == ' ' && ::isspace(*p)))
 		--p;
 	while (p > str.c_str() && ::isspace(p[-1]))
 		--p;

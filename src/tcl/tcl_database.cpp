@@ -2597,8 +2597,6 @@ getEventInfo(NamebaseEvent const& event, Database const* database = nullptr)
 static int
 getEventInfo(int index, int view, char const* database, variant::Type variant, bool idCard)
 {
-	M_ASSERT(variant);
-
 	Cursor const& cursor = Scidb->cursor(database, variant);
 
 	if (view >= 0)

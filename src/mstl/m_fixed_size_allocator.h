@@ -41,7 +41,10 @@ public:
 	T* allocate();
 	T* allocate(T const& x);
 
-	void release();
+	T* begin();
+	T* end();
+
+	void release(); // does not destroy the objects
 	void reserve(size_type size);
 
 private:

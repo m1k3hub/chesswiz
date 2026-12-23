@@ -160,6 +160,7 @@ private:
 	unsigned lastBlockSize() const;
 	unsigned blockOffset(unsigned fileOffset) const;
 	unsigned fileOffset(unsigned blockNumber) const;
+	bool isInside(unsigned offset, uint64_t size) const;
 	unsigned computeCapacity(unsigned span) const;
 
 	void computeBlockCount();

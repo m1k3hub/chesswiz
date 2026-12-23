@@ -303,6 +303,7 @@ proc ::migrate::ImportOneInto {parent targetBase srcFile ext} {
 				set copyErr ""
 				set copyRc [catch {
 					::scidb::db::copy $srcFile $targetBase {} ::migrate::NoopProgress {} ::migrate::NoopLog {}
+					::scidb::db::save $targetBase ::migrate::NoopProgress {}
 				} copyErr]
 				if {!$wasOpen} {
 					catch { ::application::database::closeBase $srcFile }

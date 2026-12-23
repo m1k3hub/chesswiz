@@ -188,7 +188,6 @@ private:
 	typedef mstl::vector<Team*>								TeamBase;
 	typedef mstl::pair<uint32_t,uint32_t>					TeamRefPair;
 	typedef mstl::vector<TeamRefPair>						TeamRefMap;
-	typedef mstl::map<GameInfo const*,unsigned>			GameIndexLookup;
 	typedef mstl::fixed_size_allocator<db::MoveNode>	MoveNodeAllocator;
 
 	void startDecoding(	util::ByteStream& gameStream,
@@ -239,7 +238,7 @@ private:
 	NamebaseEntry* getAnnotator(uint32_t ref);
 	Source* getSource(uint32_t ref);
 
-	void addTeamTags(TagSet& tags, GameInfo const& info);
+	void addTeamTags(TagSet& tags, GameInfo const& info, unsigned gameIndex);
 	void mapPlayerName(mstl::string& str);
 	void toUtf8(mstl::string& str);
 
@@ -265,7 +264,6 @@ private:
 	TournamentMap		m_tournamentMap;
 	TeamBase				m_teamBase;
 	TeamRefMap			m_teamRefMap;
-	GameIndexLookup	m_gameIndexLookup;
 	MediaTable			m_mediaTable;
 	scm::MediaTable	m_scmMedia;		///< optional scidb media manifest (.scm)
 	mstl::string		m_encoding;

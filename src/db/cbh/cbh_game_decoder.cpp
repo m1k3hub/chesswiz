@@ -1491,10 +1491,29 @@ GameDecoder::doDecoding(Consumer& consumer,
 								GameInfo const& info,
 								MoveNodeAllocator& allocator)
 {
+	// The allocator does not destroy the nodes, but they own comments, marks, etc.
+	struct NodeGuard
+	{
+		NodeGuard(MoveNodeAllocator& allocator) :m_allocator(allocator) {}
+
+		~NodeGuard()
+		{
+			for (MoveNode* n = m_allocator.begin(); n != m_allocator.end(); ++n)
+			{
+				n->detach();
+				n->~MoveNode();
+			}
+
+			m_allocator.release();
+		}
+
+		MoveNodeAllocator& m_allocator;
+	};
+
 	startDecoding(&tags);
 
-	allocator.release();
-	allocator.reserve(mstl::mul2(m_gStrm.size()));
+	NodeGuard guard(allocator);
+	allocator.reserve(mstl::mul2(m_gStrm.size()) + 2); // + first and last node of main line
 
 	MoveNode* root = allocator.allocate();
 	getAnnotation(root, -1);	// consume game-level records (moveNo 0xffffff)

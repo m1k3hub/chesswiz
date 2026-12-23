@@ -261,7 +261,8 @@ namespace eval ::scidb::test::objects {
         if {$id eq {c3.copy_game}} { ::scrolledtable::select $table [::scrolledtable::indexToRow $table 0] }
         if {$kind ni {column game}} { tool switch_tab {tab board} }
         if {$kind eq {column}} { dict set object table [::scrolledtable::table $table] }
-        if {$id eq {c2.strip.marks}} { ::scidb::game::update marks [::scidb::game::position key] full red 28 28 }
+        # "update marks" toggles, and the fixture may already have this mark.
+        if {$id eq {c2.strip.marks} && [::scidb::game::query marks] eq {}} { ::scidb::game::update marks [::scidb::game::position key] full red 28 28 }
         if {$id in {c2.promote_variation c2.remove_variation}} {
             ::scidb::game::go start
             ::scidb::game::go 4

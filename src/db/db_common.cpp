@@ -53,7 +53,7 @@ namespace tag {
 
 struct Pair { mstl::string name; ID id; };
 
-#if __GNUC_PREREQ(4,7) // internal compiler error
+#if MSTL_GNUC_PREREQ(4,7) // internal compiler error
 __attribute__((init_priority(65534)))
 #endif
 static Pair const NameMap[] =
@@ -1297,7 +1297,7 @@ namespace tag
 
 		assert(k == BughouseTag);
 
-#if !defined(NDEBUG) && !__GNUC_PREREQ(4,7)
+#if !defined(NDEBUG) && !MSTL_GNUC_PREREQ(4,7)
 		for (int i = 0; i < ExtraTag; ++i)
 			assert(NameLookup[i]);
 #endif
@@ -1310,7 +1310,7 @@ namespace tag
 
 
 static void
-#if __GNUC_PREREQ(4,7)
+#if MSTL_GNUC_PREREQ(4,7)
 __attribute__((constructor(65535)))
 #else
 __attribute__((constructor))
@@ -2280,8 +2280,7 @@ termination::fromString(mstl::string const& s)
 mstl::string const&
 termination::toString(Reason reason)
 {
-	M_ASSERT(reason < int(U_NUMBER_OF(Lookup)));
-	return Lookup[reason];
+	return Lookup[unsigned(reason) < U_NUMBER_OF(Lookup) ? reason : Unknown];
 }
 
 
@@ -4063,7 +4062,7 @@ nag::fromScid3(ID nag)
 		}
 	}
 
-	return nag;
+	return nag; // NOTE: may be a ChessPad value, see nag::map()
 }
 
 

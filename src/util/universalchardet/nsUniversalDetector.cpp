@@ -110,8 +110,11 @@ nsresult nsUniversalDetector::HandleData(const char* aBuf, PRUint32 aLen)
   if(mDone)
     return NS_OK;
 
-  if (aLen > 0)
-    mGotData = PR_TRUE;
+  // Chesswiz: the probers are reading aBuf[aLen - 1]
+  if (aLen == 0)
+    return NS_OK;
+
+  mGotData = PR_TRUE;
 
   //If the data starts with BOM, we know it is UTF
   if (mStart)

@@ -969,7 +969,8 @@ qsort(T* array, unsigned len, int (*compare)(T const* lhs, T const* rhs))
 
 	static_assert(::mstl::is_movable<T>::value, "cannot use qsort()");
 
-	::qsort(array, len, sizeof(T), reinterpret_cast<comp_func_t>(compare));
+	if (len > 1) // the array may be null if empty
+		::qsort(array, len, sizeof(T), reinterpret_cast<comp_func_t>(compare));
 }
 
 

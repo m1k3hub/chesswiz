@@ -416,7 +416,8 @@ ByteStream::put(Byte const* p, unsigned size)
 void
 ByteStream::put(mstl::string const& s)
 {
-	put(s, s.size() + 1);
+	// The reader stops at the first null byte, so do not write anything behind it.
+	put(s.c_str(), ::strlen(s.c_str()) + 1);
 }
 
 

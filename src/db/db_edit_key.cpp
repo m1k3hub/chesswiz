@@ -380,6 +380,8 @@ Key::setPosition(Game& game) const
 				return true; // trailing comment position
 
 			unsigned varNo = ::strtoul(e, &e, 10);
+			if (varNo >= game.subVariationCount())
+				return false;
 			game.enterSubVariation(varNo);
 			plyNumber = game.currentBoard().plyNumber();
 			s = *e == '.' ? e + 1 : e;

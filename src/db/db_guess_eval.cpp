@@ -2287,7 +2287,11 @@ db::Guess::evaluate3check(int alpha, int beta)
 
 	Score score = evaluateMaterial();
 
-	score += Bonus[int(m_checksGiven[m_stm]) - int(m_checksGiven[m_stm ^ 1]) + 3];
+	// The count may exceed 3 if an illegal game continues after the third check.
+	int ownChecks = mstl::min(3u, unsigned(m_checksGiven[m_stm]));
+	int oppChecks = mstl::min(3u, unsigned(m_checksGiven[m_stm ^ 1]));
+
+	score += Bonus[ownChecks - oppChecks + 3];
 
 	if (m_pawnData->key != m_pawnHash)
 	{

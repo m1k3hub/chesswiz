@@ -28,6 +28,7 @@
 #include "sci_v93_codec.h"
 #include "sci_v93_decoder.h"
 #include "sci_v93_common.h"
+#include "../sci_enums.h"
 
 #ifndef CODEBLOCKS
 # include "sci_v91_codec.h"
@@ -1114,8 +1115,8 @@ Codec::readIndexHeader(mstl::fstream& fstrm, unsigned* retNumGames)
 	bstrm.get(description);
 	setDescription(description);
 
-	setVariant(variant::fromIndex(variant));
-	setType(type::ID(baseType));
+	setVariant(enums::toVariant(variant));
+	setType(enums::toType(baseType));
 	setCreated(created);
 
 	shouldCompact(flags & maintenance::Compact);
@@ -1748,7 +1749,7 @@ Codec::readSitebase(ByteStream& bstrm, Namebase& base, unsigned count, util::Pro
 	bstrm.get(prev, length);
 	name.hook(prev, length);
 
-	base.appendSite(name, index, country::Code(bstrm.uint16()));
+	base.appendSite(name, index, enums::toCountry(bstrm.uint16()));
 	lookup[index] = 0;
 
 	for (unsigned i = 1; i < count; ++i)
@@ -1777,7 +1778,7 @@ Codec::readSitebase(ByteStream& bstrm, Namebase& base, unsigned count, util::Pro
 			prevLen = length;
 		}
 
-		base.appendSite(name, index, country::Code(bstrm.uint16()));
+		base.appendSite(name, index, enums::toCountry(bstrm.uint16()));
 		lookup[index] = i;
 	}
 }
@@ -1848,8 +1849,8 @@ Codec::readEventbase(ByteStream& bstrm, Namebase& base, unsigned count, util::Pr
 								dateYear,
 								dateMonth,
 								dateDay,
-								event::Type(flags & 0x000f),
-								time::Mode((flags >> 7) & 0x0007),
+								enums::toEventType(flags & 0x000f),
+								enums::toTimeMode((flags >> 7) & 0x0007),
 								event::Mode((flags >> 4) & 0x0007),
 								site);
 	}
@@ -1915,8 +1916,8 @@ Codec::readEventbase(ByteStream& bstrm, Namebase& base, unsigned count, util::Pr
 									dateYear,
 									dateMonth,
 									dateDay,
-									event::Type(flags & 0x000f),
-									time::Mode((flags >> 7) & 0x0007),
+									enums::toEventType(flags & 0x000f),
+									enums::toTimeMode((flags >> 7) & 0x0007),
 									event::Mode((flags >> 4) & 0x0007),
 									site);
 		}
@@ -1979,8 +1980,8 @@ Codec::readPlayerbase(ByteStream& bstrm, Namebase& base, unsigned count, util::P
 		{
 			uint16_t extraneous = bstrm.uint16();
 
-			country = country::Code(extraneous & 0x01ff);
-			title = title::ID((extraneous >> 9) & 0x001f);
+			country = enums::toCountry(extraneous & 0x01ff);
+			title = enums::toTitle((extraneous >> 9) & 0x001f);
 		}
 		else
 		{
@@ -1992,8 +1993,8 @@ Codec::readPlayerbase(ByteStream& bstrm, Namebase& base, unsigned count, util::P
 								index,
 								country,
 								title,
-								species::ID(flags & 0x03),
-								sex::ID((flags >> 3) & 0x03),
+								enums::toSpecies(flags & 0x03),
+								enums::toSex((flags >> 3) & 0x03),
 								(flags & 0x80) ? bstrm.uint32() : 0); // fide id
 	}
 	else
@@ -2039,8 +2040,8 @@ Codec::readPlayerbase(ByteStream& bstrm, Namebase& base, unsigned count, util::P
 			{
 				uint16_t extraneous = bstrm.uint16();
 
-				country = country::Code(extraneous & 0x01ff);
-				title = title::ID((extraneous >> 9) & 0x1f);// NOTE: only 4 bits really needed
+				country = enums::toCountry(extraneous & 0x01ff);
+				title = enums::toTitle((extraneous >> 9) & 0x1f);// NOTE: only 4 bits really needed
 			}
 			else
 			{
@@ -2052,8 +2053,8 @@ Codec::readPlayerbase(ByteStream& bstrm, Namebase& base, unsigned count, util::P
 									index,
 									country,
 									title,
-									species::ID(flags & 0x03),
-									sex::ID((flags >> 3) & 0x03),
+									enums::toSpecies(flags & 0x03),
+									enums::toSex((flags >> 3) & 0x03),
 									(flags & 0x80) ? bstrm.uint32() : 0); // fide id
 		}
 		else
@@ -2500,8 +2501,8 @@ Codec::getAttributes(mstl::string const& filename,
 
 	bstrm.skip(2);
 	numGames	= bstrm.uint24();
-	variant = variant::fromIndex(bstrm.uint8());
-	type = type::ID(bstrm.uint8());
+	variant = enums::toVariant(bstrm.uint8());
+	type = enums::toType(bstrm.uint8());
 	bstrm.skip(1);
 	creationTime = bstrm.uint32();
 

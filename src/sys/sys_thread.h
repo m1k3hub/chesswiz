@@ -42,7 +42,7 @@ public:
 	typedef pthread_t ThreadId;
 #endif
 
-#if __GNUC_PREREQ(4,1) && !defined(DONT_USE_SYNC_BUILTIN)
+#if MSTL_GNUC_PREREQ(4,1) && !defined(DONT_USE_SYNC_BUILTIN)
 	typedef int atomic_t;
 	typedef atomic_t lock_t;
 #elif defined( __WIN32__)

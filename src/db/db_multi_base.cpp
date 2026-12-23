@@ -351,7 +351,7 @@ MultiBase::close(variant::Type variant)
 void
 MultiBase::setup(FileOffsets* fileOffsets)
 {
-	M_REQUIRE(fileOffsets);
+	// NOTE: no offsets are available if reading the file was interrupted; then it's not writable.
 	M_ASSERT(m_leader);
 
 	bool isReadonly = true;

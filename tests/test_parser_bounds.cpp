@@ -8,6 +8,8 @@
 //      record-boundary isolation (malformed 0x09 cannot desync next 0x02)
 //   4. SCI Decoder::stripTags / skipString bounds check on unterminated tags
 //   5. SCI Codec namebase entry-0 out-of-bounds index & prefix > prevLen
+//   6. Malformed FEN ranks, fourth check, null bytes in PGN, non-ASCII names in CBH,
+//      truncated game files (found by fuzzing)
 // ======================================================================
 
 #include "db/db_annotation.h"
@@ -17,12 +19,15 @@
 #include "db/db_consumer.h"
 #include "db/db_database.h"
 #include "db/db_exception.h"
+#include "db/db_filter.h"
 #include "db/db_game_data.h"
 #include "db/db_home_pawns.h"
 #include "db/db_mark_set.h"
+#include "db/db_log.h"
 #include "db/db_move_info_set.h"
 #include "db/db_move_node.h"
 #include "db/db_pgn_reader.h"
+#include "db/db_selector.h"
 #include "db/db_signature.h"
 #include "db/2cbh/2cbh_annotations.h"
 #include "db/2cbh/2cbh_move16.h"
@@ -698,7 +703,7 @@ struct RecordingConsumer : public db::Consumer
 	format::Type format() const override { return format::Pgn; }
 	void start() override {}
 	void finish() override {}
-	bool beginGame(TagSet const&) override { return true; }
+	bool beginGame(TagSet const& t) override { white = t.value(tag::White); site = t.value(tag::Site); return true; }
 	save::State endGame(TagSet const&) override { return save::Ok; }
 	void beginMoveSection() override {}
 	void endMoveSection(result::ID) override {}
@@ -727,6 +732,7 @@ struct RecordingConsumer : public db::Consumer
 	mstl::vector<mstl::string> preComments;
 	mstl::vector<mstl::string> postComments;
 	mstl::vector<Annotation> nags;
+	mstl::string white, site;
 };
 
 void testPgnFinalCommentNoDuplicate()
@@ -908,6 +914,293 @@ void testCbhDeepPushNoLeak()
 	printf("PASS: testCbhDeepPushNoLeak\n");
 }
 
+// The FEN is part of (possibly damaged) game records and of user input. A rank with
+// a wrong number of squares had been accepted, two pieces may share a square then.
+void testMalformedFen()
+{
+	static char const* const Bad[] =
+	{
+		"4k3/8/8/8/8/8/8/4K4 w - - 0 1",		// 9 squares
+		"4k3/8/8/8/8/8/8/PPPPPPPPK w - - 0 1",	// 9 pieces
+		"4k3/7/8/8/8/8/8/4K3 w - - 0 1",		// 7 squares
+		"4k3/8/245/8/8/8/8/4K3 w - - 0 1",		// overlapping ranks
+		"4k3/8/8/8/8/8/4K3 w - - 0 1",			// 7 ranks
+		"4k3/8/8/8/8/8/4K3/ w - - 0 1",		// last rank is empty
+		"4k3/8/8/8/8/8/8/8/4K3 w - - 0 1",		// 9 ranks
+	};
+	for (char const* fen : Bad)
+	{
+		Board board;
+		EXPECT_TRUE(!board.setup(fen, variant::Normal), fen);
+	}
+
+	Board board;
+	EXPECT_TRUE(board.setup("4k3/8/8/8/8/8/8/4K3/ w - - 0 1", variant::Normal), "superfluous '/' is allowed");
+
+	// Shredder notation without rook/king in place, must be ignored like 'KQkq'.
+	EXPECT_TRUE(board.setup("4k3/8/8/8/8/8/8/3K3R w A - 0 1", variant::Normal), "setup without rook");
+	EXPECT_TRUE(board.castlingRights() == castling::NoRights, "no castling without rook");
+	EXPECT_TRUE(board.setup("4k3/8/8/8/8/8/5K2/7R w H - 0 1", variant::Normal), "setup with moved king");
+	EXPECT_TRUE(board.castlingRights() == castling::NoRights, "no castling with moved king");
+	EXPECT_TRUE(board.setup("4k3/8/8/8/8/8/8/R3K2R w HA - 0 1", variant::Normal), "setup Shredder-FEN");
+	EXPECT_TRUE(board.castlingRights() == castling::WhiteBothSides, "valid Shredder-FEN keeps castling");
+
+	// An en passant square without the pawn which has moved is dropped, otherwise
+	// the same position has different hash keys.
+	EXPECT_TRUE(board.setup("4k3/8/8/4P3/8/8/8/4K3 w - d6 0 1", variant::Normal), "setup without e.p. pawn");
+	EXPECT_TRUE(board.enPassantSquare() == sq::Null, "no e.p. square without pawn");
+	EXPECT_TRUE(board.setup("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", variant::Normal), "setup with e.p. pawn");
+	EXPECT_TRUE(board.enPassantSquare() == sq::d6, "valid e.p. square is kept");
+	printf("PASS: testMalformedFen\n");
+}
+
+// Games may continue after the third check (illegal, but found in PGN files).
+void testFourthCheck()
+{
+	Board board;
+	EXPECT_TRUE(board.setup("7k/8/8/8/8/8/8/K5R1 w - - 0 1 +2+0", variant::ThreeCheck), "setup 3-check");
+
+	for (unsigned i = 0; i < 4; ++i)
+	{
+		// The SAN parser refuses moves after the end of the game, but the decoders do not.
+		Move const Moves[4] =
+		{
+			Move::genRookMove(sq::g1, sq::h1, piece::None),
+			Move::genKingMove(sq::h8, sq::g8, piece::None),
+			Move::genRookMove(sq::h1, sq::g1, piece::None),
+			Move::genKingMove(sq::g8, sq::h8, piece::None),
+		};
+
+		Move move(Moves[i]);
+		move.setColor(board.sideToMove());
+		mstl::string before(board.toFen(variant::ThreeCheck));
+		uint64_t hash = board.hash();
+
+		board.prepareUndo(move);
+		board.doMove(move, variant::ThreeCheck);
+		Board next(board);
+		board.undoMove(move, variant::ThreeCheck);
+		EXPECT_TRUE(board.hash() == hash, "undo must restore the hash after third check");
+		EXPECT_TRUE(board.toFen(variant::ThreeCheck) == before, "undo must restore the position after third check");
+		board = next;
+	}
+	EXPECT_TRUE(board.checksGiven(color::White) == 4, "all four checks must be counted");
+	printf("PASS: testFourthCheck\n");
+}
+
+// Import, save, reload. Returns number of games which can be decoded.
+unsigned roundTrip(mstl::string const& path, mstl::string const& encoding, char const* pgn, unsigned size)
+{
+	util::Progress& progress = util::Progress::null();
+	{
+		Database db(path, encoding, storage::OnDisk, variant::Normal);
+		mstl::istringstream strm(mstl::string(pgn, size));
+		QuietPgnReader reader(strm, variant::Normal, sys::utf8::Codec::utf8());
+		db.importGames(reader, progress);
+		db.save(progress);
+		db.close();
+	}
+
+	Database db(path, encoding, permission::ReadOnly, progress);
+	unsigned count = 0;
+	for (unsigned i = 0; i < db.countGames(); ++i)
+	{
+		RecordingConsumer consumer;
+		if (db.exportGame(i, consumer) == save::Ok && consumer.preComments.size() == 2)
+			++count;
+	}
+	db.close();
+	return count;
+}
+
+// A null byte had been the end of input, and it broke the strings in the game data.
+void testPgnNullBytes(mstl::string const& tmpDir)
+{
+	static char const Pgn[] =
+		"[Event \"A\0B\"]\n[Site \"?\"]\n[White \"W\"]\n[Black \"B\"]\n[Source \"S\0T\"]\n[My\0Tag \"x\"]\n\n"
+		"1. e4 {one\0two} e5 *\n\n"
+		"\0\n"
+		"[Event \"C\"]\n[Site \"?\"]\n[White \"W\"]\n[Black \"B\"]\n\n1. d4 d5 *\n\n";
+
+	EXPECT_TRUE(roundTrip(tmpDir + "/nul.sci", sys::utf8::Codec::utf8(), Pgn, sizeof(Pgn) - 1) == 2,
+		"both games must survive null bytes");
+
+	// These crashed: tag value missing at end of line, move followed by a byte >= 0x80.
+	static char const Broken[] = "[Event \n[Event ]\n\n1. e4\x80 e5\xff *\n\n";
+	mstl::istringstream strm(mstl::string(Broken, sizeof(Broken) - 1));
+	QuietPgnReader reader(strm, variant::Normal, sys::utf8::Codec::automatic());
+	RecordingConsumer cons;
+	reader.setConsumer(&cons);
+	reader.process(util::Progress::null());
+	printf("PASS: testPgnNullBytes\n");
+}
+
+// The NAGs of ChessPad/ChessBase are above the range of Scidb, and have to be mapped.
+void testNullMoveUndo()
+{
+	// A variation replacing a null move may still capture en passant.
+	mstl::istringstream strm(
+		"[White \"A\"]\n[Black \"B\"]\n[Result \"*\"]\n[SetUp \"1\"]\n"
+		"[FEN \"4k3/8/8/2pP4/8/8/8/4K3 w - c6 0 7\"]\n\n7. -- (7. dxc6 Kd8) 7... Ke7 *\n\n");
+	QuietPgnReader reader(strm, variant::Normal, sys::utf8::Codec::utf8());
+	RecordingConsumer cons;
+	reader.setConsumer(&cons);
+	reader.process(util::Progress::null());
+	EXPECT_TRUE(cons.nags.size() == 4, "en passant variation after a null move");
+
+	Board board;
+	EXPECT_TRUE(board.setup("4k3/8/8/2pP4/8/8/8/4K3 w - c6 0 7", variant::Normal), "setup");
+	mstl::string before = board.toFen(variant::Normal);
+	uint64_t hash = board.hash();
+	Move null = Move::null();
+	board.prepareUndo(null);
+	board.doMove(null, variant::Normal);
+	board.undoMove(null, variant::Normal);
+	EXPECT_TRUE(board.toFen(variant::Normal) == before, before.c_str());
+	EXPECT_TRUE(board.hash() == hash, "hash after undoing a null move");
+	printf("PASS: testNullMoveUndo\n");
+}
+
+
+void testPgnTagText()
+{
+	// A backslash which starts no escape sequence is a normal character, and
+	// UTF-8 is recognized even if the first non-ASCII text is a single letter.
+	static struct { char const* text; char const* expected; } const Values[] =
+	{
+		{ "A \\ B", "A \\ B" }, { "C:\\games\\x", "C:\\games\\x" }, { "a\\\\b", "a\\b" },
+		{ "a\\\\", "a\\" }, { "a\\", "a\\" }, { "say \\\"hi\\\" now", "say \"hi\" now" },
+		{ "\xc2\xa7", "\xc2\xa7" }, { "\xc3\xa7", "\xc3\xa7" }, { "Ren\xe9 (Latin-1)", "Ren\xc3\xa9 (Latin-1)" },
+	};
+
+	for (auto const& v : Values)
+	{
+		mstl::istringstream strm(	mstl::string("[Site \"") + v.text + "\"]\n[White \"Mueller\"]\n\n1. e4 *\n\n");
+		QuietPgnReader reader(strm, variant::Normal, sys::utf8::Codec::automatic());
+		RecordingConsumer cons;
+		reader.setConsumer(&cons);
+		reader.process(util::Progress::null());
+		EXPECT_TRUE(cons.site == v.expected, v.text);
+		EXPECT_TRUE(cons.white == "Mueller", v.text);
+	}
+	printf("PASS: testPgnTagText\n");
+}
+
+
+void testPgnNagRange()
+{
+	static struct { char const* text; nag::ID expected; } const Nags[] =
+	{
+		{ "$1", nag::GoodMove }, { "$184", nag::Queenside }, { "$185", nag::Null }, { "$201", nag::Diagram },
+		{ "$220", nag::Diagram }, { "$254", nag::With }, { "$255", nag::Without }, { "$256", nag::Null },
+		{ "$476", nag::Null }, { "$4294967297", nag::Null }, { "$99999999999999999999", nag::Null },
+	};
+
+	for (auto const& n : Nags)
+	{
+		mstl::istringstream strm(mstl::string("[Event \"E\"]\n\n1. e4 ") + n.text + " e5 *\n\n");
+		QuietPgnReader reader(strm, variant::Normal, sys::utf8::Codec::utf8());
+		RecordingConsumer cons;
+		reader.setConsumer(&cons);
+		reader.process(util::Progress::null());
+		EXPECT_TRUE(cons.nags.size() == 2, n.text);
+		Annotation const nags(cons.nags.empty() ? Annotation() : cons.nags[0]);
+		EXPECT_TRUE(n.expected == nag::Null ? nags.isEmpty() : nags.contains(n.expected), n.text);
+	}
+	printf("PASS: testPgnNagRange\n");
+}
+
+// The conversion of a non-ASCII name shrinks the string buffer, and the next
+// record of fixed size had been read into this buffer.
+void testCbhNonAsciiNames(mstl::string const& tmpDir)
+{
+	static char const* const Names[] = { "\xc3\x84", "J\xc3\xb6", "Zo\xc3\xab", "Plain Long Annotator Name", "\xc3\xbc" };
+
+	mstl::string pgn;
+	for (char const* name : Names)
+	{
+		pgn += "[Event \"";     pgn += name; pgn += " Open\"]\n[Site \"";
+		pgn += name;             pgn += "\"]\n[White \"";
+		pgn += name;             pgn += ", X\"]\n[Black \"B\"]\n[Annotator \"";
+		pgn += name;             pgn += "\"]\n\n1. e4 e5 *\n\n";
+	}
+
+	mstl::string path(tmpDir + "/umlaut.cbh");
+	EXPECT_TRUE(roundTrip(path, sys::utf8::Codec::windows(), pgn, pgn.size()) == U_NUMBER_OF(Names),
+		"all CBH games must be readable");
+
+	Database db(path, sys::utf8::Codec::windows(), permission::ReadOnly, util::Progress::null());
+	for (unsigned i = 0; i < db.countGames() && i < U_NUMBER_OF(Names); ++i)
+	{
+		GameInfo const& info = db.gameInfo(i);
+		EXPECT_TRUE(info.annotator() == Names[i], "CBH annotator mismatch");
+		EXPECT_TRUE(info.playerName(color::White) == mstl::string(Names[i]) + ", X", "CBH player mismatch");
+		EXPECT_TRUE(info.event() == mstl::string(Names[i]) + " Open", "CBH event mismatch");
+	}
+	db.close();
+	printf("PASS: testCbhNonAsciiNames\n");
+}
+
+// The index refers to game data outside of a truncated game file.
+void testTruncatedGameFile(mstl::string const& tmpDir)
+{
+	mstl::string pgn;
+	for (unsigned i = 0; i < 50; ++i)
+		pgn += "[Event \"E\"]\n[White \"W\"]\n[Black \"B\"]\n\n1. e4 {some comment} e5 *\n\n";
+
+	static struct { char const* index; char const* games; } const Files[] =
+		{ { "/trunc.sci", "/trunc.scg" }, { "/trunc.si4", "/trunc.sg4" } };
+
+	for (auto const& f : Files)
+	{
+		mstl::string path(tmpDir + f.index), games(tmpDir + f.games);
+		EXPECT_TRUE(roundTrip(path, sys::utf8::Codec::utf8(), pgn, pgn.size()) == 50, "intact file");
+
+		struct stat st;
+		EXPECT_TRUE(::stat(games.c_str(), &st) == 0 && ::truncate(games.c_str(), st.st_size/2) == 0, "truncate");
+
+		unsigned good = 0, corrupted = 0;
+		Database db(path, sys::utf8::Codec::utf8(), permission::ReadOnly, util::Progress::null());
+		for (unsigned i = 0; i < db.countGames(); ++i)
+		{
+			try
+			{
+				RecordingConsumer consumer;
+				if (db.exportGame(i, consumer) == save::DecodingFailed)
+					++corrupted;
+				else if (consumer.preComments.size() == 2)
+					++good;
+			}
+			catch (IOException const& e)
+			{
+				if (e.errorType() == IOException::Corrupted)
+					++corrupted;
+			}
+		}
+		EXPECT_TRUE(good > 10 && corrupted > 10 && good + corrupted == 50,
+			"games outside of the file must be reported as corrupted, all others must be readable");
+
+		// Copying must rescue the readable games, the first damaged one had stopped it.
+		struct : public Log
+		{
+			unsigned errors = 0;
+			bool error(save::State code, unsigned) override { ++errors; return code == save::DecodingFailed; }
+			void warning(Warning, unsigned) override {}
+		} log;
+		mstl::string target(tmpDir + "/rescued" + (f.index + 6));
+		Database dst(target, sys::utf8::Codec::utf8(), storage::OnDisk, variant::Normal);
+		Filter filter(db.countGames());
+		filter.set();
+		Database::TagBits allTags(true);
+		unsigned copied = db.copyGames(dst, filter, Selector(), allTags, true, nullptr, log, util::Progress::null());
+		EXPECT_TRUE(copied >= good && copied + log.errors == 50 && log.errors > 10,
+			"all readable games must be copied, all others must be reported");
+		dst.close();
+		db.close();
+	}
+	printf("PASS: testTruncatedGameFile\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -935,6 +1228,14 @@ int main(int argc, char** argv)
 	testPgnFinalCommentNoDuplicate();
 	test2cbhDuplicateNagsAndEco(tmpDir);
 	testCbhDeepPushNoLeak();
+	testMalformedFen();
+	testFourthCheck();
+	testPgnNullBytes(tmpDir);
+	testPgnNagRange();
+	testPgnTagText();
+	testNullMoveUndo();
+	testCbhNonAsciiNames(tmpDir);
+	testTruncatedGameFile(tmpDir);
 
 	if (argc < 2)
 	{

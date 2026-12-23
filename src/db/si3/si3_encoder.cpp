@@ -129,7 +129,7 @@ Encoder::setup(Board const& board)
 	{
 		mstl::string fen;
 		board.toFen(fen, variant::Normal);
-		m_strm.put(fen, fen.size() + 1);
+		m_strm.put(fen);
 		m_position.setup(board);
 	}
 	else
@@ -526,7 +526,7 @@ void
 Encoder::putComment(mstl::string& buf)
 {
 	m_codec.fromUtf8(buf);
-	m_strm.put(buf, buf.size() + 1);
+	m_strm.put(buf);
 	buf.clear();
 }
 

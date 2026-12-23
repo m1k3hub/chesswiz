@@ -26,6 +26,7 @@
 
 #include "db_database_content.h"
 #include "db_game_info.h"
+#include "db_statistic.h"
 
 #include "u_misc.h"
 
@@ -33,7 +34,7 @@ using namespace db;
 using namespace util;
 
 
-DatabaseContent::~DatabaseContent() throw() {}
+DatabaseContent::~DatabaseContent() throw() { delete m_statistic; }
 
 
 DatabaseContent::DatabaseContent(mstl::string const& filename, mstl::string const& encoding, Type type)

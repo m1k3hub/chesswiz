@@ -1831,6 +1831,13 @@ proc DrawMaterialValues {canv} {
 	variable ::board::layout
 	variable Vars
 
+	# Closing the notation pane releases the scratch game behind an empty
+	# board: nothing can be queried until the pane or a game is opened.
+	if {![::scidb::game::query open?]} {
+		$canv delete material
+		return
+	}
+
 	if {$Vars(layout) eq "Normal" || $Vars(layout) eq "ThreeCheck"} {
 		if {$layout(material-values)} {
 			set material [::scidb::game::material]
@@ -1871,8 +1878,9 @@ proc DrawMaterialValues {canv} {
 proc DrawChecks {canv} {
 	variable Vars
 
-	lassign [::scidb::pos::checks] w b
 	$canv itemconfigure checks -state hidden
+	if {![::scidb::game::query open?]} { return }
+	lassign [::scidb::pos::checks] w b
 
 	for {set i 1} {$i <= $w} {incr i} {
 		$canv itemconfigure chb-$i -state normal

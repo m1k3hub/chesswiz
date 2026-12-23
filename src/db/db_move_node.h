@@ -223,6 +223,7 @@ public:
 	void collectLanguages(LanguageSet& langSet) const;
 
 	MoveNode* removeNext();
+	void detach(); // forget all successors, if they are owned by somebody else
 	MoveNode* removeVariation(unsigned varNo);
 	MoveNode* replaceVariation(unsigned varNo, MoveNode* node);
 

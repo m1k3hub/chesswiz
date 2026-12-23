@@ -360,7 +360,9 @@ namespace eval ::scidb::test::reachability {
                 lappend ids $id
             }
         }
-        return [lsort -unique $ids]
+        # Removed actions: other tests name these ids to check that they stay away.
+        set removed {c4.download_games menu.tools.download}
+        return [lsort -unique [lmap id $ids { if {$id in $removed} continue; set id }]]
     }
 }
 if {[info exists ::env(SCIDB_REACHABILITY_LIBRARY)]} { return }

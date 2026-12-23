@@ -82,6 +82,10 @@ fixed_size_allocator<T>::allocate(T const& x)
 }
 
 
+template <typename T> inline T* fixed_size_allocator<T>::begin()	{ return m_mem.m_start; }
+template <typename T> inline T* fixed_size_allocator<T>::end()		{ return m_mem.m_finish; }
+
+
 template <typename T>
 inline
 void

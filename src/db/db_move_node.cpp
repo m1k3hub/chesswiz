@@ -122,7 +122,14 @@ MoveNode::~MoveNode()
 	for (unsigned i = 0; i < m_variations.size(); ++i)
 		delete m_variations[i];
 
-	delete m_next;
+	// Do not recurse along the line, the stack depth would depend on the game length.
+	for (MoveNode* node = m_next; node; )
+	{
+		MoveNode* next = node->m_next;
+		node->m_next = 0;
+		delete node;
+		node = next;
+	}
 }
 
 
@@ -157,7 +164,7 @@ MoveNode::setMove(Board const& board, Move const& move, variant::Type variant)
 void
 MoveNode::addAnnotation(nag::ID nag)
 {
-	if (nag == nag::Null)
+	if (nag == nag::Null || nag >= nag::Scidb_Last)
 		return;
 
 	switch (m_annotation->count())
@@ -167,7 +174,10 @@ MoveNode::addAnnotation(nag::ID nag)
 			break;
 
 		case 1:
-			m_annotation = new Annotation(*m_annotation);
+			if (m_annotation->contains(nag))
+				break;
+			if (m_annotation->isDefaultSet())
+				m_annotation = new Annotation(*m_annotation);
 			// fallthru
 
 		default:
@@ -383,6 +393,14 @@ MoveNode::removeNext()
 	}
 
 	return next;
+}
+
+
+void
+MoveNode::detach()
+{
+	m_next = 0;
+	m_variations.clear();
 }
 
 

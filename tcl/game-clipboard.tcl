@@ -161,6 +161,10 @@ proc ::game::clipboard::paste {{base ""} {variant ""} {confirm {}}} {
 				set n [expr {[::scidb::db::count games $base $srcVariant] - $before}]
 			}
 			incr pasted $n
+			# Copying only appends the games. Without this step they are not
+			# counted as added: a PGN file reports "up to date", and the games
+			# are lost without any warning when it is closed.
+			::scidb::db::save $base [namespace current]::NoProgress {}
 		} msg]} {
 			catch { ::scidb::view::close $src $srcVariant $view }
 			return -code error $msg

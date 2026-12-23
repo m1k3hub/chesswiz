@@ -322,6 +322,9 @@ Decoder::decodeZhouseMove(Move& move)
 
 		sq::ID square = sq::ID(m_position[pieceNum]);
 
+		if (square > sq::h8)
+			throwCorruptData(); // this piece doesn't exist
+
 		switch (m_position.piece(square))
 		{
 			case piece::None:		throwCorruptData();
@@ -366,6 +369,9 @@ Decoder::decodeMove(Byte value, Move& move)
 			pieceNum |= 0x10;
 
 		sq::ID square = sq::ID(m_position[pieceNum]);
+
+		if (square > sq::h8)
+			throwCorruptData(); // this piece doesn't exist
 
 		switch (m_position.piece(square))
 		{
@@ -937,10 +943,14 @@ Decoder::decodeTags(ByteStream& strm, TagSet& tags)
 		{
 			value.clear();
 			strm.get(value);
-			tags.set(id, value);
 
-			if (tag::isRatingTag(id))
-				tags.setSignificance(id, 0);
+			if (tag::isValid(id)) // otherwise corrupted, or unknown to this version
+			{
+				tags.set(id, value);
+
+				if (tag::isRatingTag(id))
+					tags.setSignificance(id, 0);
+			}
 		}
 	}
 }

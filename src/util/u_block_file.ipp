@@ -77,11 +77,8 @@ unsigned
 BlockFileReader::get(ByteStream& result, unsigned offset, unsigned size)
 {
 	M_REQUIRE(m_blockFile.isOpen());
-	M_REQUIRE(size <= BlockFile::MaxSpanSize);
-	M_REQUIRE(offset + size <= m_blockFile.size());
-	M_REQUIRE(	(offset + size - 1)/m_blockFile.blockSize() == offset/m_blockFile.blockSize()
-				|| offset % m_blockFile.blockSize() == 0);
 
+	// offset and size are checked by BlockFile::get(), they may come from a damaged index file
 	return m_blockFile.get(*this, result, offset, size);
 }
 

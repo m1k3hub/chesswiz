@@ -425,7 +425,7 @@ Decoder::decodeVariation(unsigned level)
 
 				case token::Nag:
 					static_assert(Annotation::Max_Nags >= 7, "Scid needs at least seven entries");
-					m_currentNode->addAnnotation(nag::fromScid3(nag::ID(m_strm.get())));
+					m_currentNode->addAnnotation(nag::map(nag::ID(m_strm.get())));
 					break;
 
 				case token::Comment:

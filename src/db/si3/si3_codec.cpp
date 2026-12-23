@@ -1601,6 +1601,10 @@ Codec::reloadNamebases(	mstl::string const& rootname,
 	total += (count[Namebase::Site  ] = bstrm.uint24());
 	total += (count[Namebase::Round ] = bstrm.uint24());
 
+	// An entry needs at least 4 bytes, do not allocate memory for an impossible count.
+	if (uint64_t(total)*4 > stream.size())
+		IO_RAISE(Namebase, Corrupted, "namebase file is broken");
+
 	maxFreq[Namebase::Player]	= bstrm.uint24();
 	maxFreq[Namebase::Event]	= bstrm.uint24();
 	maxFreq[Namebase::Site]		= bstrm.uint24();
@@ -1755,6 +1759,10 @@ Codec::readNamebases(mstl::fstream& stream, util::Progress& progress)
 	total += (count[Namebase::Event ] = bstrm.uint24());
 	total += (count[Namebase::Site  ] = bstrm.uint24());
 	total += (count[Namebase::Round ] = bstrm.uint24());
+
+	// An entry needs at least 4 bytes, do not allocate memory for an impossible count.
+	if (uint64_t(total)*4 > stream.size())
+		IO_RAISE(Namebase, Corrupted, "namebase file is broken");
 
 	maxFreq[Namebase::Player]	= bstrm.uint24();
 	maxFreq[Namebase::Event]	= bstrm.uint24();

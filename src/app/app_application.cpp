@@ -368,7 +368,7 @@ Cursor*
 Application::clipbase(unsigned variantIndex) const
 {
 	M_ASSERT(contains(scratchbaseName()));
-	return (*m_cursorMap.find(clipbaseName())->second)[variantIndex];
+	return (*cursorEntry(clipbaseName()))[variantIndex];
 }
 
 
@@ -376,7 +376,7 @@ Cursor*
 Application::scratchbase(unsigned variantIndex) const
 {
 	M_ASSERT(contains(scratchbaseName()));
-	return (*m_cursorMap.find(scratchbaseName())->second)[variantIndex];
+	return (*cursorEntry(scratchbaseName()))[variantIndex];
 }
 
 
@@ -566,6 +566,48 @@ Application::currentVariant() const
 }
 
 
+// Positions and database names are coming from the user interface, and may be outdated: a
+// database or game can be closed while a view is still referring to it. The preconditions
+// are not compiled into release builds, so without these checks the application crashed.
+
+Application::GameP&
+Application::gameEntry(unsigned position)
+{
+	GameMap::iterator i = m_gameMap.find(position);
+
+	if (i == m_gameMap.end())
+		M_RAISE("no game at position %u", position);
+
+	return i->second;
+}
+
+
+Application::GameP const&
+Application::gameEntry(unsigned position) const
+{
+	return const_cast<Application*>(this)->gameEntry(position);
+}
+
+
+Application::CursorP&
+Application::cursorEntry(mstl::string const& name)
+{
+	CursorMap::iterator i = m_cursorMap.find(name);
+
+	if (i == m_cursorMap.end())
+		M_RAISE("database '%s' is not open", name.c_str());
+
+	return i->second;
+}
+
+
+Application::CursorP const&
+Application::cursorEntry(mstl::string const& name) const
+{
+	return const_cast<Application*>(this)->cursorEntry(name);
+}
+
+
 bool
 Application::contains(Cursor& cursor) const
 {
@@ -628,7 +670,7 @@ Application::isScratchGame(unsigned position) const
 	if (position == InvalidPosition)
 		position = m_currentPosition;
 
-	EditGame const& g = *m_gameMap.find(position)->second;
+	EditGame const& g = *gameEntry(position);
 	return g.sink.cursor == scratchbase(variant::toMainVariant(g.data.game->variant()));
 }
 
@@ -641,7 +683,7 @@ Application::hasTrialMode(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return bool(m_gameMap.find(position)->second->data.backup);
+	return bool(gameEntry(position)->data.backup);
 }
 
 
@@ -754,7 +796,7 @@ Application::encoding(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return m_gameMap.find(position)->second->data.encoding;
+	return gameEntry(position)->data.encoding;
 }
 
 
@@ -850,7 +892,7 @@ Application::close(mstl::string const& name)
 	typedef mstl::vector<Pair> Cursors;
 	Cursors cursors;
 
-	CursorP multiCursor = m_cursorMap.find(name)->second;
+	CursorP multiCursor = cursorEntry(name);
 
 	for (unsigned v = 0; v < variant::NumberOfVariants; ++v)
 	{
@@ -978,7 +1020,7 @@ Application::gameInfoAt(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	EditGame const& game = *m_gameMap.find(position)->second;
+	EditGame const& game = *gameEntry(position);
 	return game.sink.cursor->database().gameInfo(game.sink.index);
 }
 
@@ -991,7 +1033,7 @@ Application::gameIndex(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return m_gameMap.find(position)->second->sink.index;
+	return gameEntry(position)->sink.index;
 }
 
 
@@ -1003,7 +1045,7 @@ Application::gameNumber(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	EditGame const& game = *m_gameMap.find(position)->second;
+	EditGame const& game = *gameEntry(position);
 	return game.sink.cursor->index(table::Games, game.sink.index, 0);
 }
 
@@ -1016,7 +1058,7 @@ Application::getGameCursor(unsigned position)
 
 	M_REQUIRE(containsGameAt(position));
 
-	return *m_gameMap.find(position)->second->sink.cursor;
+	return *gameEntry(position)->sink.cursor;
 }
 
 
@@ -1028,7 +1070,7 @@ Application::getGameCursor(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return *m_gameMap.find(position)->second->sink.cursor;
+	return *gameEntry(position)->sink.cursor;
 }
 
 
@@ -1040,7 +1082,7 @@ Application::sourceIndex(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return m_gameMap.find(position)->second->link.index;
+	return gameEntry(position)->link.index;
 }
 
 
@@ -1052,7 +1094,7 @@ Application::sourceCrcIndex(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return m_gameMap.find(position)->second->link.crcIndex;
+	return gameEntry(position)->link.crcIndex;
 }
 
 
@@ -1064,7 +1106,7 @@ Application::sourceCrcMoves(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return m_gameMap.find(position)->second->link.crcMoves;
+	return gameEntry(position)->link.crcMoves;
 }
 
 
@@ -1076,7 +1118,7 @@ Application::database(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return m_gameMap.find(position)->second->sink.cursor->database();
+	return gameEntry(position)->sink.cursor->database();
 }
 
 
@@ -1095,7 +1137,7 @@ Application::sourceName(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return m_gameMap.find(position)->second->link.databaseName;
+	return gameEntry(position)->link.databaseName;
 }
 
 
@@ -1107,7 +1149,7 @@ Application::variant(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return m_gameMap.find(position)->second->sink.cursor->variant();
+	return gameEntry(position)->sink.cursor->variant();
 }
 
 
@@ -1121,7 +1163,7 @@ Application::setSource(	unsigned position,
 	M_REQUIRE(containsGameAt(position));
 	M_REQUIRE(isScratchGame(position) || index < database(position).countGames());
 
-	EditGame& game = *m_gameMap.find(position)->second;
+	EditGame& game = *gameEntry(position);
 	game.link.databaseName = name;
 	game.link.index = index;
 	game.link.crcIndex = crcIndex;
@@ -1160,7 +1202,7 @@ Application::checksumIndex(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return m_gameMap.find(position)->second->sink.crcIndex;
+	return gameEntry(position)->sink.crcIndex;
 }
 
 
@@ -1172,7 +1214,7 @@ Application::checksumMoves(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	return m_gameMap.find(position)->second->sink.crcMoves;
+	return gameEntry(position)->sink.crcMoves;
 }
 
 
@@ -1479,7 +1521,11 @@ Application::loadGame(	unsigned position,
 	try
 	{
 		Database& base	= cursor.base();
-		EditGame& game	= *(isNew ? insertGame(position) : m_gameMap.find(position)->second);
+
+		if (index >= base.countGames())
+			M_RAISE("game #%u does not exist in database '%s'", index + 1, base.name().c_str());
+
+		EditGame& game	= *(isNew ? insertGame(position) : gameEntry(position));
 
 		if (!isNew)
 			game.data.game->resetForNextLoad(cursor.variant());
@@ -1554,7 +1600,7 @@ Application::loadGame(unsigned position)
 
 	M_REQUIRE(containsGameAt(position));
 
-	EditGame const& game = *m_gameMap.find(position)->second;
+	EditGame const& game = *gameEntry(position);
 	return loadGame(position, *game.sink.cursor, game.sink.index);
 }
 
@@ -1565,7 +1611,7 @@ Application::indexAt(unsigned position) const
 	M_REQUIRE(position != InvalidPosition);
 	M_REQUIRE(containsGameAt(position));
 
-	return m_gameMap.find(position)->second->sink.index;
+	return gameEntry(position)->sink.index;
 }
 
 
@@ -1599,7 +1645,7 @@ Application::releaseGame(unsigned position)
 
 	Cursor& cursor = getGameCursor(position);
 
-	stopAnalysis(m_gameMap.find(position)->second->data.game);
+	stopAnalysis(gameEntry(position)->data.game);
 
 	m_gameMap.erase(position);
 	m_indexMap.erase(position);
@@ -1772,7 +1818,7 @@ Application::swapGamePositions(unsigned position1, unsigned position2)
 	}
 	else
 	{
-		mstl::swap(m_gameMap.find(position1)->second, m_gameMap.find(position2)->second);
+		mstl::swap(gameEntry(position1), gameEntry(position2));
 
 		IndexMap::iterator j = m_indexMap.find(position1);
 		IndexMap::iterator k = m_indexMap.find(position2);
@@ -1884,7 +1930,7 @@ Application::writeGame(	unsigned position,
 	M_REQUIRE(containsGameAt(position));
 	M_REQUIRE(format::isPGNArchive(format::fromString(util::misc::file::suffix(filename))));
 
-	GameP g = m_gameMap.find(position)->second;
+	GameP g = gameEntry(position);
 	mstl::string internalName(sys::file::internalName(filename));
 	save::State state = save::Ok;
 
@@ -2075,7 +2121,7 @@ Application::refreshGame(unsigned position, bool immediate)
 
 	M_REQUIRE(containsGameAt(position));
 
-	EditGame& game = *m_gameMap.find(position)->second;
+	EditGame& game = *gameEntry(position);
 
 	if (position == m_currentPosition || immediate)
 		game.data.game->refreshSubscriber(Game::UpdateAll | Game::UpdateNewPosition);
@@ -2548,7 +2594,7 @@ Application::saveGame(Cursor& cursor, bool replace, unsigned position)
 	stopAllThreads(cursor);
 	M_ASSERT(!cursor.isReferenceBase() || !m_treeAdmin.isRunning());
 
-	EditGame& g = *m_gameMap.find(position)->second;
+	EditGame& g = *gameEntry(position);
 
 	save::State	state;
 
@@ -2669,7 +2715,7 @@ Application::updateMoves()
 	M_REQUIRE(contains(sourceName()));
 	M_REQUIRE(!cursor(sourceName()).isReadonly());
 
-	EditGame& g = *m_gameMap.find(m_currentPosition)->second;
+	EditGame& g = *gameEntry(m_currentPosition);
 
 	if (!g.data.game->isModified())
 		return save::Ok;
@@ -2824,7 +2870,7 @@ Application::importGame(Producer& producer, unsigned position, bool trialMode)
 	M_REQUIRE(containsGameAt(position));
 	M_REQUIRE(contains(scratchbaseName()));
 
-	GameP game		= m_gameMap.find(position)->second;
+	GameP game		= gameEntry(position);
 	GameP myGame	= game;
 
 	unsigned rememberPosition = position;
@@ -2882,7 +2928,7 @@ Application::bindGameToDatabase(unsigned position, mstl::string const& name, uns
 	M_REQUIRE(containsGameAt(position));
 	M_REQUIRE(isScratchGame(position));
 
-	EditGame& game = *m_gameMap.find(position)->second;
+	EditGame& game = *gameEntry(position);
 
 	game.link.databaseName = name;
 	game.link.index = index;
@@ -2898,7 +2944,7 @@ Application::bindGameToView(unsigned position, int viewId, Update updateMode)
 	M_REQUIRE(containsGameAt(position));
 	M_REQUIRE(viewId == -1 || getGameCursor(position).isViewOpen(viewId));
 
-	m_gameMap.find(position)->second->data.viewId = viewId;
+	gameEntry(position)->data.viewId = viewId;
 
 	if (updateMode == UpdateGameInfo && m_subscriber)
 		m_subscriber->updateGameInfo(position);
@@ -2965,7 +3011,7 @@ Application::multiBase(mstl::string const& name)
 {
 	M_REQUIRE(contains(name));
 
-	CursorP multiCursor = m_cursorMap.find(name)->second;
+	CursorP multiCursor = cursorEntry(name);
 
 	for (unsigned v = 0; v < variant::NumberOfVariants; ++v)
 	{
@@ -2980,8 +3026,7 @@ Application::multiBase(mstl::string const& name)
 MultiBase const&
 Application::multiBase(mstl::string const& name) const
 {
-	M_REQUIRE(contains(name));
-	return m_cursorMap.find(name)->second->multiBase();
+	return cursorEntry(name)->multiBase();
 }
 
 
@@ -2989,7 +3034,7 @@ MultiCursor const&
 Application::multiCursor() const
 {
 	M_REQUIRE(haveCurrentBase());
-	return m_current->multiCursor();
+	return checked(m_current, 0).multiCursor();
 }
 
 
@@ -2997,23 +3042,21 @@ MultiCursor&
 Application::multiCursor()
 {
 	M_REQUIRE(haveCurrentBase());
-	return m_current->multiCursor();
+	return checked(m_current, 0).multiCursor();
 }
 
 
 MultiCursor&
 Application::multiCursor(mstl::string const& name)
 {
-	M_REQUIRE(contains(name));
-	return *m_cursorMap.find(name)->second;
+	return *cursorEntry(name);
 }
 
 
 MultiCursor const&
 Application::multiCursor(mstl::string const& name) const
 {
-	M_REQUIRE(contains(name));
-	return *m_cursorMap.find(name)->second;
+	return *cursorEntry(name);
 }
 
 
@@ -3077,9 +3120,7 @@ Application::addEngine(Engine* engine)
 void
 Application::removeEngine(unsigned id)
 {
-	M_REQUIRE(id < maxEngineId());
-
-	if (m_engineList[id])
+	if (engineExists(id))
 	{
 		m_engineList[id]->deactivate();
 		delete m_engineList[id];
@@ -3141,7 +3182,7 @@ Application::save(mstl::string const& name, util::Progress& progress)
 //	M_REQUIRE(!cursor(name).isReadonly());
 //	M_REQUIRE(start <= cursor(name).countGames());
 
-	MultiCursor& multiCursor = *m_cursorMap.find(name)->second;
+	MultiCursor& multiCursor = *cursorEntry(name);
 
 	WriteGuard guard(*this, multiCursor.cursor());
 
@@ -3195,7 +3236,7 @@ Application::save(mstl::string const& name,
 {
 	M_REQUIRE(contains(name));
 
-	MultiCursor&	multiCursor(*m_cursorMap.find(name)->second);
+	MultiCursor&	multiCursor(*cursorEntry(name));
 	MultiBase&		multiBase(multiCursor.multiBase());
 	WriteGuard		guard(*this, multiBase);
 	Cursor*			referenceBase(nullptr);
@@ -3319,7 +3360,7 @@ Application::changeVariant(mstl::string const& name, variant::Type variant)
 {
 	M_REQUIRE(contains(name));
 
-	MultiCursor& multiCursor = *m_cursorMap.find(name)->second;
+	MultiCursor& multiCursor = *cursorEntry(name);
 
 	if (multiCursor.cursor().variant() != variant)
 	{
@@ -3455,7 +3496,7 @@ Application::getViewId(unsigned position) const
 		position = currentPosition();
 
 	M_REQUIRE(containsGameAt(position));
-	return m_gameMap.find(position)->second->data.viewId;
+	return gameEntry(position)->data.viewId;
 }
 
 
@@ -3467,7 +3508,7 @@ Application::getNextGameIndex(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	EditGame const& game = *m_gameMap.find(position)->second;
+	EditGame const& game = *gameEntry(position);
 
 	if (game.data.viewId == -1)
 		return -1;
@@ -3484,7 +3525,7 @@ Application::getPrevGameIndex(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	EditGame const& game = *m_gameMap.find(position)->second;
+	EditGame const& game = *gameEntry(position);
 
 	if (game.data.viewId == -1)
 		return -1;
@@ -3501,7 +3542,7 @@ Application::getFirstGameIndex(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	EditGame const& game = *m_gameMap.find(position)->second;
+	EditGame const& game = *gameEntry(position);
 
 	if (game.data.viewId == -1)
 		return -1;
@@ -3518,7 +3559,7 @@ Application::getLastGameIndex(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	EditGame const& game = *m_gameMap.find(position)->second;
+	EditGame const& game = *gameEntry(position);
 
 	if (game.data.viewId == -1)
 		return -1;
@@ -3535,7 +3576,7 @@ Application::getRandomGameIndex(unsigned position) const
 
 	M_REQUIRE(containsGameAt(position));
 
-	EditGame const& game = *m_gameMap.find(position)->second;
+	EditGame const& game = *gameEntry(position);
 
 	if (game.data.viewId == -1)
 		return -1;
@@ -3554,11 +3595,11 @@ Application::duplicateGame(unsigned position, copy::Source source, unsigned dest
 	M_REQUIRE(containsGameAt(position));
 	M_REQUIRE(!containsGameAt(destination));
 
-	GameP src = m_gameMap.find(position)->second;
+	GameP src = gameEntry(position);
 
 	newGame(destination, src->data.game->variant());
 
-	GameP dst = m_gameMap.find(destination)->second;
+	GameP dst = gameEntry(destination);
 
 	if (source == copy::ModifiedVersion || !game(position).isModified())
 	{
@@ -3587,8 +3628,8 @@ Application::swapGames(unsigned sourcePosition, unsigned destinationPosition)
 	if (sourcePosition == destinationPosition)
 		return;
 
-	EditGame& src = *m_gameMap.find(sourcePosition)->second;
-	EditGame& dst = *m_gameMap.find(destinationPosition)->second;
+	EditGame& src = *gameEntry(sourcePosition);
+	EditGame& dst = *gameEntry(destinationPosition);
 
 	mstl::swap(src.data.game, dst.data.game);
 	mstl::swap(src.data.backup, dst.data.backup);
@@ -3618,7 +3659,7 @@ Application::copyGame(MultiCursor& sink, unsigned position, copy::Source source)
 	M_REQUIRE(containsGameAt(position));
 	M_REQUIRE(source == copy::OriginalSource || game(position).isModified());
 
-	GameP			g				= m_gameMap.find(position)->second;
+	GameP			g				= gameEntry(position);
 	Cursor&		destination	= sink.cursor(variant::toMainVariant(g->data.game->variant()));
 	Database&	database		= destination.base();
 	save::State	state			= save::Ok;
@@ -3686,7 +3727,7 @@ Application::exportGame(	unsigned position,
 	M_REQUIRE(containsGameAt(position));
 	M_REQUIRE(source == copy::OriginalSource || game(position).isModified());
 
-	GameP			g		= m_gameMap.find(position)->second;
+	GameP			g		= gameEntry(position);
 	save::State	state	= save::Ok;
 
 	SwapTrialGame trialGameGuard(*g);
@@ -3833,7 +3874,7 @@ Application::printHtmlGame(	unsigned position,
 {
 	M_REQUIRE(containsGameAt(position));
 
-	EditGame const& game = *m_gameMap.find(position)->second;
+	EditGame const& game = *gameEntry(position);
 
 	db::HtmlWriter writer(	game.sink.cursor->database().format(),
 									filename,
@@ -3882,7 +3923,7 @@ Application::verifyGame(unsigned position)
 	if (!contains(sourceName(position)))
 		return false;
 
-	EditGame const& g = *m_gameMap.find(position)->second;
+	EditGame const& g = *gameEntry(position);
 
 	if (!g.sink.cursor->isScratchbase())
 		return true;
@@ -3896,7 +3937,7 @@ Application::verifyGame(unsigned position)
 	state = loadGame(ReservedPosition, source, g.link.index);
 	M_ASSERT(state == load::Ok);
 
-	EditGame const& sg = *m_gameMap.find(ReservedPosition)->second;
+	EditGame const& sg = *gameEntry(ReservedPosition);
 	bool result = g.link.crcIndex == sg.sink.crcIndex && g.link.crcMoves == sg.sink.crcMoves;
 	releaseGame(ReservedPosition);
 

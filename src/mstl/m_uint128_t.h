@@ -24,15 +24,15 @@
 
 #if defined(__SIZEOF_INT128__)
 
-# if __GNUC_PREREQ(4,6)
+# if MSTL_GNUC_PREREQ(4,6)
 
 typedef __uint128_t uint128_t;
 
-# elif __GNUC_PREREQ(4,4)
+# elif MSTL_GNUC_PREREQ(4,4)
 
 typedef unsigned int uint128_t __attribute__ ((__mode__(TI)));
 
-# else // !__GNUC_PREREQ(4,4)
+# else // !MSTL_GNUC_PREREQ(4,4)
 
 # include "m_uint128.h"
 typedef mstl::uint128 uint128_t;

@@ -375,15 +375,6 @@ string::operator=(string const& s)
 
 
 string&
-string::append(const_reference c)
-{
-	resize(m_size + 1);
-	m_data[m_size - 1] = c;
-	return *this;
-}
-
-
-string&
 string::append(size_type n, const_reference c)
 {
 	if (n)

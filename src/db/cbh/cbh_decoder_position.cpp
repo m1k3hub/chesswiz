@@ -465,7 +465,7 @@ Position::setup(BitStream& strm, bool isChess960)
 	if (wshrt) board.setCastleShort(color::White);
 	if (wlong) board.setCastleLong (color::White);
 
-	if (epFyle)
+	if (epFyle && epFyle <= 8)
 		board.setEnPassantFyle(sq::Fyle(sq::FyleA + (epFyle - 1)));
 
 	// Chess960: do not strip castling rights when king is not on e-file.
