@@ -352,7 +352,7 @@ proc table {args} {
 	}
 
 	ttk::scrollbar $table.sb -orient horizontal -command [list $table.t xview]
-	after idle [list $table.t xview moveto 0.0]
+	set Vars(initialScroll) [after idle [list $table.t xview moveto 0.0]]
 	$table.t notify bind $table.sb <Scroll-x> [namespace code { SbSet %W %l %u }]
 #	::bind $table.sb <Any-Button> [list ::tooltip::hide]
 	if {$Options(-takefocus) eq 1} {
@@ -1837,7 +1837,15 @@ proc ToggleStretchable {table id} {
 
 
 proc Cleanup {table} {
-	after idle [list catch [list namespace delete [namespace current]::$table]]
+	variable ${table}::Vars
+	if {[info exists Vars(initialScroll)]} { after cancel $Vars(initialScroll) }
+	after idle [namespace code [list CleanupNamespace $table]]
+}
+
+proc CleanupNamespace {table} {
+	# A menu can rebuild a table under the same path before idle.
+	set ns [namespace current]::$table
+	if {![winfo exists $table.t] && [namespace exists $ns]} { namespace delete $ns }
 }
 
 

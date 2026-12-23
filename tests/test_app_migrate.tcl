@@ -45,8 +45,8 @@ tcltest::test migrate-scan-folder {scanFolder finds .cbh, .cbv, .si4, .sci, .pgn
 		lappend kinds [dict get $it kind]
 	}
 	file delete -force $sub
-	list [llength $items] [lsort $names] [expr {"repertoire.cbg" ni $names}] [expr {"readme.txt" ni $names}]
-} -result {6 {archive.cbv archive.pgn.gz club.si4 games.pgn openings.sci repertoire.cbh} 1 1}
+	list [llength $items] [lsort $names] [expr {"CBH" in $kinds && "CBV archive" in $kinds}] [expr {"repertoire.cbg" ni $names}] [expr {"readme.txt" ni $names}]
+} -result {6 {archive.cbv archive.pgn.gz club.si4 games.pgn openings.sci repertoire.cbh} 1 1 1}
 
 tcltest::test migrate-issues-to-fetch {issuesToFetch calculates incremental TWIC issues cleanly} -body {
 	set avail {1666 1665 1664 1663 1662 1661}

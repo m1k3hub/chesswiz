@@ -3676,6 +3676,9 @@ proc MakeClone {toolbar parent clone w} {
 	}
 
 	foreach Tag [bind $w] {
+		# The search entry builds its own focus and destruction bindings.
+		# Copying them redirects focus and deletes the original namespace.
+		if {$class in {SearchEntry TSearchEntry} && $Tag in {<FocusIn> <Destroy>}} { continue }
 		bind $clone $Tag [bind $w $Tag]
 	}
 

@@ -273,11 +273,23 @@ tcltest::test audit-searchentry-clone {a toolbar holding a search entry can be m
 	::searchentry .auditSe.e
 	set rc [catch { ::toolbar::MakeClone .auditSe .auditSe .auditSe.c .auditSe.e } err]
 	set exists [winfo exists .auditSe.c]
+	pack .auditSe.e .auditSe.c
+	update
+	focus -force .auditSe.c
+	update
+	set focused [focus]
+	destroy .auditSe.c
+	update
+	set kept [namespace exists ::searchentry::.auditSe.e]
+	set released [expr {![namespace exists ::searchentry::.auditSe.c]}]
+	::toolbar::MakeClone .auditSe .auditSe .auditSe.c .auditSe.e
 	destroy .auditSe
-	list $rc $exists
+	update
+	list $rc $exists $focused $kept $released
 } -cleanup {
+	catch {destroy .auditSe}
 	array unset ::toolbar::Specs clone:.auditSe:*
-} -result {0 1}
+} -result {0 1 .auditSe.c.e 1 1}
 
 tcltest::test audit-analysis-pane-beside-floating {a second analysis pane opens while the first is undocked} -setup {
 	::application::switchTab board

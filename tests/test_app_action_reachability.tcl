@@ -356,6 +356,14 @@ namespace eval ::scidb::test::reachability {
         foreach path $files {
             set f [open $path]; set source [read $f]; close $f
             regsub -all -line {^\s*#.*$} $source {} source
+            # These are assertions of absence, not dispatch references.
+            # Still scan actual calls and every other id in both files.
+            if {[file tail $path] eq "test_app_download.tcl"} {
+                regsub {dict exists \$::action::Registry menu\.tools\.download\]} $source {} source
+            }
+            if {[file tail $path] eq "test_app_menu_rule_regressions.tcl"} {
+                regsub {"c4\.download_games" in \$ids} $source {} source
+            }
             foreach {all id} [regexp -all -inline {(?:^|[\s{\["])((?:menu|view|c[0-9]+)\.[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*)(?=[\s}\]"])} $source] {
                 lappend ids $id
             }

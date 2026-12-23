@@ -542,6 +542,7 @@ proc RecordGeometry {dlg} {
 
 proc NextEvent {dlg step} {
 	variable ${dlg}::Vars
+	if {!$Vars(open)} { return }
 
 	set index [expr {$Vars(index) + $step}]
 	set count [::scidb::view::count events $Vars(base) $Vars(variant) $Vars(view)]
@@ -709,6 +710,7 @@ proc UpdateHistory {dlg} {
 
 proc UpdateContent {dlg {setup 0}} {
 	variable ${dlg}::Vars
+	if {!$Vars(open)} { return }
 	variable List
 	variable Defaults
 	variable Options
@@ -1002,7 +1004,7 @@ proc Open {dlg which gameIndex} {
 	set base $Vars(base)
 	set variant $Vars(variant)
 
-	if {![::scidb::db::get open? $base $variant]} {
+	if {!$Vars(open) || ![::scidb::db::get open? $base $variant]} {
 		return [::dialog::error -parent $dlg -message $mc::BaseIsClosed]
 	}
 
@@ -1023,6 +1025,7 @@ proc Open {dlg which gameIndex} {
 
 proc ShowPlayerCard {dlg rank} {
 	variable ${dlg}::Vars
+	if {!$Vars(open)} { return }
 
 	Tooltip $dlg hide
 	lassign [::scidb::crosstable::get playerId $Vars(tableId) $Vars(viewId) $rank] gameIndex side
@@ -1032,6 +1035,7 @@ proc ShowPlayerCard {dlg rank} {
 
 proc SelectedPlayerIndex {dlg rank} {
 	variable ${dlg}::Vars
+	if {!$Vars(open)} { return -1 }
 
 	lassign [::scidb::crosstable::get playerId $Vars(tableId) $Vars(viewId) $rank] gameIndex side
 	set playerKey [::scidb::db::get playerKey $Vars(base) $Vars(variant) $gameIndex $side]
@@ -1106,6 +1110,7 @@ proc NodeHandler {node} {
 
 proc MouseEnter {dlg nodes} {
 	variable ${dlg}::Vars
+	if {!$Vars(open)} { return }
 	variable Options
 
 	HandleEnterLeave $nodes EnterNode
@@ -1257,6 +1262,7 @@ proc Mouse1Down {dlg nodes} {
 
 proc Mouse2Down {dlg nodes} {
 	variable ${dlg}::Vars
+	if {!$Vars(open)} { return }
 
 	foreach node $nodes {
 		set gameIndex [$node attribute -default {} game]
@@ -1292,6 +1298,7 @@ proc Mouse2Up {dlg nodes} {
 proc Mouse3Down {dlg nodes} {
 	variable Popup_
 	variable ${dlg}::Vars
+	if {!$Vars(open)} { return }
 
 	set rank {}
 	set gameIndex {}

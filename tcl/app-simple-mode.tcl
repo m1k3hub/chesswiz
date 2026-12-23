@@ -51,8 +51,10 @@ proc ::simplemode::enabled? {} {
 
 
 proc ::simplemode::menuLabel {} {
-	variable mc
-	return [expr {[enabled?] ? $mc::MenuClassic : $mc::MenuSimple}]
+	if {[llength [info commands ::menu::MC]]} {
+		return [::menu::MC [expr {[enabled?] ? "ClassicMode" : "SimpleMode"}]]
+	}
+	return [expr {[enabled?] ? $::simplemode::mc::MenuClassic : $::simplemode::mc::MenuSimple}]
 }
 
 

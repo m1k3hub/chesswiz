@@ -31,6 +31,13 @@ tcltest::test secondary-browser-size {native browser resize changes the actual b
     set large [::scidb::test::secondary::call browser.size position $position mode +5]
     set maximum [::scidb::test::secondary::call browser.size position $position mode max]
     set reduced [::scidb::test::secondary::call browser.size position $position mode -5]
+    set dialog [winfo toplevel $vars(board)]
+    event generate $vars(header) <Configure>
+    set pending $vars(afterid2)
+    if {$pending eq ""} {error "header resize was not scheduled"}
+    destroy $dialog
+    if {$pending in [after info]} {error "closed browser still has a scheduled resize"}
+    update
     list [expr {$large>$small}] [expr {$maximum>=$large}] [expr {$reduced<$maximum}] \
         [string match error:* [::knowledge::RunAction browser.size {position 999 mode min}]]
 } -cleanup {

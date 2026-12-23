@@ -1144,6 +1144,14 @@ proc ::application::assistant::CheckArgs_board3d_control {cargs} {
 }
 
 proc ::application::assistant::CheckArgs_configure_ui {cargs} {
+	# Match the registry's boolean normalization. An omitted option must
+	# remain distinct from an explicit request to turn it off.
+	foreach key {dark_mode flip_board} {
+		if {![dict exists $cargs $key]} { continue }
+		set value [dict get $cargs $key]
+		if {![string is boolean -strict $value]} { error "$key must be a boolean" }
+		dict set cargs $key [string is true -strict $value]
+	}
 	return [dict create dark_mode [OptArg $cargs dark_mode ""] theme [OptArg $cargs theme ""] flip_board [OptArg $cargs flip_board ""] font_delta [OptArg $cargs font_delta ""]]
 }
 

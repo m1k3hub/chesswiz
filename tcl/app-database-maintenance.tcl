@@ -112,7 +112,9 @@ if {[llength [info commands ::mc::addDefaultReset]]} {
 }
 
 proc MaintenanceDialogName {file} {
-	return .maintenance_[string map {: _ . _ / _ " " _} $file]
+	# The window path also prefixes a glob used to clear ReportData. Keep
+	# every filename distinct and leave no glob or Tk metacharacters in it.
+	return .maintenance_[binary encode hex [encoding convertto utf-8 $file]]
 }
 
 

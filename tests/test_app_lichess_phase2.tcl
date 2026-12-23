@@ -329,11 +329,11 @@ proc ::scidb::test::lichess2::Stub {} {
 	}
 
 	# Studies
-	proc ::lichess::api::studiesOf {user cmd} {
+	proc ::lichess::api::studiesOf {user cmd {bearer {}}} {
 		lappend ::scidb::test::lichess2::calls [list studiesOf $user]
 		set ::scidb::test::lichess2::studiesOfCmd $cmd
 	}
-	proc ::lichess::api::studyCreate {name visibility cmd} {
+	proc ::lichess::api::studyCreate {name visibility cmd {bearer {}}} {
 		lappend ::scidb::test::lichess2::calls [list studyCreate $name $visibility]
 		set ::scidb::test::lichess2::studyCreateCmd $cmd
 	}
@@ -652,7 +652,7 @@ tcltest::test lichess-phase2-puzzles {daily/next/by-id fetch, interactive solvin
 		$::scidb::test::lichess2::calls
 } -cleanup {
 	::scidb::test::lichess2::Unstub
-} -result {1 r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R 1 b5c6 1 solved 0 wrong 1 {Last 30 days: 50 puzzles, 41 first-try wins, performance 1820} puz001 1 https://lichess.org/racer/race77 {puzzleDaily {puzzleBatchSolved mix {{id puz001 win 1 rated 1}}} {puzzle puz002} {puzzleBatchSolved mix {{id puz002 win 0 rated 1}}} {puzzleDashboard 30} {puzzleActivity 10} {puzzleNext mateIn1 normal} {puzzleBatchSolved mateIn1 {{id puz002 win 1 rated 1}}} {puzzleNext mateIn1 normal} puzzleRace {OpenBrowser https://lichess.org/racer/race77}}}
+} -result {1 r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R 1 b5c6 1 solved 0 solving 1 {Last 30 days: 50 puzzles, 41 first-try wins, performance 1820} puz001 1 https://lichess.org/racer/race77 {puzzleDaily {puzzleBatchSolved mix {{id puz001 win 1 rated 1}}} {puzzle puz002} {puzzleBatchSolved mix {{id puz002 win 0 rated 1}}} {puzzleDashboard 30} {puzzleActivity 10} {puzzleNext mateIn1 normal} {puzzleBatchSolved mateIn1 {{id puz002 win 1 rated 1}}} {puzzleNext mateIn1 normal} puzzleRace {OpenBrowser https://lichess.org/racer/race77}}}
 
 # ----------------------------------------------------------------------
 # 5. Game panel & lobby extras in ::lichess (correspondence/variant seek,

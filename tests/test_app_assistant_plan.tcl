@@ -153,6 +153,9 @@ proc ::scidb::test::plan::isolated {body} {
 	variable DialogAt ""
 	variable LaterAt ""
 
+	# Test deterministic receipts and the hard stop in bounded mode.
+	set strict $::application::assistant::StrictBounds
+	set ::application::assistant::StrictBounds 1
 	set routeMode $::application::assistant::RouteMode
 	set route [array get ::application::assistant::Priv]
 	set bulk $::action::BulkHook
@@ -178,6 +181,7 @@ proc ::scidb::test::plan::isolated {body} {
 
 	::scidb::test::plan::uninstall
 	::scidb::test::plan::cleanupRegistry
+	set ::application::assistant::StrictBounds $strict
 	set ::application::assistant::RouteMode $routeMode
 	array set ::application::assistant::Priv $route
 	set ::action::BulkHook $bulk
@@ -358,7 +362,7 @@ tcltest::test plan-too-many-rounds {the round limit stops with a plain message} 
 		::scidb::test::plan::forget test.plan.again
 		set result
 	}
-} -result {1 8 8 1}
+} -result {1 25 25 1}
 
 tcltest::test plan-withdrawn-window-does-not-pause {a hidden utility window cannot park the next tool} -body {
 	set before [::application::assistant::PlanWindows]

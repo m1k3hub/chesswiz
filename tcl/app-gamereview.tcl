@@ -92,6 +92,7 @@ array set Priv {
 	running			0
 	cancel			0
 	runId			0
+	owner			{}
 	plies			{}
 	positions		{}
 	evals			{}
@@ -399,7 +400,20 @@ proc ::gamereview::running? {} {
 
 proc ::gamereview::retryActive? {} {
 	variable Priv
+	if {$Priv(retryActive) && ![CheckReviewGame]} { return 0 }
 	return $Priv(retryActive)
+}
+
+# Move keys repeat across games. Navigation and adding notes are fine, but a
+# replacement in the same editor slot must never inherit the previous review.
+proc ::gamereview::CheckReviewGame {} {
+	variable Priv
+	if {$Priv(owner) ne "" && ![catch {::ai::annotate::Owner} current]
+			&& $current eq $Priv(owner)} { return 1 }
+	if {$Priv(retryActive)} { StopRetry }
+	ClearBoardArrows
+	SetUiStatus "The game has changed. Review the current game before continuing." 0
+	return 0
 }
 
 
@@ -432,6 +446,7 @@ proc ::gamereview::analyzeHeadless {plies doneCmd args} {
 
 	array set opts {
 		-evalCmd     ""
+		-owner       {}
 		-movetime    0
 		-depth       0
 		-progressCmd {}
@@ -468,6 +483,7 @@ proc ::gamereview::analyzeHeadless {plies doneCmd args} {
 	}
 
 	incr Priv(runId)
+	set Priv(owner) $opts(-owner)
 	set Priv(running) 1
 	set Priv(cancel) 0
 	set Priv(plies) $plies
@@ -917,7 +933,7 @@ proc ::gamereview::StartLiveReview {} {
 	set Priv(selected) -1
 	RedrawGraph
 
-	set args [list -progressCmd [namespace code OnLiveProgress]]
+	set args [list -progressCmd [namespace code OnLiveProgress] -owner [::ai::annotate::Owner]]
 	if {$Priv(evalCmd) ne ""} { lappend args -evalCmd $Priv(evalCmd) }
 	analyzeHeadless $plies [namespace code OnLiveDone] {*}$args
 }
@@ -1171,6 +1187,7 @@ proc ::gamereview::OnGraphClick {x} {
 proc ::gamereview::SelectPly {plyIdx {jumpBoard 1}} {
 	variable Priv
 	if {$plyIdx < 0 || $plyIdx >= [llength $Priv(results)]} { return }
+	if {$jumpBoard && ![CheckReviewGame]} { return }
 	set Priv(selected) $plyIdx
 	set row [lindex $Priv(results) $plyIdx]
 
@@ -1287,6 +1304,7 @@ proc ::gamereview::StartRetry {} {
 	variable mc
 
 	if {$Priv(running)} { return }
+	if {[llength $Priv(results)] && ![CheckReviewGame]} { return }
 	set list [FilteredMistakeIndices 1]
 	if {![llength $list]} { set list [FilteredMistakeIndices 0] }
 	if {![llength $list]} {
@@ -1408,7 +1426,7 @@ proc ::gamereview::onRetryMove {san} {
 
 proc ::gamereview::RetryHint {} {
 	variable Priv
-	if {!$Priv(retryActive)} { return }
+	if {![retryActive?]} { return }
 	set plyIdx [lindex $Priv(retryList) $Priv(retryPos)]
 	set row [lindex $Priv(results) $plyIdx]
 	set bestUci [dict get $row bestMove]
@@ -1444,7 +1462,7 @@ proc ::gamereview::ClearRetryHint {} {
 
 proc ::gamereview::RetryShowBest {} {
 	variable Priv
-	if {!$Priv(retryActive)} { return }
+	if {![retryActive?]} { return }
 	set plyIdx [lindex $Priv(retryList) $Priv(retryPos)]
 	set row [lindex $Priv(results) $plyIdx]
 	ShowBestArrow [dict get $row bestMove]
@@ -1456,7 +1474,7 @@ proc ::gamereview::RetryShowBest {} {
 
 proc ::gamereview::RetryNext {} {
 	variable Priv
-	if {!$Priv(retryActive)} { return }
+	if {![retryActive?]} { return }
 	LoadRetryItem [expr {$Priv(retryPos) + 1}]
 }
 
@@ -1479,7 +1497,7 @@ proc ::gamereview::StopRetry {} {
 
 proc ::gamereview::OnAnnotateGame {} {
 	variable Priv
-	if {![llength $Priv(results)]} { return }
+	if {![llength $Priv(results)] || ![CheckReviewGame]} { return }
 	set savedKey ""
 	catch { set savedKey [::scidb::game::position key] }
 	array set nagCode {! {$1} ? {$2} !! {$3} ?? {$4} !? {$5} ?! {$6}}
@@ -1492,7 +1510,10 @@ proc ::gamereview::OnAnnotateGame {} {
 		set nag [badgeSymbol $cls]
 		set didWrite 0
 		if {[info exists nagCode($nag)]} {
-			if {![catch { ::scidb::game::update annotation $key $nagCode($nag) }]} {
+			if {![catch {
+				set existing [join [::scidb::game::query annotation]]
+				::scidb::game::update annotation $key [::ai::annotate::mergeNags $existing $nagCode($nag)]
+			}]} {
 				set didWrite 1
 			}
 		}
@@ -1511,6 +1532,7 @@ proc ::gamereview::OnAnnotateGame {} {
 
 proc ::gamereview::OnShareCard {} {
 	variable Priv
+	if {[llength $Priv(results)] && ![CheckReviewGame]} { return }
 	if {[llength [info commands ::share::exportCurrentGame]]} {
 		set path [::share::exportCurrentGame $Priv(dialog) $Priv(results) $Priv(summary)]
 		if {$path ne ""} {
@@ -1522,6 +1544,7 @@ proc ::gamereview::OnShareCard {} {
 
 proc ::gamereview::OnPublishCard {} {
 	variable Priv
+	if {[llength $Priv(results)] && ![CheckReviewGame]} { return }
 	if {[llength [info commands ::share::publishCurrentGame]]} {
 		SetUiStatus "Publishing shareable Game Card\u2026" 100
 		::share::publishCurrentGame $Priv(dialog) $Priv(results) $Priv(summary) \
@@ -1543,6 +1566,7 @@ proc ::gamereview::OnPublishCardDone {reply} {
 proc ::gamereview::OnAskAi {} {
 	variable Priv
 	if {$Priv(selected) < 0 || $Priv(selected) >= [llength $Priv(results)]} { return }
+	if {![CheckReviewGame]} { return }
 	set row [lindex $Priv(results) $Priv(selected)]
 	set prompt "Explain why [dict get $row moveNum] [dict get $row san] was a [badgeLabel [dict get $row classification]] instead of [dict get $row bestSan]."
 	if {[llength [info commands ::application::assistant::show]]} {
@@ -1556,6 +1580,7 @@ proc ::gamereview::OnAskAi {} {
 
 proc ::gamereview::OnCoachDrill {} {
 	variable Priv
+	if {[llength $Priv(results)] && ![CheckReviewGame]} { return }
 	if {[llength [info commands ::application::assistant::coach::startFromReview]]} {
 		::application::assistant::coach::startFromReview $Priv(side)
 	}
@@ -1564,6 +1589,7 @@ proc ::gamereview::OnCoachDrill {} {
 
 proc ::gamereview::OnPublishCoachCard {} {
 	variable Priv
+	if {[llength $Priv(results)] && ![CheckReviewGame]} { return }
 	if {[llength [info commands ::application::assistant::show]]} {
 		catch { ::application::assistant::show }
 	}

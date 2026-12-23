@@ -249,6 +249,8 @@ proc ::scidb::test::ctx::Expected {cid {section default}} {
 		# Round 5: the synthetic C3 object has no real game/site URL.
 		# URL visibility and dispatch are covered by test_app_menu_round5.
 		if {$cid eq "C3" && [string match {Open URL*} $line]} continue
+		# Downloads moved to the Assistant in 5bf59ed25.
+		if {$cid eq "C4" && $line eq "Download Games…"} continue
 		# Worker ruling: remove unimplemented leaves and their empty source
 		# group; the board's existing tablebase toggle is now a command.
 		# The frozen proposal remains untouched; dispatch-removed separately

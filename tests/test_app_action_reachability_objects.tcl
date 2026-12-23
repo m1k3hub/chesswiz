@@ -261,7 +261,10 @@ namespace eval ::scidb::test::objects {
         if {$id eq {c3.copy_game}} { ::scrolledtable::select $table [::scrolledtable::indexToRow $table 0] }
         if {$kind ni {column game}} { tool switch_tab {tab board} }
         if {$kind eq {column}} { dict set object table [::scrolledtable::table $table] }
-        if {$id eq {c2.strip.marks}} { ::scidb::game::update marks [::scidb::game::position key] full red 28 28 }
+        # The imported PGN already marks e4 red. Adding it again toggles it off.
+        if {$id eq {c2.strip.marks} && [::scidb::game::query marks] eq ""} {
+            error {expected a board mark on the fixture move before stripping}
+        }
         if {$id in {c2.promote_variation c2.remove_variation}} {
             ::scidb::game::go start
             ::scidb::game::go 4
@@ -605,6 +608,9 @@ namespace eval ::scidb::test::objects {
         }
         if {[string match c2.strip.* $id]} {
             set gameAfter [::scidb::game::toPGN [expr {[::scidb::game::query modified?] ? "modified" : "original"}]]
+            if {$id eq {c2.strip.marks} && [::scidb::game::query marks] ne ""} {
+                error {the selected move still has board marks after stripping}
+            }
             if {$gameBefore eq $gameAfter && $marksBefore eq [::scidb::game::query marks] && $infoBefore == [::scidb::game::count info]} { error "$id did not change the scratch game" }
             # Persist the modified scratch game; the protected control is never a sink.
             variable base

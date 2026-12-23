@@ -107,7 +107,10 @@ tcltest::test reg5-posted-detect-language {native Detect Language carries editor
  $m invoke $i
  update
  list $::comment::Vars(lang) [string trim [$::comment::Vars(widget:text:el).text get 1.0 end]]
-} -cleanup {catch {destroy .reg5comment};catch {destroy $::comment::Vars(dialog)}} -result {el {Καλή κίνηση}}
+} -cleanup {catch {destroy .reg5comment}} -result {el {Καλή κίνηση}}
+# The dialog was opened outside the test. Its cleanup must also run
+# when tcltest filters out the language check.
+destroy $::comment::Vars(dialog)
 }
 after 100 ::reg5effect::commentTest
 ::scidb::game::go 1
@@ -119,7 +122,7 @@ foreach {job required} {prepare opponent_brief review study_plan repertoire repe
   set ::application::ai::Settings(me) {Generated White}
   set result [::action::run run_job [dict create job $job name {Generated Black}]]
   puts [list JOB_EFFECT $job result $result]
-  expr {[string first $required $result] >= 0 && $::application::assistant::Priv(maxRounds) == 14}
+  expr {[string first $required $result] >= 0 && $::application::assistant::Priv(maxRounds) == 30}
  } -result 1
 }
 foreach pos [::game::usedPositions?] {::application::pgn::release $pos;::game::release $pos}

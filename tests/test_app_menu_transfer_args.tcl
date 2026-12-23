@@ -98,21 +98,24 @@ tcltest::test transfer-args-correspondence {real offline SOAP request and respon
     array set ::iccf::xfcc::Config $config
 } -result {1 42 1 1 0 4 0}
 
-tcltest::test transfer-args-download {file transport executes real fetch queue and PGN import; cancellation stops pending queue} -setup {
+tcltest::test transfer-args-download {loopback HTTP executes real fetch queue and PGN import; cancellation stops pending queue} -setup {
     ::scidb::test::actions::ready
-    set source [::scidb::test::actions::fixture]
+    set server [socket -server ::scidb::test::transferargs::accept -myaddr 127.0.0.1 0]
+    set source http://127.0.0.1:[lindex [fconfigure $server -sockname] end]/generated.pgn
     set base $::scidb::clipbaseName
     set before [::scidb::db::count games $base Normal]
 } -body {
     set ::menu::DownloadResult {}
-    ::application::download::run $base [list -source url -url file://$source] ::menu::DownloadDone
+    ::application::download::run $base [list -source url -url $source] ::menu::DownloadDone
     ::scidb::test::transferargs::until {!$::application::download::Priv(running) && $::menu::DownloadResult ne ""}
     set result $::menu::DownloadResult
     set count [::scidb::db::count games $base Normal]
-    ::application::download::run $base [list -source url -url file://$source] ::menu::DownloadDone
+    ::application::download::run $base [list -source url -url $source] ::menu::DownloadDone
     ::application::download::Close
     ::scidb::test::transferargs::until {!$::application::download::Priv(running)}
     list [dict get $result ok] [expr {$count>$before}] $::application::download::Priv(cancel) [winfo exists .application.__download__]
+} -cleanup {
+    close $server
 } -result {1 1 1 0}
 
 tcltest::test transfer-args-training {typed options reach real native candidate search and job state without a chooser} -setup {

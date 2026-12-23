@@ -156,7 +156,7 @@ proc nextGuess {args} {
 
 	::variation::hide
 
-	if {$Disabled} { return }
+	if {$Disabled || ![::scidb::game::query open?]} { return }
 	if {$Square(current) == -1} { return }
 	if {!$hilite(show-suggested)} { return }
 	if {$Square(selected) != -1} { return }
@@ -195,7 +195,7 @@ proc enterSquare {{square {}}} {
 	variable Disabled
 	variable Drop
 
-	if {$Disabled} { return }
+	if {$Disabled || ![::scidb::game::query open?]} { return }
 
 	if {[string length $square]} {
 		set Square(current) $square
@@ -289,7 +289,7 @@ proc pressSquare {square state} {
 	if {$Disabled && !$Lock && !($state & 4)} {
 		set Disabled 0
 	}
-	if {$Disabled} { return }
+	if {$Disabled || ![::scidb::game::query open?]} { return }
 
 	if {$Square(selected) == -1} {
 		set Square(selected) $square
@@ -337,6 +337,10 @@ proc releaseSquare {x y state} {
 		::board::diagram::finishDrag $board
 	}
 
+	if {![::scidb::game::query open?]} {
+		reset
+		return
+	}
 	::application::board::setCursor
 
 	# The first click on an own piece selects it and keeps it selected: the

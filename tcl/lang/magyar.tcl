@@ -3843,6 +3843,18 @@
 ::menu::mc::FocusZoomMenu "F\u00f3kusznagy\u00edt\u00e1s"
 ::menu::mc::MaintFixNames "J\u00e1t\u00e9kosnevek jav\u00edt\u00e1sa\u2026"
 ::menu::mc::NationalLists "Nemzeti / levelez\u00e9si list\u00e1k\u2026"
+::menu::mc::SimpleMode "Egyszer\u0171 m\u00f3d"
+::menu::mc::ClassicMode "Klasszikus m\u00f3d (kil\u00e9p\u00e9s az egyszer\u0171 m\u00f3db\u00f3l)"
+::menu::mc::MigrateFolder "Adatb\u00e1zismappa import\u00e1l\u00e1sa\u2026"
+::menu::mc::ExportGameCard "Interakt\u00edv j\u00e1tszmalap export\u00e1l\u00e1sa (HTML)\u2026"
+::menu::mc::MaintAutomate "Karbantart\u00e1s automatiz\u00e1l\u00e1sa\u2026"
+::menu::mc::VisualGameReview "J\u00e1tszma vizu\u00e1lis \u00e1ttekint\u00e9se\u2026"
+::menu::mc::MyChessCheckup "Sakktud\u00e1som felm\u00e9r\u00e9se\u2026"
+::menu::mc::QuickSetup "Gyors be\u00e1ll\u00edt\u00e1s \u00e9s szinkroniz\u00e1l\u00e1s\u2026"
+::menu::mc::UpdateMasterDb "Mesterj\u00e1tszm\u00e1k adatb\u00e1zis\u00e1nak friss\u00edt\u00e9se (TWIC)\u2026"
+::menu::mc::AutomationCenter "Automatiz\u00e1l\u00e1si k\u00f6zpont\u2026"
+::menu::mc::CopyDiagnostics "Diagnosztikai adatok m\u00e1sol\u00e1sa"
+::menu::mc::CheckUpdates "Friss\u00edt\u00e9sek keres\u00e9se\u2026"
 
 # vi:set ts=8 sw=8:
 

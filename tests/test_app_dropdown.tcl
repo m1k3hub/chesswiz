@@ -26,7 +26,26 @@ proc ::scidb::test::dd::FixtureBody {} {
 			if {[string match "MENU *" $line]} { set started 1 } else { continue }
 		}
 		if {[tk windowingsystem] eq "aqua"} {set line [string map {Ctrl+ Cmd+} $line]}
+		# Apply the shipped additions to the frozen proposal. Compare every
+		# posted row, including separators, without consulting the live menu.
+		switch -exact -- $line {
+			{  ENTRY Download Games…} {
+				lappend body {  ENTRY Quick Setup and Sync…} {  ENTRY Update Master Database (TWIC)…}
+				continue
+			}
+			{  ENTRY Assistant} { lappend body {  ENTRY Automation Center…} }
+			{  ENTRY Full-Screen F11} { lappend body {  ENTRY Simple Mode} }
+		}
 		lappend body $line
+		switch -exact -- $line {
+			{      ENTRY Games from another database…} {
+				lappend body {  ENTRY Import Database Folder…} {  ENTRY Export Interactive Game Card (HTML)…}
+			}
+			{    SUBMENU Maintenance} { lappend body {      ENTRY Automate maintenance…} }
+			{  ENTRY Compare Engines…} { lappend body {  ENTRY Visual Game Review…} }
+			{MENU Training} { lappend body {  ENTRY My Chess Checkup…} {  SEP} }
+			{  ENTRY Feature Request} { lappend body {  ENTRY Copy Diagnostic Info} {  ENTRY Check for Updates…} }
+		}
 	}
 	while {[llength $body] && [lindex $body end] eq ""} {
 		set body [lrange $body 0 end-1]

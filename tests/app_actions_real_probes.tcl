@@ -50,7 +50,7 @@ foreach name [dict keys $::application::assistant::Actions] {
         set ::application::ai::Config(provider) stub
         ::ai::provider::configure -name stub -chatResponses {}
         set args [::scidb::test::actions::prepareReal $name $args]
-        if {$name in {download_games update_player_data}} {
+        if {$name in {download_games update_player_data import_lichess_study search_tournaments}} {
             ::scidb::test::actions::stubDownload
         }
         puts "PROBE handler $name $args"; flush stdout
@@ -65,9 +65,15 @@ foreach name [dict keys $::application::assistant::Actions] {
         } elseif {[string match "error:*" $reply]} {
             error $reply
         }
+        if {$name eq "book_moves" && ![string match *e4* $reply]} {error "missing book move: $reply"}
         ::scidb::test::actions::assertReal $name
         return 1
     }} $name] -cleanup {
+        if {$name eq "open_book" && $::application::assistant::ActiveBookHandle ne ""} {
+            ::scidb::book::close $::application::assistant::ActiveBookHandle
+            set ::application::assistant::ActiveBookHandle ""
+            set ::application::assistant::ActiveBookPath ""
+        }
         foreach number [::application::analysis::Running] {
             if {$number ni $runningBefore} { ::application::analysis::stopEngine $number }
         }

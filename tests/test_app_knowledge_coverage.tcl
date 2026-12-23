@@ -88,6 +88,16 @@ namespace eval ::scidb::test::kcover {
             catch { destroy $menu }
         }
         destroy .kcov
+        foreach job [after info] {
+            if {[lindex [after info $job] 0] eq {.kcov.t xview moveto 0.0}} {
+                error "scroll still scheduled on a destroyed table"
+            }
+        }
+        ::table::table .kcov
+        update idletasks
+        ::table::addcol .kcov date -text Date
+        destroy .kcov
+        update idletasks
         return $rows
     }
 
@@ -283,6 +293,9 @@ inventory-coverage-sources: ; @echo $(SOURCES)} inventory-coverage-sources]
                 lappend unmapped [list inventory $row {source identity drift}]
             }
             lappend literalRows $feature
+            # Internet downloads moved from both legacy dialogs to the
+            # assistant. Audit the current handler and its argument schema.
+            if {[regexp {^(menu\.tools\.download|c4\.download_games)$} $id]} {set id download_games}
             if {$id eq ""} {
                 lappend unmapped [list inventory $row $source:$oldLine $feature]
             } elseif {$id eq "not-reachable"} {

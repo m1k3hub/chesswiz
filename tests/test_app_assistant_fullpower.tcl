@@ -108,6 +108,24 @@ tcltest::test fullpower-preserves-helpful-alternatives {Full-power Finish preser
 	array set ::application::assistant::Priv $savedPriv
 } -result {1 1}
 
+tcltest::test fullpower-completed-action {a bare refusal cannot erase a completed action} -setup {
+	set savedPriv [array get ::application::assistant::Priv]
+	set savedStrict $::application::assistant::StrictBounds
+	set ::application::assistant::StrictBounds 0
+} -body {
+	array set ::application::assistant::Priv {
+		observer {} turnRefusal {} turnResults {{Board flipped}} turnFactResults {}
+		internalReplies {} resultFacts {} lastFacts {} prohibitedAnalysis 0 turnTools 1
+		lastRequest {flip board} messages {{role user content {flip board}}}
+	}
+	::application::assistant::Finish {ok 1 message {content {Chesswiz cannot do that.}}} 1
+	dict get [lindex $::application::assistant::Priv(messages) end] content
+} -cleanup {
+	set ::application::assistant::StrictBounds $savedStrict
+	array unset ::application::assistant::Priv
+	array set ::application::assistant::Priv $savedPriv
+} -result {Board flipped}
+
 tcltest::test fullpower-preserves-llm-prose-after-tool {Full-power Finish keeps model coaching summary instead of replacing with raw quoted tool dump} -setup {
 	set savedPriv [array get ::application::assistant::Priv]
 	set savedStrict $::application::assistant::StrictBounds

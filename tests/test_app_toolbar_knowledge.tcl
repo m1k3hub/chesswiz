@@ -70,6 +70,10 @@ proc ::toolbarKnowledge::implementationTerms {text} {
  return $found
 }
 tcltest::test knowledge-plain-words-guard {all purposes and use cases avoid implementation vocabulary} -body {
+ set f [open [file join $::scidb::test::app::rootDir share knowledge README.txt]]
+ try {
+  if {![regexp {Actions: ([0-9]+)} [read $f] -> shipped]} { error "Missing action count" }
+ } finally { close $f }
  set bad {}
  set checked 0
  foreach id [::knowledge::PackIds] {
@@ -81,9 +85,8 @@ tcltest::test knowledge-plain-words-guard {all purposes and use cases avoid impl
   }
  }
  puts "KNOWLEDGE_PLAIN_FIELDS $checked"
- list $checked $bad
-# 811 exposed actions (including TD P2, player-data, board Media, and recent-item opens), three fields each.
-} -result {2457 {}}
+ list [expr {$shipped > 0 && $checked == 3 * $shipped}] $bad
+} -result {1 {}}
 tcltest::test knowledge-plain-words-canary {implementation terms in future descriptions fail the guard} -body {
  ::toolbarKnowledge::implementationTerms {Configure a native widget by path and callback in the Tcl registry handler.}
 } -result {native widget path callback tcl registry handler}

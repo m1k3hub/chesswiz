@@ -174,14 +174,18 @@ tcltest::test gap003-beside-3d-board {playing dialogs clear the embedded 3D boar
 	::layoutGaps::settle 500
 } -body {
 	set view $::application::board::Vars(3dwin)
-	set rect [list [winfo rootx $view] [winfo rooty $view] \
-		[winfo width $view] [winfo height $view]]
 	::tactics::open .application
 	::scidb::test::wait::until {[winfo ismapped .tactics]}
 	::layoutGaps::settle 600
+	# Opening Tactics reserves space and can resize the embedded board.
+	# Compare the two visible rectangles from the same layout pass.
+	if {![winfo viewable $view]} { error "3D board hidden by Tactics" }
+	set rect [list [winfo rootx $view] [winfo rooty $view] \
+		[winfo width $view] [winfo height $view]]
 	set overlap [::layoutGaps::overlap [::layoutGaps::frame .tactics] $rect]
 	wm geometry .application 1500x920+260+80
 	::layoutGaps::settle 900
+	if {![winfo viewable $view]} { error "3D board hidden after resize" }
 	set rect2 [list [winfo rootx $view] [winfo rooty $view] \
 		[winfo width $view] [winfo height $view]]
 	set overlap2 [::layoutGaps::overlap [::layoutGaps::frame .tactics] $rect2]

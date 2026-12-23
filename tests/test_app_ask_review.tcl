@@ -20,6 +20,7 @@ tcltest::test review-async-error-and-global-gate {deferred failure stops the pla
         set savedHook $::action::ConfirmHook
         set ::action::ConfirmHook ::reviewNo
         set ::application::assistant::Priv(reqconfirm) ::scidb::test::plan::confirm
+        set ::application::assistant::Priv(busy) 1
         set ::application::assistant::Priv(maxRounds) 0
         ::application::assistant::RunPlan 0 [::scidb::test::plan::calls {test.plan.slow test.plan.next}]
         set gate $::action::PlanGate
@@ -73,6 +74,7 @@ tcltest::test review-plan-debug-script {plan approval discloses the full Tcl scr
         set ::reviewEvalDone 0
         set ::application::assistant::Priv(debug) 1
         set ::application::assistant::Priv(reqconfirm) ::scidb::test::plan::confirm
+        set ::application::assistant::Priv(busy) 1
         set ::application::assistant::Priv(maxRounds) 0
         ::scidb::test::plan::action test.plan.next next {}
         set evalCall [dict create function [dict create name eval_tcl arguments [dict create script {set ::reviewEvalDone 1}]]]
@@ -179,6 +181,7 @@ tcltest::test review-async-declined {a deferred decline skips dependent calls an
         ::scidb::test::plan::action test.plan.slow slow [dict create handler ::reviewLater]
         ::scidb::test::plan::action test.plan.next next [dict create handler ::reviewEffect confirm 1]
         set ::application::assistant::Priv(reqconfirm) ::scidb::test::plan::confirm
+        set ::application::assistant::Priv(busy) 1
         set ::application::assistant::Priv(maxRounds) 0
         ::application::assistant::RunPlan 0 [::scidb::test::plan::calls {test.plan.slow test.plan.next}]
         ::application::assistant::Resolve $::reviewToken declined
@@ -192,6 +195,7 @@ tcltest::test review-async-dialog {deferred success waits for its dialog before 
         set ::reviewEffects {}
         ::scidb::test::plan::action test.plan.slow slow [dict create handler ::reviewLater ends-in-dialog 1]
         ::scidb::test::plan::action test.plan.next next [dict create handler ::reviewEffect]
+        set ::application::assistant::Priv(busy) 1
         set ::application::assistant::Priv(maxRounds) 0
         ::application::assistant::RunPlan 0 [::scidb::test::plan::calls {test.plan.slow test.plan.next}]
         toplevel .reviewDialog
@@ -220,6 +224,7 @@ tcltest::test review-plan-concrete-args {confirmation shows the checked target a
             handler {apply {{argsDict} {set ::reviewTarget [dict get $argsDict target]; return ok}}}]
         ::scidb::test::plan::action test.plan.next next {}
         set ::application::assistant::Priv(reqconfirm) ::scidb::test::plan::confirm
+        set ::application::assistant::Priv(busy) 1
         set ::application::assistant::Priv(maxRounds) 0
         set call [dict create function [dict create name test.plan.target arguments [dict create target raw]]]
         ::application::assistant::RunPlan 0 [list $call [::scidb::test::plan::call test.plan.next]]

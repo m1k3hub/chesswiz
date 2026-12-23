@@ -3851,6 +3851,18 @@
 ::menu::mc::FocusZoomMenu "Fokuszoom"
 ::menu::mc::MaintFixNames "R\u00e4tta spelarnamn\u2026"
 ::menu::mc::NationalLists "Nationella listor / korrespondenslistor\u2026"
+::menu::mc::SimpleMode "Enkelt l\u00e4ge"
+::menu::mc::ClassicMode "Klassiskt l\u00e4ge (avsluta enkelt l\u00e4ge)"
+::menu::mc::MigrateFolder "Importera databasmapp\u2026"
+::menu::mc::ExportGameCard "Exportera interaktivt partikort (HTML)\u2026"
+::menu::mc::MaintAutomate "Automatisera underh\u00e5ll\u2026"
+::menu::mc::VisualGameReview "Visuell partigenomg\u00e5ng\u2026"
+::menu::mc::MyChessCheckup "Min schackprofil och analys\u2026"
+::menu::mc::QuickSetup "Snabbinst\u00e4llning och synkronisering\u2026"
+::menu::mc::UpdateMasterDb "Uppdatera m\u00e4stardatabasen (TWIC)\u2026"
+::menu::mc::AutomationCenter "Automatiseringscenter\u2026"
+::menu::mc::CopyDiagnostics "Kopiera diagnostikinformation"
+::menu::mc::CheckUpdates "S\u00f6k efter uppdateringar\u2026"
 
 # vi:set ts=3 sw=3:
 

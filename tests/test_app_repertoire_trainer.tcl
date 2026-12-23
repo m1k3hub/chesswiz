@@ -325,7 +325,7 @@ proc ::scidb::test::rep::withStubClassifier {body} {
 	rename ::ai::systemone::evaluate ::scidb::test::rep::realEvaluate
 	rename ::ai::systemone::evaluateAsync ::scidb::test::rep::realEvaluateAsync
 
-	proc ::ai::systemone::evaluate {state questions} {
+	proc ::ai::systemone::evaluate {state questions args} {
 		incr ::scidb::test::rep::StubCalls
 		if {!$::scidb::test::rep::StubOk} { error "stubbed error" }
 		set out {}

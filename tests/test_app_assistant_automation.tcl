@@ -120,6 +120,10 @@ tcltest::test auto-configure-ui-and-undo {configure_ui flips board and assistant
 	::application::assistant::undo::clear
 	set origFlip [::application::board::rotated?]
 } -body {
+	set bad [::application::assistant::runTool configure_ui {flip_board sideways}]
+	if {![string match error:* $bad] || [::application::board::rotated?] != $origFlip} {
+		error "invalid orientation should leave the board unchanged"
+	}
 	set want [expr {!$origFlip}]
 	set r1 [::application::assistant::runTool configure_ui [dict create flip_board $want]]
 	set afterFlip [::application::board::rotated?]

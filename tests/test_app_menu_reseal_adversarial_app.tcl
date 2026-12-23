@@ -20,7 +20,7 @@ tcltest::test all-tools-unknown-key {every schema rejects invented argument befo
  }
  puts [list UNKNOWN_KEY count $count called $::audit::called bad $bad]
  list $count $::audit::called $bad
-} -result {95 0 {}}
+} -result {131 0 {}}
 # VS-reg3 all_tool_sweep: both public paths, including empty args specs.
 tcltest::test all-tools-malformed-both-paths {every tool rejects malformed and unknown arguments without invoking its handler} -body {
  set bad {}; set count 0
@@ -54,7 +54,7 @@ tcltest::test all-tools-malformed-both-paths {every tool rejects malformed and u
  }
  puts [list ALL_TOOL_MALFORMED count $count called $::audit::called bad $bad]
  list $count $::audit::called $bad
-} -result {760 0 {}}
+} -result {1048 0 {}}
 tcltest::test malformed-public-arguments {bad argument container returns error text without exception} -body {
  set bad {}
  set ::audit::called 0

@@ -17,7 +17,9 @@ proc ::reg6pv::hasSnapshot {number tree} {
 proc ::reg6pv::insert {id} {
  set pos [::game::new .application -variant Normal]
  ::application::pgn::select $pos
- ::scidb::game::import $pos {1. e4 e5 2. Nf3 Nc6 *} {} {} -encoding utf-8 -variation 0
+ # Add All skips continuations already in the game. Use the weak
+ # Damiano Defense so both leading engine replies are alternatives.
+ ::scidb::game::import $pos {1. e4 f6 2. Nf3 Nc6 *} {} {} -encoding utf-8 -variation 0
  ::scidb::game::go start
  ::scidb::game::go 1
  set reply [::action::run start_engine [dict create engine $::reg6pv::name lines 2 threads 1 hash 16]]

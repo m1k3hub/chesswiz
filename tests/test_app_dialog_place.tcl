@@ -3435,7 +3435,9 @@ tcltest::test dlg-v22-return-space {compact viewport restores natural size and T
     ::scidb::test::dlgplace::setupBoard
     ::scidb::test::dlgplace::loweredMinimum
 } -body {
-    wm geometry .application [::scidb::test::dlgplace::fitGeometry 800 600]
+    # At 800x600 the full form can fit beside the board. Use the same
+    # compact surface as dlg-038 before testing the transition back.
+    wm geometry .application [::scidb::test::dlgplace::fitGeometry 560 450]
     ::scidb::test::dlgplace::waitFor 700
     ::enginematch::open .application
     ::scidb::test::dlgplace::waitFor 700
@@ -3681,16 +3683,17 @@ tcltest::test dlg-033-focus-zoom-restore {leaving focus zoom restores the pre-zo
 # assertion fails.
 namespace eval ::scidb::test::dlgplace { variable relayouts 0 }
 proc ::scidb::test::dlgplace::wrapRelayout {} {
-    rename ::mediainset::Relayout ::scidb::test::dlgplace::realRelayout
+    # Keep the original procedure in its namespace so Shown and Layout resolve.
+    rename ::mediainset::Relayout ::mediainset::realRelayout
     proc ::mediainset::Relayout {} {
         if {[incr ::scidb::test::dlgplace::relayouts] > 40} {return}
-        tailcall ::scidb::test::dlgplace::realRelayout
+        tailcall ::mediainset::realRelayout
     }
 }
 proc ::scidb::test::dlgplace::unwrapRelayout {} {
-    if {[llength [info commands ::scidb::test::dlgplace::realRelayout]]} {
+    if {[llength [info commands ::mediainset::realRelayout]]} {
         rename ::mediainset::Relayout {}
-        rename ::scidb::test::dlgplace::realRelayout ::mediainset::Relayout
+        rename ::mediainset::realRelayout ::mediainset::Relayout
     }
 }
 tcltest::test dlg-033-zoom-squeeze {a playing dialog on a zoomed board pane settles and the video returns} -setup {

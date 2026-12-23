@@ -89,6 +89,36 @@ tcltest::test maintenance-batch-copy {real action, typed tags, exact extras, ver
 	::maintenanceTest::cleanup $src
 } -result {1 1 1 1 Training {} 1 1 1 {}}
 
+tcltest::test maintenance-distinct-reports {similarly named PGNs keep separate reports and copy destinations} -setup {
+	set src [::maintenanceTest::sample 2]
+	set first [file join $::maintenanceTest::dir {Club [A].pgn}]
+	set second [file join $::maintenanceTest::dir {Club_[A].pgn}]
+	foreach path [list $first $second] { file copy $src $path }
+} -body {
+	::application::database::openBase .application $first no -encoding utf-8
+	update
+	set a [::menu::Invoke menu.db.maintenance.automate]
+	::maintenanceTest::click $a.nb.automate.dedup
+	::application::database::openBase .application $second no -encoding utf-8
+	update
+	set b [::menu::Invoke menu.db.maintenance.automate]
+	update
+	set result [list [expr {$a ne $b}] [winfo ismapped $a] [winfo ismapped $b] \
+		[expr {[$b.nb.automate.out get] eq "[file rootname $second]-clean"}] \
+		[$b.nb.automate.dedup instate !selected]]
+	::maintenanceTest::click $b.actions.close
+	lappend result [winfo ismapped $a] [$a.nb.automate.dedup instate selected] \
+		[info exists ::application::database::ReportData($b,file)]
+	set b [::menu::Invoke menu.db.maintenance.automate]
+	update
+	lappend result [winfo ismapped $b] [grab current]
+} -cleanup {
+	foreach path [list $first $second] {
+		if {[::scidb::db::get open? $path]} { ::application::database::closeBase .application $path }
+	}
+	::maintenanceTest::cleanup $src
+} -result {1 1 1 1 1 1 1 0 1 {}}
+
 tcltest::test maintenance-batch-large {respond while scanning, cancel, refresh and close during row insertion} -setup {
 	set src [::maintenanceTest::sample 1500]
 } -body {

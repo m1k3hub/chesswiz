@@ -441,7 +441,7 @@ namespace eval ::scidb::test::actions {
         # and leave a stale Extent. Destroy that rebuilt leaf so the layout
         # load below recreates the fixed pane the captured layout describes.
         if {[catch {$twm leaf board} leaf] == 0 && [winfo exists $leaf]
-         && [catch {$twm get $leaf flat}] == 0
+         && [catch {$twm get $leaf flat absent} flat] == 0 && $flat ne "absent"
          && ![layoutHasAttr [dict get $state layout] board flat]} {
             catch {destroy $leaf}
             update
@@ -597,6 +597,12 @@ namespace eval ::scidb::test::actions {
         }]]
     }
 
+    # Shipped after the original assistant inventory was frozen.
+    variable ExtraTools {
+        coach_drill endgame_sparring model_game_finder publish_coach_card
+        repertoire_builder search_tournaments tournament_companion what_if
+    }
+
     proc sampleArgs {name} {
         variable Fen
         set path [fixture]
@@ -622,6 +628,25 @@ namespace eval ::scidb::test::actions {
         # Real, valid arguments, including cross-field constraints. Do not fill
         # optional properties with arbitrary strings: omitted means default.
         switch $name {
+            run_workflow { set result {workflow workspace_preset preset study} }
+            play_moves { set result {moves {1. e4 e5 2. Nf3}} }
+            annotate_move { set result {comment {Develop the knight.} nag !} }
+            manage_variation { set result {action strip_comments} }
+            edit_game_headers { set result {event {Generated Club Cup}} }
+            configure_ui { set result {flip_board true} }
+            repertoire_builder { set result {action stage moves {1. e4 e5 2. Nf3}} }
+            what_if { set result {moves e4 depth 6} }
+            import_lichess_study { set result {study abcdefgh} }
+            create_database { set result [list path [file join [file dirname $path] created.sci]] }
+            export_games_direct { set result [list filename [file join [file dirname $path] games.pgn]] }
+            td_export_trf { set result [list filename [file join [file dirname $path] event.trf]] }
+            open_book - book_moves {
+                # A Polyglot entry for e2-e4 from the initial position.
+                set book [file join [file dirname $path] probe.bin]
+                set f [open $book wb]
+                try { puts -nonewline $f [binary decode hex 463b96181691fc9c031c000700000000] } finally { close $f }
+                set result [list path $book]
+            }
             pane { set result {action dock pane board} }
             open_database - transcribe_media { set result [list path $path] }
             import_games { set result [list files [list $path]] }
@@ -666,6 +691,8 @@ namespace eval ::scidb::test::actions {
         save_working_set {error: the game list shows no games}
         tablebase {error: the tablebases cover at most 7 pieces; this position has 32}
         stop_engine {error: no engine is running}
+        coach_drill {error: load or play a game with at least one move before starting a blunder drill.}
+        publish_coach_card {error: load or play a game with at least one move before creating a Coach Share Card.}
     }
 
     # Product preconditions for isolated probes: only generated games and a
@@ -707,6 +734,16 @@ namespace eval ::scidb::test::actions {
                 set argv [dict replace $argv option $option value $value]
             }
             if {$name eq "start_engine"} { set argv [dict merge $argv {lines 1 threads 1 hash 16}] }
+        }
+        if {$name eq "td_enter_result"} {
+            # A one-player event gets an automatic bye and has no editable board.
+            foreach {tool arguments} {
+                td_create_event {name {Generated Swiss} system swiss kind human rounds 3 players {Alice Bob Carol Dave}}
+                td_pair_round {round 1}
+            } {
+                set reply [::application::assistant::runTool $tool $arguments]
+                if {[string match error:* $reply]} { error $reply }
+            }
         }
         if {$name eq "clear_search"} {
             ::application::assistant::runTool search_games {player {Generated White} color black}

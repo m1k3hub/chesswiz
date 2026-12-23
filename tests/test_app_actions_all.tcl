@@ -1,9 +1,9 @@
 # ======================================================================
-# Scidb App Test — All 95 assistant actions (VAL-AI-001a)
+# Scidb App Test — All 131 assistant actions (VAL-AI-001a)
 # The later unsupported report-print alias was removed with its dead leaf;
 # the frozen baseline tools remain unchanged.
 # ======================================================================
-# Generated per-action test: for all 95 ai-exposed actions, a stubbed
+# Generated per-action test: for all 131 ai-exposed actions, a stubbed
 # model tool call with valid arguments reaches the stubbed handler after
 # predicates are checked; unavailable -> error: text saying why.
 # ======================================================================
@@ -84,13 +84,11 @@ proc ::scidb::test::actions_all::reach {name} {
 }
 
 # ----------------------------------------------------------------------
-# Test: All 95 actions are registered and callable. The two additions since
-# 08ba7f1bb are opening_line and engine_play (e7d35e98a); the frozen
-# additions list records them. Keep exact membership as well as the count.
+# Keep exact membership as well as the count.
 # ----------------------------------------------------------------------
-tcltest::test all-actions-count {exactly 95 assistant actions are registered} -body {
+tcltest::test all-actions-count {exactly 131 assistant actions are registered} -body {
 	set count [llength [dict keys $::application::assistant::Actions]]
-	expr {$count == 95}
+	expr {$count == 131}
 } -result 1
 
 tcltest::test all-actions-approved-names {the baseline and documented additions name exactly the shipped tools} -body {
@@ -121,6 +119,7 @@ tcltest::test all-actions-approved-names {the baseline and documented additions 
 		lappend expected [lindex $line 0]
 	}
 	close $f
+	lappend expected {*}$::scidb::test::actions::ExtraTools
 	set actual [lsort [dict keys $::application::assistant::Actions]]
 	puts "ASSISTANT_TOOLS baseline=[llength $tools] expected=[llength $expected] actual=[llength $actual] metadata=[llength $metadataNames] mismatches=$metadataMismatches"
 	expr {$actual eq [lsort $expected] && [llength [lsort -unique $metadataNames]] == 6
@@ -165,7 +164,7 @@ tcltest::test all-actions-runnable-through-assistant {every action reaches its h
 } -cleanup {
     set ::engine::Engines $savedEngines
     file delete -force $::scidb::test::actions::Dir
-} -result 95
+} -result 131
 
 # Individually selectable legs for timeout 30 process isolation.
 foreach name [dict keys $::application::assistant::Actions] {

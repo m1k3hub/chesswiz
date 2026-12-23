@@ -190,6 +190,10 @@ tcltest::test mapping-dropdown-old-to-new {every moved drop-down entry has a rea
 	set gaps {}
 	foreach row [::scidb::test::map::Rows] {
 		lassign $row old top leaf
+		# The original proposal predates the dedicated TWIC updater.
+		if {$top eq "Tools" && $leaf eq "Download Games..."} {
+			set leaf "Update Master Database (TWIC)…"
+		}
 		lassign [::scidb::test::map::Resolve $actions $tree $top $leaf] status id detail
 		dict incr counts $status
 		if {$status eq "gap"} { lappend gaps [list $old $top $leaf] }

@@ -26,8 +26,8 @@ package require Tcl 8.5
 namespace eval migrate {
 
 namespace eval mc {
-	set Title			"Migrate ChessBase & PGN Databases"
-	set Subtitle		"Scan a folder for ChessBase (.cbh/.cbv), Scid (.si4/.si3/.sci), or PGN files and bring them into Chesswiz."
+	set Title			"Import Database Folder"
+	set Subtitle		"Scan a folder for CBH, CBV, SI4, SI3, SCI or PGN files to import into Chesswiz."
 	set FolderLabel		"Source folder:"
 	set BrowseBtn		"Browse\u2026"
 	set ScanBtn			"Scan Folder"
@@ -87,8 +87,8 @@ proc ::migrate::classifyFile {path} {
 	} else {
 		set ext [string tolower [file extension $tail]]
 		switch -- $ext {
-			.cbh { set kind "ChessBase" }
-			.cbv { set kind "ChessBase Archive" }
+			.cbh { set kind "CBH" }
+			.cbv { set kind "CBV archive" }
 			.si4 { set kind "Scid 4" }
 			.si3 { set kind "Scid 3" }
 			.sci { set kind "Chesswiz / Scidb" }
@@ -507,7 +507,7 @@ proc ::migrate::open {parent args} {
 
 proc ::migrate::OnBrowse {} {
 	variable Priv
-	set d [tk_chooseDirectory -parent $Priv(dialog) -title "Choose ChessBase / PGN Folder" -mustexist 1]
+	set d [tk_chooseDirectory -parent $Priv(dialog) -title "Choose Database Folder" -mustexist 1]
 	if {$d ne ""} {
 		set Priv(sourceDir) $d
 		OnScan

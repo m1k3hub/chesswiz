@@ -114,6 +114,12 @@ namespace eval ::capability {
 		brief {opponent_brief menu.training.brief}
 		chooseengine {menu.analysis.review_engine}
 		download {download_games search_tournaments}
+		onboarding {menu.tools.onboarding}
+		gamereview {menu.analysis.game_review}
+		simplemode {menu.view.simple_mode}
+		checkup {menu.training.checkup}
+		migrate {menu.file.migrate menu.tools.update_master}
+		share {menu.file.share_card menu.help.copy_diagnostics menu.help.check_updates}
 		embed3d {view.board3d.embed}
 		endtrainer {menu.training.endgame}
 		enginematch {menu.training.engine_match}

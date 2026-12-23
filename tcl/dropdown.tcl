@@ -237,8 +237,8 @@ set NationalLists "National / correspondence lists…"
 	set OpeningBookEditor			"Book Editor…"
 	set CorrespondenceGames			"Correspondence Games…"
 	set ICCFSettings					"ICCF Settings…"
-	set QuickSetup						"Quick Setup & Sync…"
-	set MigrateFolder					"Migrate ChessBase / PGN Folder…"
+	set QuickSetup						"Quick Setup and Sync…"
+	set MigrateFolder					"Import Database Folder…"
 	set UpdateMasterDb					"Update Master Database (TWIC)…"
 	set ExportGameCard					"Export Interactive Game Card (HTML)…"
 	set CheckUpdates					"Check for Updates…"
@@ -262,6 +262,7 @@ set NationalLists "National / correspondence lists…"
 	set VisualGameReview			"Visual Game Review…"
 	set MyChessCheckup				"My Chess Checkup…"
 	set SimpleMode					"Simple Mode"
+	set ClassicMode					"Classic Mode (Exit Simple Mode)"
 	set ChooseReviewEngine			"Choose Engine for Review…"
 	set AnalyzePosition				"Analyze This Position"
 	set Explain							"Explain"
@@ -970,7 +971,7 @@ proc ::menu::RegisterNodes {node order top} {
 			set id [lindex $node 1]
 			set labelName [lindex $node 2]
 			set accel [lindex $node 3]
-			Register $id [MC $labelName] $accel "" ""
+			Register $id [MC $labelName] $accel [lindex $node 5] "" $order
 		}
 		cascade {
 			set children [lindex $node 3]
@@ -1399,10 +1400,9 @@ proc ::menu::NodesHaveRows {nodes} {
 	foreach node $nodes {
 		switch -- [lindex $node 0] {
 			sep { continue }
-			cmd {
+			cmd - toggle {
 				if {[dict get [state [lindex $node 1]] visible]} { return 1 }
 			}
-			toggle { return 1 }
 			cascade {
 				set labelName [lindex $node 1]
 				set children [lindex $node 3]
@@ -1519,7 +1519,7 @@ proc ::menu::FillNodes {nodes menu level} {
 				if {!$lastSep} { $menu add separator; set lastSep 1 }
 				continue
 			}
-			cmd {
+			cmd - toggle {
 				set id [lindex $node 1]
 				# skip hidden entries, but never in dump mode
 				if {!$DropdownForceAll} {
@@ -1527,23 +1527,17 @@ proc ::menu::FillNodes {nodes menu level} {
 					if {![dict get $st visible]} { continue }
 				}
 				set accel [Accel $id]
-				lassign [AmpText [Label $id]] text ul
+				set label [Label $id]
+				if {$kind eq "toggle" && !$DropdownForceAll} {
+					set label [uplevel #0 [lindex $node 4]]
+				}
+				lassign [AmpText $label] text ul
 				set opts [list -label $text -underline $ul]
 				if {$accel ne ""} { lappend opts -accelerator $accel }
 				if {!$DropdownForceAll} {
 					lappend opts -state [expr {[dict get $st enabled] ? "normal" : "disabled"}]
 				}
 				lappend opts -command [list ::action::run $id]
-				eval [list $menu add command] $opts
-				set lastSep 0
-			}
-			toggle {
-				set id [lindex $node 1]
-				set label [uplevel #0 [lindex $node 4]]
-				lassign [AmpText $label] text ul
-				set opts [list -label $text -underline $ul -command [list ::action::run $id]]
-				set accel [::menu::FormatAccel [lindex $node 3]]
-				if {$accel ne ""} { lappend opts -accelerator $accel }
 				eval [list $menu add command] $opts
 				set lastSep 0
 			}
@@ -2492,9 +2486,6 @@ proc ::menu::RegisterExtras {} {
 		dict set rec args [dict get $paste args]
 		dict set ::action::Registry menu.game.paste_clip $rec
 	}
-	# Engine toggle is posted from the static Analysis cascade as a toggle;
-	# RegisterNodes gives toggles no order, so give it one here.
-	Register menu.analysis.engine_toggle [MC StartStopEngine] "" "" "" "06.001"
 	# One row per pane, with the same label the posted row shows. The list is
 	# id -> label key, never a flat word list: "game list" is one label.
 	set order 890

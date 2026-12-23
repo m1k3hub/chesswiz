@@ -113,6 +113,12 @@ proc ::ai::provider::request {args} {
 	incr ::commandAccept::ProviderCalls
 	error "network disabled in acceptance test"
 }
+rename ::ai::provider::chatAsync ::commandAccept::realChat
+proc ::ai::provider::chatAsync {messages tools callback} {
+	incr ::commandAccept::ProviderCalls
+	set ::commandAccept::Question [dict get [lindex $messages end] content]
+	after 0 [list {*}$callback {ok 1 message {role assistant content {Which position?}}}]
+}
 
 trace add execution ::action::run enter ::commandAccept::traceRun
 
@@ -263,10 +269,13 @@ proc ::commandAccept::validSlotValues {row} {
 	}
 	# Pressing Enter on an unmatched full prose sentence runs no command; it is
 	# handed to the assistant as a question (one provider request).
-	::commandAccept::typeInAsk {Please explain the pawn structure and tell me who stands better here.}
+	set question {Please explain the strengths and weaknesses of an isolated queen pawn.}
+	::commandAccept::typeInAsk $question
 	::application::ask::Choose
-	list [llength $::commandAccept::Calls] $::commandAccept::ProviderCalls [llength $::application::ask::Priv(commands)]
-} -result {0 1 0}
+	update
+	list [llength $::commandAccept::Calls] $::commandAccept::ProviderCalls [llength $::application::ask::Priv(commands)] \
+		[expr {$::commandAccept::Question eq $question}] $::application::assistant::Priv(busy)
+} -result {0 1 0 1 0}
 
 ::tcltest::test command-accept-offline-execution {commands suggest and execute with network off and no model or classifier configured} -body {
 	set ::commandAccept::Calls {}
@@ -390,6 +399,8 @@ proc ::commandAccept::noop {args} {}
 trace remove execution ::action::run enter ::commandAccept::traceRun
 rename ::ai::provider::request {}
 rename ::commandAccept::realProviderRequest ::ai::provider::request
+rename ::ai::provider::chatAsync {}
+rename ::commandAccept::realChat ::ai::provider::chatAsync
 set ::engine::Engines $::commandAccept::SavedEngines
 foreach _pos [::game::usedPositions?] { catch { ::game::release $_pos } }
 catch { ::game::closeAll .application $::commandAccept::PgnPath Normal }

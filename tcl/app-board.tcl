@@ -662,6 +662,8 @@ proc ToggleAutoPlay {} {
 proc goto {step} {
 	variable Vars
 
+	if {![::scidb::game::query open?]} { return }
+
 	set Vars(select-var-is-pending) 0
 	::variation::hide
 	::move::cancelVariation
@@ -715,8 +717,7 @@ proc update {position cmd data promoted} {
 	set Vars(select-var-is-pending) 0
 	::board::diagram::clearMarks $board
 	UpdateSideToMove $Vars(widget:frame)
-	DrawMaterialValues $Vars(widget:frame)
-	DrawChecks $Vars(widget:frame)
+	DrawPositionDetails $Vars(widget:frame)
 	UpdateControls
 	::variation::hide 0
 	::move::cancelVariation
@@ -1811,8 +1812,7 @@ proc RebuildBoardNow {canv width height {force false}} {
 
 	BuildBoard $canv
 	ConfigureBoard $canv
-	DrawMaterialValues $canv
-	DrawChecks $canv
+	DrawPositionDetails $canv
 	variable RebuildCallbacks
 	ApplyReserve3D
 	variable NotifyingRebuild
@@ -1824,6 +1824,19 @@ proc RebuildBoardNow {canv width height {force false}} {
 			foreach callback $RebuildCallbacks { uplevel #0 $callback }
 		} finally { set NotifyingRebuild 0 }
 	}
+}
+
+
+# A queued resize or theme change may land after the editor released its
+# game. Keep the canvas usable until a new position arrives.
+proc DrawPositionDetails {canv} {
+	if {![::scidb::game::query open?]} {
+		$canv delete material
+		$canv itemconfigure checks -state hidden
+		return
+	}
+	DrawMaterialValues $canv
+	DrawChecks $canv
 }
 
 
@@ -2027,6 +2040,21 @@ proc ComputeLayout {canvWidth canvHeight {bordersize -1}} {
 	}
 
 	set height [expr {$height - 2*$Dim(offset)}]
+
+	# A narrow pane may have room for the minimum square size if we give
+	# up the empty left margin. Keep the full coordinate border and the
+	# material column, with at least one pixel at either edge. Three-check
+	# needs both margins for its check counters.
+	set floor [expr {8 * $MinimumReserveSquare}]
+	if {$Vars(layout) eq "Normal" && $layout(border) && $ReserveSide eq ""
+			&& $stmsize && $width < $floor && $height >= $floor} {
+		set available [expr {$canvWidth - 2*$Dim(borderthickness) - $Dim(stm) - 2}]
+		if {$available >= $floor + 2} {
+			set Dim(gap:x) [expr {min($Dim(gap:x), $available - $floor)}]
+			set decorationShift [expr {$Dim(stm) + $Dim(gap:x)}]
+			set width $floor
+		}
+	}
 
 	if {$Vars(layout) eq "Crazyhouse" && ($layout(border) || !$layout(coordinates))} {
 		set width [expr {$width - min($width, $height)/24}]
@@ -2437,8 +2465,7 @@ proc Rotate {canv} {
 		catch { ::board3d::syncOrientation [::board::diagram::rotated? $board] }
 	}
 	ConfigureBoard $canv
-	DrawMaterialValues $Vars(widget:frame)
-	DrawChecks $Vars(widget:frame)
+	DrawPositionDetails $Vars(widget:frame)
 }
 
 

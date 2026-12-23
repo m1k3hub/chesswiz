@@ -6,6 +6,10 @@
 package require Tcl 8.5
 package require tcltest 2.5
 
+# The bounded operator's refusal and grounding rules are opt-in.
+set ::_assistant_guard_savedStrict $::application::assistant::StrictBounds
+set ::application::assistant::StrictBounds 1
+
 tcltest::test guard-claims {claims of actions are recognised; questions and refusals are not} -body {
 	lmap text {
 		{I've filtered the game list to 1,000 games.}
@@ -46,4 +50,6 @@ tcltest::test guard-honest {an answer without claims is not sent back} -body {
 	::scidb::test::guardAsk [list [dict create role assistant content "Which database do you mean?"]] "find games"
 } -result {{system user assistant} {Which database do you mean?}}
 
+set ::application::assistant::StrictBounds $::_assistant_guard_savedStrict
+unset ::_assistant_guard_savedStrict
 tcltest::cleanupTests

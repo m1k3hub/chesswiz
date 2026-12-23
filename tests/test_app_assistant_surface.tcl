@@ -1,4 +1,8 @@
 package require tcltest 2.5
+
+# The bounded operator's refusal and grounding rules are opt-in.
+set ::_assistant_surface_savedStrict $::application::assistant::StrictBounds
+set ::application::assistant::StrictBounds 1
 source [file join [file dirname [info script]] app_actions_support.tcl]
 namespace eval ::scidb::test::surface {}
 proc ::scidb::test::surface::init {} {
@@ -166,4 +170,6 @@ foreach slot [::game::usedPositions?] {
     ::game::release $slot
 }
 set ::application::assistant::Priv(busy) 0
+set ::application::assistant::StrictBounds $::_assistant_surface_savedStrict
+unset ::_assistant_surface_savedStrict
 tcltest::cleanupTests

@@ -460,7 +460,12 @@ tcltest::test pane-zoom2-007c-stale-off {VAL-PANE-007C: on at one size, resize, 
  wm geometry .application 820x620
  ::zoom2Test::settle 450
  set square [expr {$::application::board::Dim(squaresize:Normal) >= $::application::board::MinimumReserveSquare}]
- puts "PANE-ZOOM 007C back at 820x620 square $::application::board::Dim(squaresize:Normal)"
+ set canvas $::application::board::Vars(widget:frame)
+ puts "PANE-ZOOM 007C back at 820x620 square $::application::board::Dim(squaresize:Normal) pane=[::zoom2Test::boardSize $t] canvas=[winfo geometry $canvas] reserve=$::application::board::ReserveSide"
+ set edge [expr {$::application::board::Dim(border:x2) + $::application::board::Dim(gap:x) + $::application::board::Dim(stm)}]
+ if {$::application::board::Dim(border:x1) < 0 || $edge > [winfo width $canvas]} {
+  error "board border or material indicator clipped after resize"
+ }
  wm geometry .application 1400x900
  ::zoom2Test::settle 450
  # 2: zoom at 1400x900, resize to 820x620, switch off: no stale restore.

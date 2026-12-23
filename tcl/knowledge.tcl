@@ -662,6 +662,171 @@ foreach {id purpose keywords} {
 	dict set ::knowledge::Explicit $id [dict create purpose $purpose keywords $keywords]
 }
 
+# Describe the task in the help panel. Keep tool signatures in the argument list.
+foreach {id purpose when example alternative} {
+	annot-strip-all {Remove notes and side lines from the game.}
+		{Keep only the moves that were played.}
+		{Keep just the main line} {Remove variations and comments}
+	annotate_move {Add a comment, a symbol or a drawing to the current move.}
+		{Point out a threat or record what you were thinking.}
+		{Mark this move as interesting} {Draw an arrow from e2 to e4}
+	assistant_undo {Reverse the last change the assistant can undo.}
+		{Recover a position or note after an unwanted edit.}
+		{Undo the assistant's last change} {Reverse your last edit}
+	board-jump-to-move {Go straight to a numbered move in the game.}
+		{Find a position mentioned in a book or lesson.}
+		{Show move 25} {Jump to Black's tenth move}
+	board-replay {Play through the moves automatically.}
+		{Watch how a game developed without stepping through it by hand.}
+		{Replay this game} {Watch the moves automatically}
+	board-take-back {Step back and keep the continuation as a side line.}
+		{Try another move without losing the moves that follow.}
+		{Take back my last move} {Keep this continuation as a variation}
+	board3d_control {Show the board in three dimensions or change the camera angle.}
+		{Study the position from either player's seat or from above.}
+		{Show the 3D board from Black's side} {View the 3D board from above}
+	book_moves {List the moves in the opening book and their relative weights.}
+		{Compare the book's preferred continuations from this position.}
+		{Which book moves are available here?} {Compare the opening book weights}
+	coach_drill {Let the coach quiz you on mistakes from this game.}
+		{Practice finding a better move before seeing the answer.}
+		{Quiz me on my blunders} {Start a drill from this game}
+	configure_ui {Adjust the appearance and behavior of Chesswiz.}
+		{Switch to a darker theme or change the way you work with the board.}
+		{Turn on dark mode} {Switch to the light theme}
+	create_database {Start an empty database where you can save games.}
+		{Keep your own games separate from a reference collection.}
+		{Create a database for my club games} {Start a new database}
+	deduplicate_database {Show groups of matching games in the current database.}
+		{Review repeated entries before deciding which copies to keep.}
+		{Find duplicate games in this collection} {Check for repeated games}
+	edit_game_headers {Change the player names, event, date or result of this game.}
+		{Correct missing or inaccurate details without changing the moves.}
+		{Correct the event name} {Change the result to a draw}
+	endgame_sparring {Play out an endgame against the computer with coaching.}
+		{Practice converting a win or defending a difficult draw.}
+		{Practice this endgame} {Let me defend this ending}
+	engine-fewer-lines {Show fewer candidate moves from the engine.}
+		{Focus on its top recommendation.}
+		{Reduce the number of analysis lines} {Show fewer candidate moves}
+	engine-insert-all {Copy all the displayed engine lines into the notation.}
+		{Save several alternatives for later comparison.}
+		{Add every engine line to my notes} {Insert all the suggested variations}
+	engine-insert-move {Add the engine's suggested move to the game.}
+		{Try the first move without inserting the rest of the line.}
+		{Insert the suggested move} {Add the engine's first move}
+	engine-more-lines {Ask the engine for more candidate moves.}
+		{Compare alternatives beyond the top choice.}
+		{Show more analysis lines} {Compare three candidate moves}
+	export_games_direct {Write games straight to a file using your chosen settings.}
+		{Save a selection without opening the export window.}
+		{Save these games to a file} {Export the selected games}
+	import_lichess_study {Copy a public Lichess study into the current database.}
+		{Bring the chapters of an online lesson into your collection.}
+		{Import a public study} {Bring in a Lichess study}
+	manage_variation {Promote, remove or edit a side line in the game.}
+		{Make an alternative continuation the main line.}
+		{Promote this variation} {Delete this side line}
+	media_control {Play, pause or seek through a recording and adjust the sound.}
+		{Repeat part of a lesson while studying the board.}
+		{Pause the recording} {Resume the lesson}
+	menu.analysis.game_review {Chart the engine's evaluation and highlight turning points.}
+		{Find costly mistakes and try a better move on the board.}
+		{Review the game I just played} {Show this game's turning points}
+	menu.file.migrate {Import a folder of chess databases and game files.}
+		{Bring an existing collection into Chesswiz.}
+		{Migrate my folder of games} {Bring in my old chess collection}
+	menu.file.share_card {Save an interactive game page that opens in a browser.}
+		{Give a student a game they can play through offline.}
+		{Export an interactive game card} {Create a game page I can open offline}
+	menu.help.check_updates {Look for a newer release of Chesswiz.}
+		{Find out whether an update is available.}
+		{Is Chesswiz up to date?} {Look for a newer release}
+	menu.help.copy_diagnostics {Copy troubleshooting details to the clipboard.}
+		{Include your version and system information in a bug report.}
+		{Copy information for a bug report} {Copy my system details}
+	menu.tools.onboarding {Open the setup guide for Chesswiz and its sync options.}
+		{Finish configuring a new installation.}
+		{Show the setup guide} {Help me set up Chesswiz}
+	menu.tools.update_master {Add new weekly game releases to the master database.}
+		{Catch up on games from recent events.}
+		{Update my master collection} {Get the latest weekly games}
+	menu.training.checkup {Summarize patterns in your games and suggest training priorities.}
+		{Choose what to practice next.}
+		{Show my chess checkup} {What should I practice next?}
+	model_game_finder {Find players and games with similar pawn structures and endgames.}
+		{Study examples that fit your playing style.}
+		{Find model games for my style} {Find a player with a similar style}
+	open_book {Load an opening book for the board.}
+		{Switch to a different collection of recommended moves.}
+		{Open my tournament book} {Load another opening book}
+	play_engine {Begin a game against a chess engine with the chosen settings.}
+		{Practice against a computer opponent at a suitable strength.}
+		{Play a game against the computer} {Start a ten minute game against the engine}
+	play_moves {Enter a sequence of moves on the board.}
+		{Follow a line from a book or set up an opening for analysis.}
+		{Play e4 e5 Nf3} {Enter d4 Nf6 c4}
+	publish_coach_card {Create a shareable game page with engine analysis and coaching notes.}
+		{Give a student a guided replay of the turning points.}
+		{Make a game card with coach notes} {Create a replay with coaching notes}
+	repertoire_builder {Build a set of opening lines and look for tactical traps.}
+		{Prepare replies to an opponent's favorite opening.}
+		{Help me build an opening repertoire} {Check my openings for traps}
+	repertoire_progress {Show which opening lines are due, mastered or still difficult.}
+		{Plan today's practice around the lines you forget most often.}
+		{Which lines are due for review?} {How many lines have I mastered?}
+	run_engine_match {Arrange games between engines and start the match.}
+		{Compare two engines under the same time control.}
+		{Start an engine match} {Run an engine tournament}
+	run_workflow {Run a sequence of related tasks and show progress along the way.}
+		{Prepare for an opponent or check imported games in one session.}
+		{Prepare an opponent report} {Import games and check for duplicates}
+	save_game {Write the game on the board to the current database.}
+		{Keep the moves and notes you just entered.}
+		{Save this game} {Store this game in the active database}
+	search_tournaments {Look up tournament broadcasts by event name.}
+		{Find the live boards for an event you follow.}
+		{Find broadcasts of the World Championship} {Look up a live tournament}
+	start_repertoire_drill {Start practicing moves from an open repertoire database.}
+		{Test your memory of a prepared opening.}
+		{Quiz me on my repertoire} {Start opening practice}
+	strip_database {Remove selected kinds of notes, symbols or variations across a database.}
+		{Clean a working copy before sharing the games.}
+		{Remove all comments from this database} {Strip side lines from every game}
+	td_create_event {Set up a Swiss or round-robin tournament.}
+		{Choose the format before registering competitors.}
+		{Create a Swiss tournament} {Start a round-robin tournament}
+	td_enter_result {Record the result on a tournament board.}
+		{Update the event after a game finishes.}
+		{Record a draw on board one} {Enter a win for White on board three}
+	td_export_trf {Save tournament games, a results table or a rating report.}
+		{Prepare standings for players or a report for the federation.}
+		{Export a tournament rating report} {Save the results table}
+	td_pair_round {Assign opponents and colors for a round.}
+		{Prepare the next round once results are in.}
+		{Pair the next round} {Assign opponents for round four}
+	td_register_player {Add competitors and their ratings to the event.}
+		{Complete the entry list before making pairings.}
+		{Register a player} {Add a rated player to this event}
+	td_standings {Rank players by score and show the tiebreak calculations.}
+		{Explain why two players on equal points have different places.}
+		{Show the current standings} {Explain the tiebreaks}
+	td_status {Show the current round, number of players and pairing status.}
+		{Check what remains to be done before starting another round.}
+		{How far along is the tournament?} {Show the number of registered players}
+	tournament_companion {Follow a tournament and examine games in its collection.}
+		{Catch up on an event and find positions worth studying.}
+		{Help me follow this tournament} {Show highlights from this event}
+	what_if {Try a possible continuation and evaluate the resulting position.}
+		{Test a sacrifice before committing to it.}
+		{What if I play Bxh7+?} {Compare two continuations from here}
+} {
+	dict set ::knowledge::Explicit $id purpose $purpose
+	dict set ::knowledge::Explicit $id when $when
+	dict set ::knowledge::Explicit $id examples [list $example $alternative]
+}
+unset id purpose when example alternative
+
 dict set ::knowledge::Explicit opening_line when {Use this to look up an opening before exploring its continuations.}
 dict set ::knowledge::Explicit engine_play when {Use this to watch a computer continue the game from the current position.}
 
@@ -2186,7 +2351,8 @@ dict set ::knowledge::Explicit app-undo [dict create purpose {Reverse the last e
 dict set ::knowledge::Explicit menu.help.about [dict create purpose {Open the program-information dialog.} when {Use this to inspect the installed application's identity and version.} examples {{Show information about this installation} {Open the About Chesswiz dialog}}]
 dict set ::knowledge::Explicit menu.help.bug [dict create purpose {Open the app's bug-report workflow.} when {Use this to prepare a report about behavior that failed.} examples {{Open a bug report for this application} {Prepare a report of a problem I found}}]
 dict set ::knowledge::Explicit menu.help.feature [dict create purpose {Open the app's feature-request workflow.} when {Use this to describe a capability you would like added.} examples {{Open a feature request for this application} {Prepare a suggestion for a new app feature}}]
-dict set ::knowledge::Explicit menu.tools.automation [dict create purpose {Open the Automation Center to save and run Chesswiz routines.} when {Schedule PGN reviews, training, replay movies or database maintenance and inspect recent runs.} examples {{Open Automation Center} {Schedule a game review}}]
+dict set ::knowledge::Explicit menu.view.simple_mode [dict create purpose {Switch between the full workspace and a board with quick controls for review, play and sync.} when {Hide secondary panes to focus on a game, or restore the panes you were using.} examples {{Turn on Simple Mode} {Return to Classic Mode}}]
+dict set ::knowledge::Explicit menu.tools.automation [dict create purpose {Open the Automation Center to save and run Chesswiz routines.} when {Schedule game reviews, training, replay movies or database maintenance and inspect recent runs.} examples {{Open Automation Center} {Schedule a game review}}]
 dict set ::knowledge::Explicit menu.tools.assistant [dict create purpose {Open the Assistant conversation pane.} when {Use this to request app operations in ordinary words.} examples {{Open the Assistant from Tools} {Show the app's conversation interface}}]
 dict set ::knowledge::Explicit menu.tools.choose_model [dict create purpose {Open the chooser for configured Assistant models.} when {Use this to change the service or model handling requests.} examples {{Open the Assistant model chooser} {Choose which configured model handles my requests}}]
 dict set ::knowledge::Explicit menu.tools.file_types [dict create purpose {Open file-association settings for supported chess files.} when {Use this when the app should handle a file type from the operating system.} examples {{Choose which file types open with Chesswiz} {Open chess-file association settings}}]

@@ -4,6 +4,8 @@ source [file join [file dirname [info script]] app_actions_support.tcl]
 namespace eval ::c18 {}
 
 tcltest::test c18-first-class-facts {direct and wrapped engine/tablebase returns survive coverage and provider failures without inventing prose} -setup {
+ set savedStrict $::application::assistant::StrictBounds
+ set ::application::assistant::StrictBounds 1
  set saved [array get ::application::assistant::Priv]
  rename ::ai::systemone::chooseManySync ::c18::choose
  proc ::ai::systemone::chooseManySync {args} {
@@ -38,6 +40,7 @@ tcltest::test c18-first-class-facts {direct and wrapped engine/tablebase returns
  }
  list [llength $checks] [lsort -unique $checks]
 } -cleanup {
+ set ::application::assistant::StrictBounds $savedStrict
  rename ::ai::systemone::chooseManySync {}
  rename ::c18::choose ::ai::systemone::chooseManySync
  array unset ::application::assistant::Priv

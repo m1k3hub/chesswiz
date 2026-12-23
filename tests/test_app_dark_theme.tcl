@@ -241,7 +241,13 @@ tcltest::test dark-theme-apply-and-contrast {dark theme sets dark palette, class
 	update
 } -result {}
 
+proc ::darkThemeTest::recordError {cmd op} {
+	lappend ::darkThemeTest::errors [lrange $cmd 1 end]
+}
+
 tcltest::test dark-theme-dialog-pane-roundtrip {light colours survive dialog and pane churn before a runtime round trip} -setup {
+	set ::darkThemeTest::errors {}
+	trace add execution ::scidb::bgerror enter ::darkThemeTest::recordError
 	set previous [::theme::currentTheme]
 	set originalPanes [[::application::twm board] leaves]
 	::theme::setTheme clam
@@ -258,6 +264,13 @@ tcltest::test dark-theme-dialog-pane-roundtrip {light colours survive dialog and
 		set twm [::application::twm board]
 		$twm close $pane
 		update
+		if {$uid eq "editor" && [tk windowingsystem] eq "x11" && [auto_execok xdotool] ne ""} {
+			set board [::board::diagram::canvas $::application::board::board]
+			set x [expr {[winfo rootx $board] + 5 * [winfo width $board] / 16}]
+			set y [expr {[winfo rooty $board] + 7 * [winfo height $board] / 16}]
+			exec xdotool mousemove $x $y click 1 click 2 click 4 click 5
+			update
+		}
 	}
 	foreach unused {1 2 3} {
 		::info::openDialog .application
@@ -278,8 +291,10 @@ tcltest::test dark-theme-dialog-pane-roundtrip {light colours survive dialog and
 	set after [list [.darkRoundtripMenu configure] [.darkRoundtripEntry configure] [.darkRoundtripLabel configure]]
 	list [expr {$before eq $after}] \
 		[expr {[.darkFreshMenu cget -activebackground] eq [.darkRoundtripMenu cget -activebackground]}] \
-		[expr {[.darkFreshEntry cget -background] eq [.darkRoundtripEntry cget -background]}]
+		[expr {[.darkFreshEntry cget -background] eq [.darkRoundtripEntry cget -background]}] \
+		$::darkThemeTest::errors
 } -cleanup {
+	trace remove execution ::scidb::bgerror enter ::darkThemeTest::recordError
 	foreach w {.darkRoundtripMenu .darkRoundtripEntry .darkRoundtripLabel .darkDestroyedProbe .darkFreshMenu .darkFreshEntry .application.infoDialog} {
 		catch {destroy $w}
 	}
@@ -288,7 +303,7 @@ tcltest::test dark-theme-dialog-pane-roundtrip {light colours survive dialog and
 	}
 	::theme::setTheme $previous
 	update
-} -result {1 1 1}
+} -result {1 1 1 {}}
 
 tcltest::test dark-theme-persist-restart {picking dark in Settings > Theme persists and restores on restart} -setup {
 	set home [::darkThemeTest::tempHome]

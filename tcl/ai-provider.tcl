@@ -1056,7 +1056,8 @@ proc ::ai::provider::CloudError {provider code data} {
 	}
 	switch -- $code {
 		401 - 403 {
-			return [redactError "$provider rejected the API key ($text). Enter a valid key in Tools > Choose Model\u2026."]
+			set message "$provider rejected the API key ($text). Enter a valid key in Tools > Choose Model."
+			return [redactError $message]
 		}
 		429 { return [redactError "$provider is busy or the account's limit is reached ($text). Try again shortly."] }
 	}

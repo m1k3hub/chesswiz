@@ -1360,6 +1360,11 @@ proc Destroy {dlg w position} {
 	variable ${position}::Vars
 	variable Priv
 
+	# Both callbacks belong to this browser. A later browser may reuse
+	# the same game position before the scheduled callback fires.
+	after cancel $Vars(afterid)
+	after cancel $Vars(afterid2)
+
 #	XXX
 #	::scidb::game::unsubscribe board {*}$Vars(subscribe:board)
 #	::scidb::game::unsubscribe pgn {*}$Vars(subscribe:pgn)
@@ -1392,9 +1397,9 @@ proc ConfigureHeader {position} {
 
 
 proc ConfigureHeader2 {position} {
-	variable ${position}::Vars
-
 	if {![namespace exists [namespace current]::${position}]} { return }
+	variable ${position}::Vars
+	set Vars(afterid2) {}
 	$Vars(header) configure -height [$Vars(header) count -displaylines 1.0 end]
 }
 
@@ -1419,9 +1424,8 @@ proc SecondConfigure {w position width} {
 
 
 proc SetMinSize {w position} {
+	if {![winfo exists $w] || ![namespace exists [namespace current]::${position}]} { return }
 	variable ${position}::Vars
-
-	if {![namespace exists [namespace current]::${position}]} { return }
 	wm minsize $w [winfo width $w] [winfo height $w]
 	set Vars(size:width) [winfo width $w]
 	set Vars(size:height) [winfo height $w]

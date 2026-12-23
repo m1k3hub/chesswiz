@@ -225,6 +225,49 @@ tcltest::test gamereview-ui-and-retry {UI renders eval graph/scores and Retry My
 	}
 } -result {1 1 1 1 0 1 1 0}
 
+tcltest::test gamereview-annotate-owner {keep existing annotations and never apply a review to a replacement game} -body {
+	::scidb::test::gamereview::isolated {
+		set start {rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1}
+		::scidb::game::clear $start
+		::move::addMove menu f3
+		set key [::scidb::game::position key]
+		::scidb::game::update annotation $key {$14}
+		update
+		# Supply repeatable scores only. The editor, review and buttons are real.
+		set ::gamereview::Priv(evalCmd) {apply {{fen} {
+			if {[lindex $fen 1] eq "w"} {
+				return {cpl 25 kind cp value 25 bestMove e2e4 gapCp 10}
+			}
+			return {cpl 650 kind cp value 650 bestMove e7e5 gapCp 20}
+		}}}
+		set dlg [::gamereview::open .application -autostart 1]
+		set deadline [expr {[clock milliseconds]+5000}]
+		update
+		while {[::gamereview::running?] && [clock milliseconds] < $deadline} {
+			after 20
+			update
+		}
+		set bar $::gamereview::Priv(actsBar)
+		set result [list [winfo ismapped $bar.ann]]
+		$bar.ann invoke
+		update
+		set codes [join [::scidb::game::query annotation]]
+		lappend result [expr {{$14} in $codes}] [expr {{$4} in $codes}] \
+			[expr {[::scidb::game::query comment after] ne ""}]
+		::scidb::game::clear $start
+		::move::addMove menu d4
+		update
+		$bar.ann invoke
+		$bar.retry invoke
+		update
+		lappend result [::scidb::game::count annotations] [::scidb::game::count comments] \
+			[::gamereview::retryActive?] [winfo ismapped $dlg]
+		::gamereview::close
+		::scidb::game::clear $start
+		set result
+	}
+} -result {1 1 1 1 0 0 0 1}
+
 # 8. Menu registration, capability, and Assistant Tier-0 routing
 tcltest::test gamereview-tier0-and-menu {menu.analysis.game_review and offline Tier-0 commands are wired} -body {
 	set hasAction [dict exists $::action::Registry menu.analysis.game_review]

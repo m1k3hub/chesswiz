@@ -54,7 +54,7 @@ tcltest::test assistant-attempt-deadline {each attempt is bounded, shorter deadl
 	rename ::ai::provider::chatAsync {}
 	rename ::ai::provider::realDeadlineChat ::ai::provider::chatAsync
 	array set ::ai::provider::Config $savedConfig
-} -result {30000 120000 75 0}
+} -result {90000 120000 75 0}
 
 tcltest::test assistant-unavailable-status {provider details stay out of the short unavailable status} -setup {
  set savedPriv [array get ::application::assistant::Priv]

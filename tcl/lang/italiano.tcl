@@ -3862,6 +3862,18 @@
 ::menu::mc::FocusZoomMenu "Zoom sul focus"
 ::menu::mc::MaintFixNames "Correggi nomi dei giocatori\u2026"
 ::menu::mc::NationalLists "Liste nazionali / per corrispondenza\u2026"
+::menu::mc::SimpleMode "Modalit\u00e0 semplice"
+::menu::mc::ClassicMode "Modalit\u00e0 classica (esci dalla modalit\u00e0 semplice)"
+::menu::mc::MigrateFolder "Importa cartella di database\u2026"
+::menu::mc::ExportGameCard "Esporta scheda interattiva della partita (HTML)\u2026"
+::menu::mc::MaintAutomate "Automatizza la manutenzione\u2026"
+::menu::mc::VisualGameReview "Revisione visiva della partita\u2026"
+::menu::mc::MyChessCheckup "Il mio check-up scacchistico\u2026"
+::menu::mc::QuickSetup "Configurazione rapida e sincronizzazione\u2026"
+::menu::mc::UpdateMasterDb "Aggiorna il database dei maestri (TWIC)\u2026"
+::menu::mc::AutomationCenter "Centro automazioni\u2026"
+::menu::mc::CopyDiagnostics "Copia informazioni di diagnostica"
+::menu::mc::CheckUpdates "Cerca aggiornamenti\u2026"
 
 # vi:set ts=3 sw=3:
 

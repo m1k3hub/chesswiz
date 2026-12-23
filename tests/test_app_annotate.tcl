@@ -82,7 +82,10 @@ proc ::scidb::test::annotate::isolated {plys classes body} {
 	# the game: mainline, navigation, comment and mark paths
 	stub ::scidb::game::query {{args} {
 		if {[lindex $args end] eq "mainline"} { return $::scidb::test::annotate::Plys }
-		if {[lindex $args end-1] eq "marks"} { return {$1} }
+		if {[lindex $args end] eq "open?"} { return 1 }
+		# The native query returns prefix, infix and suffix. "marks" is
+		# reserved for board drawings, not move annotations.
+		if {$args eq "annotation"} { return {{} {$1} {}} }
 		return ""
 	}}
 	stub ::scidb::game::update {{what key args} {

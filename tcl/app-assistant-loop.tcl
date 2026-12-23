@@ -1016,6 +1016,13 @@ proc ::application::assistant::Finish {result round} {
 	if {[dict get $result ok]} {
 		set msg [dict get $result message]
 		set text [expr {[dict exists $msg content] ? [string trim [dict get $msg content]] : ""}]
+		# A bare refusal can contradict an already completed action. Preserve
+		# substantive coaching and explanations of partial failures.
+		if {!$StrictBounds && [regexp -nocase {^chesswiz cannot do that[.!]?$} $text]} {
+			set completed [ExecutedReply]
+			if {$engineFacts ne ""} { set completed [string trim "$engineFacts\n$completed"] }
+			if {$completed ne ""} { set text $completed }
+		}
 		if {![string length $text]} {
 			if {[info exists Priv(resultFacts)] && $Priv(resultFacts) ne ""} {
 				set text [ResultFactsProse $Priv(resultFacts)]

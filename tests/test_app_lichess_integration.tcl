@@ -176,7 +176,10 @@ tcltest::test lichess-int-puzzle-mate {any mating move solves a puzzle, not only
 	set ::lichess::puzzles::Priv(state) solving
 	set ::lichess::puzzles::Priv(remaining) {a1a8}
 	set ::lichess::puzzles::Priv(currentFen) {6k1/5ppp/8/8/8/8/8/R3R1K1 w - - 0 1}
-	list $solved [::lichess::puzzles::CheckUserMove a1a7 0] $::lichess::puzzles::Priv(state)
-} -cleanup { ::scidb::test::lint::Cleanup } -result {1 0 wrong}
+	# Outside Storm a wrong move must keep the same puzzle playable.
+	list $solved [::lichess::puzzles::CheckUserMove a1a7 0] $::lichess::puzzles::Priv(state) \
+		$::lichess::puzzles::Priv(failedOnce) [::lichess::puzzles::CheckUserMove a1a8 0] \
+		$::lichess::puzzles::Priv(state)
+} -cleanup { ::scidb::test::lint::Cleanup } -result {1 0 solving 1 1 solved}
 
 tcltest::cleanupTests

@@ -600,7 +600,7 @@ proc openSettings {parent} {
 	variable Draft
 	variable mc
 
-	set dlg $parent.iccfSettings
+	set dlg [expr {$parent eq "." ? ".iccfSettings" : "$parent.iccfSettings"}]
 	if {[winfo exists $dlg]} {
 		raise $dlg
 		return $dlg
@@ -610,7 +610,7 @@ proc openSettings {parent} {
 	set Draft(password) $Config(password)
 	set Draft(endpoint) $Config(endpoint)
 
-	set dlg [tk::toplevel $parent.iccfSettings -class Dialog]
+	tk::toplevel $dlg -class Dialog
 	wm title $dlg "ICCF XFCC Settings"
 	wm transient $dlg [winfo toplevel $parent]
 	wm resizable $dlg false false

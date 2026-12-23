@@ -23,7 +23,7 @@ tcltest::test reg6-posted-iccf {native ICCF menu opens the actual editable setti
  list [winfo ismapped $dlg] [wm title $dlg] [$dlg.f.user cget -textvariable] [$dlg.f.pass cget -show] [$dlg.f.endpt cget -textvariable]
 } -cleanup {
  if {[winfo exists .application.iccfSettings]} {.application.iccfSettings.btns.cancel invoke}
-} -result {1 {ICCF XFCC Settings} ::iccf::xfcc::Config(username) * ::iccf::xfcc::Config(endpoint)}
+} -result {1 {ICCF XFCC Settings} ::iccf::xfcc::Draft(username) * ::iccf::xfcc::Draft(endpoint)}
 # The handoff to post_effects ends here; let later files run the normal
 # cleanupTests release again.
 unset -nocomplain ::postedKeepOpen

@@ -297,16 +297,16 @@ namespace eval ::paneVideo { variable requests {}; variable relayouts 0 }
 # Bound a runaway relayout loop so a regression fails this test instead of
 # hanging it: past the limit the relay returns without rebuilding.
 proc ::paneVideo::wrapRelayout {} {
- rename ::mediainset::Relayout ::paneVideo::realRelayout
+ rename ::mediainset::Relayout ::mediainset::realRelayout
  proc ::mediainset::Relayout {} {
   if {[incr ::paneVideo::relayouts] > 40} {return}
-  tailcall ::paneVideo::realRelayout
+  tailcall ::mediainset::realRelayout
  }
 }
 proc ::paneVideo::unwrapRelayout {} {
- if {[llength [info commands ::paneVideo::realRelayout]]} {
+ if {[llength [info commands ::mediainset::realRelayout]]} {
   rename ::mediainset::Relayout {}
-  rename ::paneVideo::realRelayout ::mediainset::Relayout
+  rename ::mediainset::realRelayout ::mediainset::Relayout
  }
 }
 proc ::paneVideo::recordReserve {command code result op} {

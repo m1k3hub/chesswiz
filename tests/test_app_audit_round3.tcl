@@ -523,13 +523,19 @@ tcltest::test audit3-tcl-ics-lichess-iccf {
 	set savedUser $::iccf::xfcc::Config(username)
 	set ::iccf::xfcc::Config(username) "orig_user"
 	set dlg [::iccf::xfcc::openSettings .]
-	set ::iccf::xfcc::Draft(username) "modified_user"
-	destroy $dlg
+	update
+	$dlg.f.user delete 0 end
+	$dlg.f.user insert 0 modified_user
+	$dlg.btns.cancel invoke
 	set afterCancel $::iccf::xfcc::Config(username)
+	set dlg [::iccf::xfcc::openSettings .]
+	update
+	set restored [$dlg.f.user get]
+	$dlg.btns.cancel invoke
 	set ::iccf::xfcc::Config(username) $savedUser
 
-	list $stillLoggedIn $gameUnchanged $hasSite $wd $bd $badHex $afterCancel
-} -result {1 1 1 0-1 1-0 {} orig_user}
+	list $stillLoggedIn $gameUnchanged $hasSite $wd $bd $badHex $afterCancel $restored
+} -result {1 1 1 0-1 1-0 {} orig_user orig_user}
 
 # 11. Tcl TD + playengine material & TPR & override_pairing & prizes & TRF
 tcltest::test audit3-tcl-td-and-material {

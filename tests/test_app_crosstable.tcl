@@ -161,6 +161,35 @@ tcltest::test crosstable-open {the game list's tournament table opens with the e
 	::scidb::test::xtab::closeWindow $dlg $base
 } -result {1 Scidb 1 1 1 1 6 6}
 
+tcltest::test crosstable-closed-language {language changes keep the last table until its database reopens} -setup {
+	set base [::scidb::test::xtab::makeBase]
+	set dlg [::scidb::test::xtab::openWindow $base]
+	set ::scidb::test::xtab::renders 0
+	set counter {apply {{args} {incr ::scidb::test::xtab::renders}}}
+	trace add execution ::scidb::crosstable::emit enter $counter
+	trace add execution ::scidb::crosstable::get enter $counter
+} -body {
+	::application::database::closeBase .application $base
+	update
+	event generate $dlg <<LanguageChanged>>
+	update
+	set closed [list [::crosstable::SelectedPlayerIndex $dlg 1] [::scidb::db::get open? $base Normal] [winfo viewable $dlg] \
+		$::scidb::test::xtab::renders [string match {*Alpha, Ann*} [::scidb::test::xtab::text $dlg]]]
+	::scidb::db::load $base ::scidb::test::xtab::nop {} -readonly 1
+	$::application::database::Vars(switcher) add $base [::scidb::db::get type $base] 1 {}
+	::application::database::switchToBase $base
+	set reopened [::scidb::test::xtab::openWindow $base]
+	set before $::scidb::test::xtab::renders
+	event generate $reopened <<LanguageChanged>>
+	update
+	list $closed [expr {$dlg eq $reopened}] [expr {$::scidb::test::xtab::renders > $before}]
+} -cleanup {
+	trace remove execution ::scidb::crosstable::emit enter $counter
+	trace remove execution ::scidb::crosstable::get enter $counter
+	unset ::scidb::test::xtab::renders
+	::scidb::test::xtab::closeWindow $dlg $base
+} -result {{-1 0 1 0 1} 1 1}
+
 tcltest::test crosstable-order-sorts-standings {choosing Alphabetical in the toolbar re-orders the standings} -setup {
 	set base [::scidb::test::xtab::makeBase]
 	set dlg [::scidb::test::xtab::openWindow $base]

@@ -555,6 +555,9 @@ if {[llength [info commands winfo]]} {
     } -body {
         ::context::Command c6.add_sequence $object
         set appended [expr {[::scidb::game::query length] > 0}]
+        # Repeating the first engine move correctly skips the duplicate.
+        # Give the second insertion a distinct main line to branch from.
+        ::scidb::game::import $pos {1. f3 e5 2. g4 *} {} {} -encoding utf-8 -variation 0
         ::scidb::game::go -1 start
         ::scidb::test::r5::waitForPV $number
         set before [::scidb::game::variation count]

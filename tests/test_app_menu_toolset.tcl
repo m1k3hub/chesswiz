@@ -58,6 +58,11 @@ tcltest::test menu-toolset-exact-effective-schemas {AI ids, generated tools and 
             error "baseline generated flags differ: $id"
         }
     }
+    # Shipped after the frozen menu proposal. Keep this list independent
+    # of the registry so unexpected tool exposure still fails the audit.
+    lappend expected annot-strip-all board-jump-to-move board-replay board-take-back \
+        engine-fewer-lines engine-insert-all engine-insert-move engine-more-lines \
+        {*}$::scidb::test::actions::ExtraTools
     set expected [lsort $expected]
     set generated {}
     foreach tool [::json::json2dict [::application::assistant::toolsJson]] {
@@ -102,6 +107,14 @@ tcltest::test menu-toolset-exact-effective-schemas {AI ids, generated tools and 
         set r [::action::get $id]
         set schema [dict get $frozen params_schema]
         if {$frozen in $metadata} {set schema [::json::json2dict $schema]}
+        if {$id eq "download_games"} {
+            # Tournament search and broadcast import extend the original
+            # contract. Preserve the original sources and all other fields.
+            dict set schema properties source enum [linsert [dict get $schema properties source enum] 0 tournament broadcast]
+            dict set schema properties source description {where to download from}
+            dict set schema properties query {type string description {tournament: tournament name to search on Lichess Broadcasts (e.g. 'Tata Steel 2026', 'FIDE World Championship')}}
+            dict set schema properties broadcast {type string description {broadcast: Lichess broadcast tournament/round ID or URL}}
+        }
         if {[::scidb::test::toolset::Canonical $schema] ne [::scidb::test::toolset::Canonical [::action::schemaOf $id]]
             || [dict get $r confirm] != [dict get $frozen confirm]
             || ([dict get $r ai] eq "debug") != [dict get $frozen debug]
