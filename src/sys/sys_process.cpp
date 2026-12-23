@@ -285,6 +285,24 @@ setPriority(DWORD pid, Process::Priority priority)
 	return true;
 }
 
+
+// Windows has no SIGCHLD: the end of the output pipe is the only sign that a
+// child is gone. Give the exit a moment to land, it can trail the pipe.
+static bool
+getExitCode(DWORD pid, DWORD& code)
+{
+	HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | SYNCHRONIZE, false, pid);
+
+	if (!hProcess)
+		return false;
+
+	bool exited = WaitForSingleObject(hProcess, 200) == WAIT_OBJECT_0
+					&& GetExitCodeProcess(hProcess, &code);
+
+	CloseHandle(hProcess);
+	return exited;
+}
+
 #else
 
 # include <sys/resource.h>
@@ -341,6 +359,13 @@ readHandler(ClientData clientData, int)
 #endif
 
 		Process* process = reinterpret_cast<Process*>(clientData);
+
+#ifdef __WIN32__
+		// A channel at its end stays readable. Without this the handler fires
+		// forever, starves all idle work, and nobody hears about the exit.
+		if (process->isRunning() && !process->isAlive())
+			process->signalEndOfOutput();
+#endif
 
 		if (process->isRunning())
 			process->readyRead();
@@ -767,6 +792,29 @@ Process::closeHandler(void* clientData)
 	process->m_pipeClosed = true;
 	process->exited();
 }
+
+
+#ifdef __WIN32__
+void
+Process::signalEndOfOutput()
+{
+	DWORD code = 0;
+
+	if (!::getExitCode(m_pid, code))
+	{
+		m_running = false;
+		m_pipeClosed = true; // still there, but it has closed its output
+	}
+	else if (code >= 0xC0000000u)
+	{
+		signalCrashed(); // an unhandled exception ends with its NTSTATUS
+	}
+	else
+	{
+		signalExited(int(code));
+	}
+}
+#endif
 
 
 void

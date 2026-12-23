@@ -77,6 +77,9 @@ public:
 	void signalCrashed();
 	void signalStopped();
 	void signalResumed();
+#ifdef __WIN32__
+	void signalEndOfOutput();
+#endif
 
 private:
 
