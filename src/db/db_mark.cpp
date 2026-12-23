@@ -529,7 +529,7 @@ Mark::encode(ByteStream& strm) const
 
 	if (m_command == mark::Diagram)
 	{
-		strm.put(m_caption, m_caption.size() + 1);
+		strm.put(m_caption);
 	}
 	else
 	{
@@ -553,7 +553,12 @@ Mark::decode(ByteStream& strm)
 	M_REQUIRE(isEmpty());
 	M_REQUIRE(isMark(strm.peek()));
 
-	m_command = mark::Command(strm.get());
+	Byte command = strm.get();
+
+	if (command > mark::Diagram)
+		IO_RAISE(Game, Corrupted, "corrupted game data");
+
+	m_command = mark::Command(command);
 
 	if (m_command == mark::None)
 		return;
@@ -564,7 +569,7 @@ Mark::decode(ByteStream& strm)
 	}
 	else
 	{
-		m_square1 = Square(strm.get());
+		m_square1 = Square(strm.get() & 63);
 		Byte byte = strm.get();
 
 		if (byte >= 0x20)
@@ -574,7 +579,7 @@ Mark::decode(ByteStream& strm)
 		}
 		else
 		{
-			m_type = mark::Type(byte);
+			m_type = byte <= mark::Disk ? mark::Type(byte) : DefaultType;
 		}
 
 		byte = strm.get();
@@ -582,12 +587,10 @@ Mark::decode(ByteStream& strm)
 		if (byte & 0x80)
 		{
 			m_square2 = byte & 63;
-			m_color = mark::Color(strm.get());
+			byte = strm.get();
 		}
-		else
-		{
-			m_color = mark::Color(byte);
-		}
+
+		m_color = byte <= mark::Black ? mark::Color(byte) : DefaultColor;
 	}
 }
 

@@ -207,6 +207,24 @@ Database::exportGames<Consumer>(	Consumer& destination,
 											util::Progress& progress) const;
 
 
+namespace {
+
+// The destructor of the database will not be called if the constructor throws,
+// for example if the file to be opened is damaged.
+struct CodecGuard
+{
+	CodecGuard(DatabaseCodec*& codec) :m_codec(codec), m_active(true) {}
+	~CodecGuard() { if (m_active) { delete m_codec; m_codec = 0; } }
+
+	void release() { m_active = false; }
+
+	DatabaseCodec*&	m_codec;
+	bool					m_active;
+};
+
+} // namespace
+
+
 Database::Database(Database const& db, mstl::string const& name)
 	:DatabaseContent(name, db)
 	,m_codec(DatabaseCodec::makeCodec(name, DatabaseCodec::New))
@@ -222,6 +240,8 @@ Database::Database(Database const& db, mstl::string const& name)
 	,m_encodingOk(true)
 	,m_descriptionHasChanged(false)
 {
+	CodecGuard guard(m_codec);
+
 	m_statistic = new Statistic();
 
 	try
@@ -235,6 +255,8 @@ Database::Database(Database const& db, mstl::string const& name)
 	{
 		IO_RAISE(Unspecified, Create_Failed, "no permissions to create file");
 	}
+
+	guard.release();
 }
 
 
@@ -253,6 +275,8 @@ Database::Database(mstl::string const& name, mstl::string const& encoding)
 	,m_encodingOk(true)
 	,m_descriptionHasChanged(false)
 {
+	CodecGuard guard(m_codec);
+
 	M_REQUIRE(encoding != sys::utf8::Codec::automatic());
 	M_ASSERT(m_codec);
 
@@ -266,6 +290,8 @@ Database::Database(mstl::string const& name, mstl::string const& encoding)
 	m_initialSize = m_size = m_codec->openProgressive(this, encoding);
 	m_writable = m_codec->isWritable();
 	m_namebases.setModified(true);
+
+	guard.release();
 }
 
 
@@ -288,6 +314,8 @@ Database::Database(	mstl::string const& name,
 	,m_encodingOk(true)
 	,m_descriptionHasChanged(false)
 {
+	CodecGuard guard(m_codec);
+
 	M_REQUIRE(storage != storage::Temporary);
 	M_REQUIRE(variant::isMainVariant(variant));
 	M_REQUIRE(encoding != sys::utf8::Codec::automatic());
@@ -331,6 +359,8 @@ Database::Database(	mstl::string const& name,
 	m_initialSize = m_size = m_gameInfoList.size();
 	m_namebases.setModified(true);
 	::sys::file::changed(m_name, m_fileTime);
+
+	guard.release();
 }
 
 
@@ -352,6 +382,8 @@ Database::Database(	mstl::string const& name,
 	,m_encodingOk(true)
 	,m_descriptionHasChanged(false)
 {
+	CodecGuard guard(m_codec);
+
 	M_REQUIRE(misc::file::hasSuffix(name));
 	M_REQUIRE(	format::fromString(misc::file::suffix(m_name)) == format::Scidb
 				|| mode == permission::ReadOnly);
@@ -391,6 +423,8 @@ Database::Database(	mstl::string const& name,
 	M_ASSERT(m_statistic);
 	m_statistic->reset();
 	m_statistic->compute(m_gameInfoList.begin(), m_gameInfoList.end());
+
+	guard.release();
 }
 
 
@@ -409,6 +443,8 @@ Database::Database(mstl::string const& name, Producer& producer, util::Progress&
 	,m_encodingOk(true)
 	,m_descriptionHasChanged(false)
 {
+	CodecGuard guard(m_codec);
+
 	// NOTE: we assume normalized (unique) file names.
 
 	m_statistic = new Statistic();
@@ -440,6 +476,8 @@ Database::Database(mstl::string const& name, Producer& producer, util::Progress&
 	M_ASSERT(m_statistic);
 	m_statistic->reset();
 	m_statistic->compute(m_gameInfoList.begin(), m_gameInfoList.end());
+
+	guard.release();
 }
 
 
@@ -1544,7 +1582,21 @@ Database::exportGame(unsigned index, Database& destination) const
 				info, static_cast<cbh::Codec&>(destination.codec()));
 		}
 
-		ByteStream data(m_codec->getGame(info));
+		ByteStream data;
+
+		try
+		{
+			ByteStream record(m_codec->getGame(info));
+			data.swap(record);
+		}
+		catch (IOException const& exc)
+		{
+			// One damaged game must not prevent the rescue of all the others.
+			if (exc.errorType() != IOException::Corrupted)
+				throw;
+			return save::DecodingFailed;
+		}
+
 		return destination.codec().addGame(data, info, DatabaseCodec::Alloc);
 	}
 	else
@@ -1747,7 +1799,9 @@ Database::exportGames(	Destination& destination,
 			{
 				++numGames;
 			}
-			else if (!format::isScidFormat(srcFormat) || destination.variant() != variant::Normal)
+			else if (	state != save::UnsupportedVariant
+						|| !format::isScidFormat(srcFormat)
+						|| destination.variant() != variant::Normal)
 			{
 				if (!log.error(state, gameSelector.map(infoIndex)))
 					return numGames;
@@ -1755,7 +1809,7 @@ Database::exportGames(	Destination& destination,
 		}
 		else
 		{
-			++illegalRejected;
+			++*illegalRejected;
 		}
 	}
 

@@ -750,6 +750,7 @@ private:
 	bool updateLanguageSet();
 	void incrementChangeCounter();
 	bool checkConsistency(MoveNode* node, Board& board, Force flag) const;
+	MoveNode* findNode(edit::Key const& key) const;
 	MoveNode* findPosition(	Board wanted,
 									MoveNode* node,
 									Board board,

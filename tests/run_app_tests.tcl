@@ -270,6 +270,9 @@ foreach testFile $testFiles {
         ::scidb::test::app::emit "ERROR in [file tail $testFile]: $err"
         incr ::scidb::test::app::totalFail 1
     }
+    # The results are counted in cleanupTests. A file which does not call it
+    # (or stops before its last line) must not have its failures ignored.
+    if {$::tcltest::numTests(Total) > 0} { ::tcltest::cleanupTests }
     ::scidb::test::app::settle
     # A test body runs in the global frame, so a ``namespace upvar`` there
     # creates a *link* in ``::`` to a live application variable.  Unsetting a

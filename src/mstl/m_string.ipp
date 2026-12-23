@@ -37,6 +37,27 @@ inline string::reference::operator value_type () const { return m_str.m_data[m_p
 
 inline string::string() :m_size(0), m_capacity(0), m_data(const_cast<char*>(m_empty)) {}
 
+// Inline because the parsers are appending character by character.
+inline
+string&
+string::append(const_reference c)
+{
+	value_type ch = c; // c may be part of this string, whose buffer may be replaced
+
+	if (__builtin_expect(m_size + 1 < m_capacity, 1))
+	{
+		m_data[m_size] = ch;
+		m_data[++m_size] = '\0';
+	}
+	else
+	{
+		resize(m_size + 1);
+		m_data[m_size - 1] = ch;
+	}
+
+	return *this;
+}
+
 inline string& string::operator+=(const_reference c) { append(c); return *this; }
 
 inline bool string::empty() const		{ return m_size == 0; }

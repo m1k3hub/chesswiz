@@ -443,6 +443,23 @@ Board::hashPromotedPiece(Square s, piece::ID piece, variant::Type variant)
 
 
 void
+Board::rehashPromoted(Square s, piece::ID piece, variant::Type variant)
+{
+	// Exchange the key of an ordinary piece with the key of a promoted piece.
+	hashPiece(s, piece);
+	hashPromotedPiece(s, piece, variant);
+}
+
+
+void
+Board::rehashPromoted(Square from, Square to, piece::ID piece, variant::Type variant)
+{
+	rehashPromoted(from, piece, variant);
+	rehashPromoted(to, piece, variant);
+}
+
+
+void
 Board::hashCastling(Index right)
 {
 	M_ASSERT(m_castleRookAtStart[right] != Null);
@@ -471,9 +488,13 @@ Board::hashCastling(color::ID color)
 
 
 void
-Board::hashChecksGiven(color::ID color, unsigned n)
+Board::hashNextCheck(unsigned color, unsigned n)
 {
-	M_ASSERT(n < 3);
+	// NOTE: do not overload hashChecksGiven(white, black): m_stm is a Byte, so
+	// the overload taking both counts would be chosen.
+
+	if (n >= 3)
+		return; // the game is already over, but illegal continuations are possible
 
 	uint64_t const* arr = rand64::ChecksGiven + ::mul4(color);
 
@@ -487,8 +508,8 @@ Board::hashChecksGiven(color::ID color, unsigned n)
 void
 Board::hashChecksGiven(unsigned white, unsigned black)
 {
-	M_ASSERT(white <= 3);
-	M_ASSERT(black <= 3);
+	white = mstl::min(white, 3u); // see hashNextCheck()
+	black = mstl::min(black, 3u);
 
 	if (white) m_hash ^= rand64::ChecksGiven[::mul4(White) + white];
 	if (black) m_hash ^= rand64::ChecksGiven[::mul4(Black) + black];
@@ -529,6 +550,14 @@ Board::hashHoldingChanged(piece::ID piece, Byte count)
 }
 
 
+// The lowest n bits set. An (invalid) setup may contain up to 64 pieces of the same type.
+static inline unsigned
+unaryMask(unsigned n)
+{
+	return n < 16 ? (1u << n) - 1 : 0xffffu;
+}
+
+
 namespace db { // GCC will not compile without explicit namespace
 
 template <>
@@ -536,7 +565,7 @@ inline
 void
 Board::incrMaterial<piece::Pawn>(unsigned color)
 {
-	m_matSig.part[color].pawn = (1 << ++m_material[color].pawn) - 1;
+	m_matSig.part[color].pawn = ::unaryMask(++m_material[color].pawn);
 }
 
 
@@ -545,7 +574,7 @@ inline
 void
 Board::incrMaterial<piece::Knight>(unsigned color)
 {
-	m_matSig.part[color].knight = (1 << ++m_material[color].knight) - 1;
+	m_matSig.part[color].knight = ::unaryMask(++m_material[color].knight);
 }
 
 
@@ -554,7 +583,7 @@ inline
 void
 Board::incrMaterial<piece::Bishop>(unsigned color)
 {
-	m_matSig.part[color].bishop = (1 << ++m_material[color].bishop) - 1;
+	m_matSig.part[color].bishop = ::unaryMask(++m_material[color].bishop);
 }
 
 
@@ -563,7 +592,7 @@ inline
 void
 Board::incrMaterial<piece::Rook>(unsigned color)
 {
-	m_matSig.part[color].rook = (1 << ++m_material[color].rook) - 1;
+	m_matSig.part[color].rook = ::unaryMask(++m_material[color].rook);
 }
 
 
@@ -572,7 +601,7 @@ inline
 void
 Board::incrMaterial<piece::Queen>(unsigned color)
 {
-	m_matSig.part[color].queen = (1 << ++m_material[color].queen) - 1;
+	m_matSig.part[color].queen = ::unaryMask(++m_material[color].queen);
 }
 
 
@@ -581,7 +610,7 @@ inline
 void
 Board::incrMaterial<piece::King>(unsigned color)
 {
-	uint16_t k = (1 << ++m_material[color].king) - 1;
+	uint16_t k = ::unaryMask(++m_material[color].king);
 	if (color == White) m_whiteKing = k; else m_blackKing = k;
 }
 
@@ -591,7 +620,7 @@ inline
 void
 Board::decrMaterial<piece::Pawn>(unsigned color)
 {
-	m_matSig.part[color].pawn = (1 << --m_material[color].pawn) - 1;
+	m_matSig.part[color].pawn = ::unaryMask(--m_material[color].pawn);
 }
 
 
@@ -600,7 +629,7 @@ inline
 void
 Board::decrMaterial<piece::Knight>(unsigned color)
 {
-	m_matSig.part[color].knight = (1 << --m_material[color].knight) - 1;
+	m_matSig.part[color].knight = ::unaryMask(--m_material[color].knight);
 }
 
 
@@ -609,7 +638,7 @@ inline
 void
 Board::decrMaterial<piece::Bishop>(unsigned color)
 {
-	m_matSig.part[color].bishop = (1 << --m_material[color].bishop) - 1;
+	m_matSig.part[color].bishop = ::unaryMask(--m_material[color].bishop);
 }
 
 
@@ -618,7 +647,7 @@ inline
 void
 Board::decrMaterial<piece::Rook>(unsigned color)
 {
-	m_matSig.part[color].rook = (1 << --m_material[color].rook) - 1;
+	m_matSig.part[color].rook = ::unaryMask(--m_material[color].rook);
 }
 
 
@@ -627,7 +656,7 @@ inline
 void
 Board::decrMaterial<piece::Queen>(unsigned color)
 {
-	m_matSig.part[color].queen = (1 << --m_material[color].queen) - 1;
+	m_matSig.part[color].queen = ::unaryMask(--m_material[color].queen);
 }
 
 
@@ -636,7 +665,7 @@ inline
 void
 Board::decrMaterial<piece::King>(unsigned color)
 {
-	uint16_t k = (1 << --m_material[color].king) - 1;
+	uint16_t k = ::unaryMask(--m_material[color].king);
 	if (color == White) m_whiteKing = k; else m_blackKing = k;
 }
 
@@ -648,7 +677,7 @@ Board::addToMyHolding<piece::Pawn>(variant::Type variant, unsigned color)
 {
 // catch GCC bug:
 // "internal compiler error: in expand_expr_addr_expr_1, at expr.c:7597"
-#if __GNUC_PREREQ(4,5)
+#if MSTL_GNUC_PREREQ(4,5)
 	hashHoldingChanged(::toPiece(piece::Pawn, color), m_holding[color].pawn);
 	++m_holding[color].pawn;
 #else
@@ -664,7 +693,7 @@ Board::addToMyHolding<piece::Knight>(variant::Type variant, unsigned color)
 {
 // catch GCC bug:
 // "internal compiler error: in expand_expr_addr_expr_1, at expr.c:7597"
-#if __GNUC_PREREQ(4,5)
+#if MSTL_GNUC_PREREQ(4,5)
 	hashHoldingChanged(::toPiece(piece::Knight, color), m_holding[color].knight);
 	++m_holding[color].knight;
 #else
@@ -680,7 +709,7 @@ Board::addToMyHolding<piece::Bishop>(variant::Type variant, unsigned color)
 {
 // catch GCC bug:
 // "internal compiler error: in expand_expr_addr_expr_1, at expr.c:7597"
-#if __GNUC_PREREQ(4,5)
+#if MSTL_GNUC_PREREQ(4,5)
 	hashHoldingChanged(::toPiece(piece::Bishop, color), m_holding[color].bishop);
 	++m_holding[color].bishop;
 #else
@@ -696,7 +725,7 @@ Board::addToMyHolding<piece::Rook>(variant::Type variant, unsigned color)
 {
 // catch GCC bug:
 // "internal compiler error: in expand_expr_addr_expr_1, at expr.c:7597"
-#if __GNUC_PREREQ(4,5)
+#if MSTL_GNUC_PREREQ(4,5)
 	hashHoldingChanged(::toPiece(piece::Rook, color), m_holding[color].rook);
 	++m_holding[color].rook;
 #else
@@ -712,7 +741,7 @@ Board::addToMyHolding<piece::Queen>(variant::Type variant, unsigned color)
 {
 // catch GCC bug:
 // "internal compiler error: in expand_expr_addr_expr_1, at expr.c:7597"
-#if __GNUC_PREREQ(4,5)
+#if MSTL_GNUC_PREREQ(4,5)
 	hashHoldingChanged(::toPiece(piece::Queen, color), m_holding[color].queen);
 	++m_holding[color].queen;
 #else
@@ -1376,7 +1405,7 @@ Board::prepareForPrint(Move& move, variant::Type variant, Representation represe
 						move.setMate();
 
 					if (variant::isThreeCheck(variant))
-						move.setChecksGiven(m_checksGiven[m_stm] + 1);
+						move.setChecksGiven(mstl::min(3u, unsigned(m_checksGiven[m_stm]) + 1));
 				}
 			}
 
@@ -2589,6 +2618,24 @@ Board::tryCastleLong(color::ID color)
 }
 
 
+bool
+Board::isCastlingRookSquare(color::ID color, Square square) const
+{
+	if (!kingOnBoard(color) || ::rank(m_ksq[color]) != HomeRank[color])
+		return false;
+
+	uint64_t bit = set1Bit(square);
+
+	if (rooks(color) & bit)
+		return true;
+
+	// NOTE: in handicap games the rook is probably missing (only allowed in standard chess)
+	return	::fyle(m_ksq[color]) == FyleE
+			&& (::fyle(square) == FyleA || ::fyle(square) == FyleH)
+			&& !(m_occupied & bit);
+}
+
+
 Square
 Board::shortCastlingRook(color::ID color) const
 {
@@ -3067,6 +3114,7 @@ Board::setup(char const* fen, variant::Type variant)
 	// denotes the pieces in holding; for example "/QQRbnp".
 
 	unsigned		s = 56;		// Piece position
+	unsigned		rank = 56;	// Start of current rank
 	char const*	p = fen;
 
 	clear();
@@ -3081,7 +3129,11 @@ Board::setup(char const* fen, variant::Type variant)
 	{
 		if (*p == '/')
 		{
-			if (s == 8)
+			if (s != rank + 8)
+			{
+				return 0; // incomplete rank
+			}
+			else if (rank == 0)
 			{
 				if (isalpha(p[1]))
 				{
@@ -3100,18 +3152,15 @@ Board::setup(char const* fen, variant::Type variant)
 				// else:
 				// Some guys are ending the first part with a superfluous '/'.
 			}
-			else if (s < 16)
-			{
-				return 0;
-			}
 			else
 			{
-				s -= 16;
+				s = (rank -= 8);
 			}
 		}
 		else if (::isdigit(*p))
 		{
-			s += *p - '0';
+			if ((s += *p - '0') > rank + 8)
+				return 0;
 		}
 		else if (*p == '~')
 		{
@@ -3122,9 +3171,9 @@ Board::setup(char const* fen, variant::Type variant)
 			if (variant::isZhouse(variant))
 				markAsPromoted(s - 1, variant);
 		}
-		else if (s > 63)
+		else if (s >= rank + 8)
 		{
-			return 0;
+			return 0; // too many squares, the pieces would overlap
 		}
 		else
 		{
@@ -3300,7 +3349,7 @@ Board::setup(char const* fen, variant::Type variant)
 		}
 	}
 
-	if (s != 8)
+	if (rank != 0 || s != 8)
 		return 0;
 
 	// Set remainder of board data appropriately
@@ -3357,6 +3406,9 @@ Board::setup(char const* fen, variant::Type variant)
 					Byte fyle	= ::toFYLE(*p);
 					Byte square	= sq::make(fyle, Rank1);
 
+					if (!isCastlingRookSquare(White, square))
+						break; // like 'KQkq': ignore the right if castling is impossible
+
 					if (fyle < ::fyle(m_ksq[White]))
 					{
 						setCastleLong(White, square);
@@ -3377,6 +3429,9 @@ Board::setup(char const* fen, variant::Type variant)
 
 					Byte fyle	= ::toFyle(*p);
 					Byte square	= sq::make(fyle, Rank8);
+
+					if (!isCastlingRookSquare(Black, square))
+						break; // like 'KQkq': ignore the right if castling is impossible
 
 					if (fyle < ::fyle(m_ksq[Black]))
 					{
@@ -3432,6 +3487,20 @@ Board::setup(char const* fen, variant::Type variant)
 			return 0;
 
 		setEnPassantSquare(sq::make(::toFyle(c), ::toRank(*p++)));
+
+		// Without a pawn to capture the move generator would corrupt the board. An occupied
+		// square is reported by validate(), but this check does not apply to Antichess.
+		if (m_epSquare != Null)
+		{
+			uint64_t pawn = PawnF1[m_stm ^ 1][m_epSquare] & m_pawns & m_occupiedBy[m_stm ^ 1];
+
+			if (	!pawn
+				|| ::rank(m_epSquare) != EpRank[m_stm]
+				|| (variant::isAntichess(variant) && (m_occupied & set1Bit(m_epSquare))))
+			{
+				setEnPassantSquare(Null);
+			}
+		}
 	}
 
 	while (*p == ' ')
@@ -4415,14 +4484,14 @@ Board::generateNonCapturingPieceMoves(variant::Type variant, MoveList& result) c
 	}
 	else
 	{
-		uint64_t moves = kingAttacks(m_ksq[m_stm]) & ~m_occupiedBy[m_stm] & ~m_kings;
+		uint64_t moves = kingAttacks(m_ksq[m_stm]) & ~m_occupied;
 
 		while (moves)
 		{
 			uint8_t to = lsbClear(moves);
 
 			if (!isAttackedBy(m_stm ^ 1, to))
-				result.append(Move::genKingMove(m_ksq[m_stm], to, m_piece[to]));
+				result.append(Move::genKingMove(m_ksq[m_stm], to, piece::None));
 		}
 	}
 }
@@ -5059,7 +5128,11 @@ Board::parseMove(	char const* algebraic,
 				{
 					toSq1 = fromSquare + (m_stm == White ? +7 : -9);
 
-					if (toSq1 >= 0)
+					if (toSq1 < 0 || toSq1 >= 64)
+					{
+						toSq1 = -1;
+					}
+					else
 					{
 						Move move = prepareMove(fromSquare, toSq1, variant, constraint);
 
@@ -5072,7 +5145,11 @@ Board::parseMove(	char const* algebraic,
 				{
 					toSq2 = fromSquare + (m_stm == White ? +9 : -7);
 
-					if (toSq2 >= 0)
+					if (toSq2 < 0 || toSq2 >= 64)
+					{
+						toSq2 = -1;
+					}
+					else
 					{
 						Move move = prepareMove(fromSquare, toSq2, variant, constraint);
 
@@ -5557,7 +5634,10 @@ Board::doMove(Move const& m, variant::Type variant)
 			m_piece[to] = piece::Knight;
 			hashPiece(from, to, ::toPiece(piece::Knight, m_stm));
 			if (m_promotedPieces[m_stm] & fromMask)
+			{
 				m_promotedPieces[m_stm] ^= bothMask;
+				rehashPromoted(from, to, ::toPiece(piece::Knight, m_stm), variant);
+			}
 			break;
 
 		case piece::Bishop:
@@ -5566,7 +5646,10 @@ Board::doMove(Move const& m, variant::Type variant)
 			m_piece[to] = piece::Bishop;
 			hashPiece(from, to, ::toPiece(piece::Bishop, m_stm));
 			if (m_promotedPieces[m_stm] & fromMask)
+			{
 				m_promotedPieces[m_stm] ^= bothMask;
+				rehashPromoted(from, to, ::toPiece(piece::Bishop, m_stm), variant);
+			}
 			break;
 
 		case piece::Rook:
@@ -5585,7 +5668,10 @@ Board::doMove(Move const& m, variant::Type variant)
 				}
 			}
 			if (m_promotedPieces[m_stm] & fromMask)
+			{
 				m_promotedPieces[m_stm] ^= bothMask;
+				rehashPromoted(from, to, ::toPiece(piece::Rook, m_stm), variant);
+			}
 			break;
 
 		case piece::Queen:
@@ -5594,7 +5680,10 @@ Board::doMove(Move const& m, variant::Type variant)
 			m_piece[to] = piece::Queen;
 			hashPiece(from, to, ::toPiece(piece::Queen, m_stm));
 			if (m_promotedPieces[m_stm] & fromMask)
+			{
 				m_promotedPieces[m_stm] ^= bothMask;
+				rehashPromoted(from, to, ::toPiece(piece::Queen, m_stm), variant);
+			}
 			break;
 
 		case piece::King:
@@ -5685,8 +5774,7 @@ Board::doMove(Move const& m, variant::Type variant)
 
 			if (variant::isThreeCheck(variant) && givesCheck())
 			{
-				M_ASSERT(m_checksGiven[m_stm] < 3);
-				hashChecksGiven(m_stm, m_checksGiven[m_stm]++);
+				hashNextCheck(m_stm, m_checksGiven[m_stm]++);
 			}
 
 			swapToMove();
@@ -5789,8 +5877,11 @@ Board::doMove(Move const& m, variant::Type variant)
 						if (to == m_castleRookAtStart[index])
 						{
 							m_castleRookCurr[index] = to;
-							m_castle |= kingSide(color::ID(m_stm));
-							hashCastling(Index(index));
+							if (!(m_castle & kingSide(color::ID(m_stm)))) // may exist without rook
+							{
+								m_castle |= kingSide(color::ID(m_stm));
+								hashCastling(Index(index));
+							}
 						}
 						else
 						{
@@ -5798,8 +5889,11 @@ Board::doMove(Move const& m, variant::Type variant)
 							if (to == m_castleRookAtStart[index])
 							{
 								m_castleRookCurr[index] = to;
-								m_castle |= queenSide(color::ID(m_stm));
-								hashCastling(Index(index));
+								if (!(m_castle & queenSide(color::ID(m_stm)))) // may exist without rook
+								{
+									m_castle |= queenSide(color::ID(m_stm));
+									hashCastling(Index(index));
+								}
 							}
 						}
 					}
@@ -5851,7 +5945,11 @@ Board::doMove(Move const& m, variant::Type variant)
 			decrMaterial<piece::Knight>(sntm);
 			hashPiece(to, ::toPiece(piece::Knight, sntm));
 			if (variant::isZhouse(variant))
+			{
+				if (m_promotedPieces[sntm] & toMask)
+					rehashPromoted(to, ::toPiece(piece::Knight, sntm), variant);
 				m_partner->addToHolding<piece::Knight>(toMask, variant, sntm);
+			}
 			break;
 
 		case piece::Bishop:
@@ -5861,7 +5959,11 @@ Board::doMove(Move const& m, variant::Type variant)
 			decrMaterial<piece::Bishop>(sntm);
 			hashPiece(to, ::toPiece(piece::Bishop, sntm));
 			if (variant::isZhouse(variant))
+			{
+				if (m_promotedPieces[sntm] & toMask)
+					rehashPromoted(to, ::toPiece(piece::Bishop, sntm), variant);
 				m_partner->addToHolding<piece::Bishop>(toMask, variant, sntm);
+			}
 			break;
 
 		case piece::Rook:
@@ -5881,7 +5983,11 @@ Board::doMove(Move const& m, variant::Type variant)
 			decrMaterial<piece::Rook>(sntm);
 			hashPiece(to, ::toPiece(piece::Rook, sntm));
 			if (variant::isZhouse(variant))
+			{
+				if (m_promotedPieces[sntm] & toMask)
+					rehashPromoted(to, ::toPiece(piece::Rook, sntm), variant);
 				m_partner->addToHolding<piece::Rook>(toMask, variant, sntm);
+			}
 			break;
 
 		case piece::Queen:
@@ -5891,7 +5997,11 @@ Board::doMove(Move const& m, variant::Type variant)
 			decrMaterial<piece::Queen>(sntm);
 			hashPiece(to, ::toPiece(piece::Queen, sntm));
 			if (variant::isZhouse(variant))
+			{
+				if (m_promotedPieces[sntm] & toMask)
+					rehashPromoted(to, ::toPiece(piece::Queen, sntm), variant);
 				m_partner->addToHolding<piece::Queen>(toMask, variant, sntm);
+			}
 			break;
 
 		case piece::King:
@@ -5901,6 +6011,13 @@ Board::doMove(Move const& m, variant::Type variant)
 			m_occupiedBy[sntm] ^= toMask;
 			decrMaterial<piece::King>(sntm);
 			hashPiece(to, ::toPiece(piece::King, sntm));
+			if (canCastle(color::ID(sntm)))
+			{
+				hashCastling(color::ID(sntm));
+				destroyCastle(color::ID(sntm));
+				m_castleRookCurr[::kingSideIndex(sntm)] = Null;
+				m_castleRookCurr[::queenSideIndex(sntm)] = Null;
+			}
 			break;
 
 		case Move::En_Passant:
@@ -5931,8 +6048,7 @@ Board::doMove(Move const& m, variant::Type variant)
 
 	if (variant::isThreeCheck(variant) && givesCheck())
 	{
-		M_ASSERT(m_checksGiven[m_stm] < 3);
-		hashChecksGiven(m_stm, m_checksGiven[m_stm]++);
+		hashNextCheck(m_stm, m_checksGiven[m_stm]++);
 	}
 
 	swapToMove();
@@ -5957,14 +6073,16 @@ Board::undoMove(Move const& m, variant::Type variant)
 	if (variant::isThreeCheck(variant) && isInCheck())
 	{
 		M_ASSERT(m_checksGiven[sntm] > 0);
-		hashChecksGiven(sntm, --m_checksGiven[sntm]);
+		hashNextCheck(sntm, --m_checksGiven[sntm]);
 	}
 
 	switch (m.action())
 	{
 		case Move::Null_Move:
+			// The null move has cleared the en passant square.
 			swapToMove();
 			--m_plyNumber;
+			restoreStates(m);
 			return;
 
 		case Move::One_Forward:
@@ -5988,7 +6106,10 @@ Board::undoMove(Move const& m, variant::Type variant)
 			m_piece[from] = piece::Knight;
 			hashPiece(from, to, ::toPiece(piece::Knight, sntm));
 			if (m_promotedPieces[sntm] & toMask)
+			{
 				m_promotedPieces[sntm] ^= bothMask;
+				rehashPromoted(from, to, ::toPiece(piece::Knight, sntm), variant);
+			}
 			break;
 
 		case piece::Bishop:
@@ -5996,7 +6117,10 @@ Board::undoMove(Move const& m, variant::Type variant)
 			m_piece[from] = piece::Bishop;
 			hashPiece(from, to, ::toPiece(piece::Bishop, sntm));
 			if (m_promotedPieces[sntm] & toMask)
+			{
 				m_promotedPieces[sntm] ^= bothMask;
+				rehashPromoted(from, to, ::toPiece(piece::Bishop, sntm), variant);
+			}
 			break;
 
 		case piece::Rook:
@@ -6004,7 +6128,10 @@ Board::undoMove(Move const& m, variant::Type variant)
 			m_piece[from] = piece::Rook;
 			hashPiece(from, to, ::toPiece(piece::Rook, sntm));
 			if (m_promotedPieces[sntm] & toMask)
+			{
 				m_promotedPieces[sntm] ^= bothMask;
+				rehashPromoted(from, to, ::toPiece(piece::Rook, sntm), variant);
+			}
 			break;
 
 		case piece::Queen:
@@ -6012,7 +6139,10 @@ Board::undoMove(Move const& m, variant::Type variant)
 			m_piece[from] = piece::Queen;
 			hashPiece(from, to, ::toPiece(piece::Queen, sntm));
 			if (m_promotedPieces[sntm] & toMask)
+			{
 				m_promotedPieces[sntm] ^= bothMask;
+				rehashPromoted(from, to, ::toPiece(piece::Queen, sntm), variant);
+			}
 			break;
 
 		case piece::King:
@@ -6215,7 +6345,11 @@ Board::undoMove(Move const& m, variant::Type variant)
 			incrMaterial<piece::Knight>(m_stm);
 			hashPiece(to, ::toPiece(piece::Knight, m_stm));
 			if (variant::isZhouse(variant))
+			{
+				if (m_capturePromoted)
+					rehashPromoted(to, ::toPiece(piece::Knight, m_stm), variant);
 				m_partner->removeFromHolding<piece::Knight>(toMask, variant, m_stm);
+			}
 			break;
 
 		case piece::Bishop:
@@ -6224,7 +6358,11 @@ Board::undoMove(Move const& m, variant::Type variant)
 			incrMaterial<piece::Bishop>(m_stm);
 			hashPiece(to, ::toPiece(piece::Bishop, m_stm));
 			if (variant::isZhouse(variant))
+			{
+				if (m_capturePromoted)
+					rehashPromoted(to, ::toPiece(piece::Bishop, m_stm), variant);
 				m_partner->removeFromHolding<piece::Bishop>(toMask, variant, m_stm);
+			}
 			break;
 
 		case piece::Rook:
@@ -6233,7 +6371,11 @@ Board::undoMove(Move const& m, variant::Type variant)
 			incrMaterial<piece::Rook>(m_stm);
 			hashPiece(to, ::toPiece(piece::Rook, m_stm));
 			if (variant::isZhouse(variant))
+			{
+				if (m_capturePromoted)
+					rehashPromoted(to, ::toPiece(piece::Rook, m_stm), variant);
 				m_partner->removeFromHolding<piece::Rook>(toMask, variant, m_stm);
+			}
 			break;
 
 		case piece::Queen:
@@ -6242,7 +6384,11 @@ Board::undoMove(Move const& m, variant::Type variant)
 			incrMaterial<piece::Queen>(m_stm);
 			hashPiece(to, ::toPiece(piece::Queen, m_stm));
 			if (variant::isZhouse(variant))
+			{
+				if (m_capturePromoted)
+					rehashPromoted(to, ::toPiece(piece::Queen, m_stm), variant);
 				m_partner->removeFromHolding<piece::Queen>(toMask, variant, m_stm);
+			}
 			break;
 
 		case piece::King:
@@ -6557,6 +6703,28 @@ Board::prepareMove(Square from, Square to, variant::Type variant, move::Constrai
 	M_ASSERT(from != Null);
 	M_ASSERT(to != Null);
 
+	if (variant == variant::Losers && m_ksq[m_stm] == from)
+	{
+		// The castling rules are the same, but captures are compulsory.
+		Move castling = prepareMove(from, to, variant::Normal, constraint);
+
+		if (castling.isCastling())
+		{
+			MoveList captures;
+
+			generateCapturingPawnMoves(variant, captures);
+			generateCapturingPieceMoves(variant, captures);
+			filterLegalMoves(captures, variant);
+
+			if (captures.isEmpty())
+				return castling;
+			if (constraint == move::DontAllowIllegalMove)
+				return Move::empty();
+
+			return setMoveColor(Move::genCastling(castling.from(), castling.to()));
+		}
+	}
+
 	uint64_t src = set1Bit(from);
 
 	if (!(m_occupiedBy[m_stm] & src))
@@ -6675,8 +6843,10 @@ Board::prepareMove(Square from, Square to, variant::Type variant, move::Constrai
 			break;
 
 		case piece::King:
-			if (!isAntichessExceptLosers(variant) && !(kingAttacks(to) & src))
+			if (!(kingAttacks(to) & src))
 			{
+				if (isAntichessExceptLosers(variant))
+					return Move::empty(); // no castling, but the king cannot jump anywhere
 				if ((move = prepareCastle(from, to, constraint)))
 					move.setColor(m_stm);
 				return move;
@@ -6762,7 +6932,8 @@ Board::prepareMove(Move& move, variant::Type variant, move::Constraint constrain
 		{
 			if (variant != variant::Losers || !isIntoCheck(move, variant))
 			{
-				if (!move.isCapture() && (variant != variant::Losers || !isInCheck()))
+				// Losers: also in check, if a capture is a legal answer then it is compulsory.
+				if (!move.isCapture())
 				{
 					MoveList result;
 					generateCapturingPawnMoves(variant, result);
@@ -6781,8 +6952,12 @@ Board::prepareMove(Move& move, variant::Type variant, move::Constraint constrain
 					move.setLegalMove();
 				}
 			}
+			else if (constraint == move::DontAllowIllegalMove)
+			{
+				move.clear();
+			}
 		}
-		else if (variant::isThreeCheck(variant) && m_checksGiven[m_stm ^ 1] == 3)
+		else if (variant::isThreeCheck(variant) && m_checksGiven[m_stm ^ 1] >= 3)
 		{
 			move.clear();
 		}
@@ -7260,7 +7435,11 @@ Board::toFen(mstl::string& result, variant::Type variant, Format format) const
 	{
 		// checks given counter (+<checks given with White>+<checks given with Black>)
 		if (m_checksGiven[White] | m_checksGiven[Black])
-			result.format(" +%u+%u", m_checksGiven[White], m_checksGiven[Black]);
+		{
+			result.format(	" +%u+%u",
+								mstl::min(3u, unsigned(m_checksGiven[White])),
+								mstl::min(3u, unsigned(m_checksGiven[Black])));
+		}
 	}
 
 	return result;

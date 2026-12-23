@@ -242,17 +242,17 @@ quote(mstl::string const& s)
 static bool
 isMoveToken(char const* s)
 {
-	while (CharToType[int(*s)] != None)
+	while (CharToType[static_cast<unsigned char>(*s)] != None)
 		++s;
 
-	return !::isalnum(*s);
+	return !::isalnum(static_cast<unsigned char>(*s));
 }
 
 
 static char const*
 skipMoveToken(char const* s)
 {
-	while (CharToType[int(*s)] != None)
+	while (CharToType[static_cast<unsigned char>(*s)] != None)
 		++s;
 
 	return s;
@@ -1415,10 +1415,17 @@ PgnReader::convertToUtf(mstl::string& s)
 
 			CharsetDetector detector;
 
-			detector.HandleData(s, s.size());
-			detector.DataEnd();
-			
-			if (detector.m_encoding == sys::utf8::Codec::utf8())
+			// The detector needs more text than a single tag or comment to recognize
+			// UTF-8, but text in another encoding is hardly ever valid UTF-8.
+			bool isUtf8 = sys::utf8::validate(s);
+
+			if (!isUtf8)
+			{
+				detector.HandleData(s, s.size());
+				detector.DataEnd();
+			}
+
+			if (isUtf8 || detector.m_encoding == sys::utf8::Codec::utf8())
 			{
 				setUtf8Codec();
 			}
@@ -1959,6 +1966,11 @@ PgnReader::get(bool allowEndOfInput)
 				m_lineEnd = m_line.end();
 				m_lineEnd[0] = '\0';
 			}
+
+			// A stray null byte would be taken as the end of input (all following games lost),
+			// and it would break the null terminated strings in the game data.
+			for (char* p = m_linePos; (p = static_cast<char*>(::memchr(p, 0, m_lineEnd - p))); )
+				*p++ = ' ';
 
 			if (!m_figurine.empty() && (!m_parsingTags || *m_line.begin() != '['))
 				replaceFigurineSet("KQRBNP", m_figurine, m_line);
@@ -3445,7 +3457,7 @@ PgnReader::readTagValue(mstl::string& s)
 		switch (c)
 		{
 			case '\n':
-				if (s.back() == ']')
+				if (!s.empty() && s.back() == ']')
 				{
 					putback(']');
 					s.pop_back();
@@ -3474,21 +3486,23 @@ PgnReader::readTagValue(mstl::string& s)
 					if ((c = get()) == '\n')
 						sendError(doubleQuoteSeen ? UnterminatedString : TagValueExpected, m_prevPos);
 
-					if (doubleQuoteSeen || c != ']')
+					if (doubleQuoteSeen && c == '"')
 					{
 						int c2 = get();
 						putback(c2);
 
 						if (c2 == ']')
 						{
+							// an unescaped backslash at the end of the value
 							s += '\\';
 							return;
 						}
-						if (c != '"')
-						{
-							c = '\\';
-							putback(c);
-						}
+					}
+					else if (c != '\\')
+					{
+						// not an escape sequence: keep both characters
+						putback(c);
+						c = '\\';
 					}
 				}
 				break;
@@ -4735,12 +4749,17 @@ PgnReader::parseNag(Token prevToken, int)
 	unsigned nag = 0;
 
 	do
-		nag = nag*10 + get() - '0';
+		nag = mstl::min(nag*10 + get() - '0', 999u);
 	while (::isdigit(*m_linePos));
 
-	nag::ID myNag = nag::map((prevToken & (kSan | kNag))
+	nag::ID myNag = nag::Null;
+
+	if (nag <= 255) // greater values do not exist in any format
+	{
+		myNag = nag::map((prevToken & (kSan | kNag))
 										? nag::ID(nag)
-										: nag::prefix::map(nag::ID(nag::ID(nag))));
+										: nag::prefix::map(nag::ID(nag)));
+	}
 
 	if (myNag == nag::Null || myNag >= nag::Scidb_Last)
 		sendWarning(InvalidNag, mstl::string("$") + ::itos(nag));

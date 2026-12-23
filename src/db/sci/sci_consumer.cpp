@@ -237,7 +237,7 @@ Consumer::writeComment(Byte position, Comment const& comment)
 			flag |= comm::Ante_Oth;
 		flag |= position;
 
-		m_text.put(comment.content(), comment.size() + 1);
+		m_text.put(comment.content());
 	}
 
 	return flag;

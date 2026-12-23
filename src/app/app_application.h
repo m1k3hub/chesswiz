@@ -537,6 +537,13 @@ private:
 	GameP createIntermediateGame(GameP original);
 	GameP insertScratchGame(unsigned position, db::variant::Type variant);
 	GameP insertGame(unsigned position);
+
+	// These functions are throwing if the game/database does not exist (anymore).
+	GameP& gameEntry(unsigned position);
+	GameP const& gameEntry(unsigned position) const;
+	CursorP& cursorEntry(mstl::string const& name);
+	CursorP const& cursorEntry(mstl::string const& name) const;
+	template <class T> static T& checked(T* cursor, char const* name);
 	Cursor* findBase(mstl::string const& name);
 	Cursor* findBase(mstl::string const& name, db::variant::Type variant);
 	Cursor const* findBase(	mstl::string const& name) const;

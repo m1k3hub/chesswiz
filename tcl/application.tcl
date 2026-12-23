@@ -2459,87 +2459,31 @@ proc InstallUpdate {item} {
 
 
 proc EmbedUnsavedFiles {unsaved w infoFont alertFont} {
-	::html $w.t \
-		-center no \
-		-fittowidth no \
-		-borderwidth 0 \
-		-doublebuffer no \
-		-exportselection yes \
-		-imagecmd [namespace code GetImage] \
-		-css "html { background: [$w cget -background] }"
-		;
-	place $w.t -x 10 -y 0
-
-	$w.t onmouseover [list [namespace current]::MouseEnter $w.t]
-	$w.t onmouseout  [list [namespace current]::MouseLeave $w.t]
-
-	array set font [font actual $infoFont]
-	set family $font(-family)
-	set size [expr {abs($font(-size)) + 4}]
-
-	append content "<table style='font-family: ${family}; font-size: ${size}px;'>"
+	set row 0
 
 	foreach file $unsaved {
 		lassign [::scidb::db::get changes $file] added changed deleted descriptionHasChanged
-		append content "<tr>"
-		append content "<td id='$file'>[::util::databaseName $file]&ensp;</td>"
-		if {$deleted > 0} {
-			append content "<td id='Deleted' count='$deleted'><img src='deleted'></td>"
-		}
-		if {$changed > 0} {
-			append content "<td id='Changed' count='$changed'><img src='edit'></td>"
-		}
-		if {$added > 0} {
-			append content "<td id='Added' count='$added'><img src='plus'></td>"
-		}
-		if {$descriptionHasChanged} {
-			append content "<td id='DescriptionHasChanged'><img src='info'></td>"
-		}
-		append content "</tr>"
-	}
 
-	append content "</table>"
-	lassign [$w.t parse $content] x0 y0 x1 y1
-	set margins [expr {2*[$w.t margin]}]
-	set width [expr {$x1 - $x0 + $margins + 10}]
-	set height [expr {$y1 - $y0 + $margins}]
-	$w configure -width $width -height $height
-	$w.t configure -width $width ;# prevent endless loop in Tk lib (Tk bug)
-}
+		grid [tk::label $w.file-$row -text [::util::databaseName $file] -font $infoFont] \
+			-row $row -column 0 -sticky w -padx {10 5}
+		::tooltip::tooltip $w.file-$row $file
 
-
-proc GetImage {code} {
-	return [list [set ::icon::12x12::$code] [namespace code DoNothing]]
-}
-
-
-proc DoNothing {args} {
-	# nothing to do
-}
-
-
-proc MouseEnter {w nodes} {
-	foreach node $nodes {
-		set id [$node attribute -default {} id]
-		if {[llength $id]} {
-			if {[info exists mc::$id]} {
-				set count [$node attribute -default 0 count]
-				if {$count} {
-					set id [format [set mc::$id] $count]
-				} else {
-					set id [set mc::$id]
-				}
+		set col 1
+		foreach {icon count msg} [list \
+			deleted	$deleted						Deleted \
+			edit		$changed						Changed \
+			plus		$added						Added \
+			info		$descriptionHasChanged	DescriptionHasChanged \
+		] {
+			if {$count > 0} {
+				set lbl [tk::label $w.$icon-$row -image [set ::icon::12x12::$icon]]
+				grid $lbl -row $row -column $col -padx 2
+				::tooltip::tooltip $lbl [format [set mc::$msg] $count]
 			}
-			::tooltip::show $w $id
+			incr col
 		}
-	}
-}
 
-
-proc MouseLeave {w nodes} {
-	foreach node $nodes {
-		set id [$node attribute -default {} id]
-		if {[llength $id]} { return [::tooltip::hide] }
+		incr row
 	}
 }
 

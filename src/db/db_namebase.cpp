@@ -864,7 +864,10 @@ Namebase::insertPlayer(	mstl::string const& name,
 		}
 		else
 		{
+			// e.g. the FIDE ID of a human, but the entry is declared as a program
 			p = nullptr;
+			fideID = 0;
+			fideIdFlag = false;
 		}
 	}
 

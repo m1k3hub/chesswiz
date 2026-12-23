@@ -422,7 +422,7 @@ Position::setup(ByteStream& strm, Byte h10, Byte h11)
 		if (h10 & (0x04 | 0x08 | 0x10 | 0x20))
 			board.fixBadCastlingRights();
 
-		if (h11 & 0x0f)
+		if ((h11 & 0x0f) && (h11 & 0x0f) <= 8)
 		{
 			static_assert(sq::Rank1 == 0, "not working");
 			static_assert(sq::Rank8 == 7, "not working");

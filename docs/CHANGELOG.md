@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased — data safety, damaged files and variant rules
+
+### Data loss and wrong data
+- Games pasted into a PGN database are now unsaved changes: Save writes them, and closing or quitting asks first. They used to be dropped without a warning.
+- One damaged game no longer aborts copying a whole database; the readable games are copied, and the bad one is reported.
+- ChessBase databases: names with accented letters no longer overwrite memory, and team names of newly added games come from the right record.
+- The quit prompt shows complete file names and the kind of changes; both were cut off.
+- PGN files whose first accented or special text is very short (`é`, `§`) are read as UTF-8; the whole file used to be garbled. A backslash in a PGN tag no longer damages the rest of the tag.
+- A variation with an en passant capture, given as the alternative to a null move, is read; the game used to be refused.
+
+### Damaged and unusual files
+- PGN files with NUL bytes, truncated game files, and damaged Scidb, Scid, ChessBase and archive files are read as far as possible, or are refused with an error, instead of crashing.
+- Malformed FENs are refused in every field.
+
+### Variants
+- Suicide/Giveaway: the king cannot jump across the board. Losers: captures are compulsory in check too, and illegal castling or self-check is not offered.
+- Position hashes of Three-check and Crazyhouse stay consistent after undo and promotion.
+
+### Stability
+- No crash when an engine exits while a command is sent to it, or when a closed database, a missing game or an outdated notation position is used.
+- Resizing or flipping the board after closing the notation pane with no game open no longer raises an error.
+
+### For developers
+- The core makefiles track header dependencies exactly (`-MMD`); deleting `.o` files after editing a header is no longer needed.
+- `make -C tests app-tcl` rebuilds the Tcl bundle in checkouts configured with a program suffix; it used to test the old one.
+- `run_app_tests.tcl` counts files which do not call `cleanupTests`; their failures were ignored.
+- New tests: `test_board_rules`, `test_app_damaged_files.tcl`, `test_app_unsaved_dialog.tcl`, and more cases in `test_parser_bounds`.
+
 ## 1.0 beta 5 (2026-12-04)
 
 ### 1-Click Shareable Links & Checkup Summary Cards

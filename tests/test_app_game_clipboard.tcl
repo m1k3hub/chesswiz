@@ -111,6 +111,43 @@ tcltest::test clipboard-single {copying one game and pasting adds exactly one} -
 	::scidb::test::clip::cleanup $dir
 } -result {1 1 1 1 1 1}
 
+tcltest::test clipboard-pgn-unsaved {games pasted into a PGN file are unsaved changes, and saving writes them} -setup {
+	set dir $::scidb::test::clip::dir
+	file mkdir $dir
+	::game::clipboard::clear
+	set pgn {}
+	foreach {name count} {pgnsrc 2 pgndst 1} {
+		set path [file normalize [file join $dir $name.pgn]]
+		set f [open $path w]
+		for {set i 1} {$i <= $count} {incr i} {
+			puts $f "\[Event \"$name\"\]\n\[White \"$name-$i\"\]\n\[Result \"*\"\]\n\n1. e4 *\n"
+		}
+		close $f
+		::application::database::openBase .application $path 0
+		lappend pgn $path
+	}
+	lassign $pgn src dst
+	::scidb::db::set readonly $dst 0
+} -body {
+	::game::clipboard::copy $src Normal {0 1}
+	set result [::game::clipboard::paste $dst Normal ::scidb::test::clip::Confirm]
+	lappend result [lindex [::scidb::db::get changes $dst] 0] \
+		[expr {$dst in [::scidb::app::get unsavedFiles]}] \
+		[::scidb::db::savePGN $dst utf-8 0 ::game::clipboard::NoProgress {}] \
+		[expr {$dst in [::scidb::app::get unsavedFiles]}]
+	set f [open $dst]
+	lappend result [regexp -all {White "pgn} [read $f]]
+	close $f
+	set result
+} -cleanup {
+	::game::clipboard::clear
+	foreach path $pgn {
+		catch { $::application::database::Vars(switcher) remove $path }
+		catch { ::scidb::db::close $path }
+	}
+	update
+} -result {2 2 1 Updated 0 3}
+
 tcltest::test clipboard-multi {copying three games and pasting adds exactly three} -setup {
 	set dir $::scidb::test::clip::dir
 	::game::clipboard::clear

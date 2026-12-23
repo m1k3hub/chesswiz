@@ -1780,7 +1780,9 @@ mstl::string
 Game::nextKey(mstl::string const& key) const
 {
 	edit::Key k(key);
-	return k.nextKey(k.findPosition(m_startNode, m_startBoard.plyNumber())).id();
+	MoveNode const* node = findNode(k);
+
+	return node ? k.nextKey(node).id() : key;
 }
 
 
@@ -1829,12 +1831,10 @@ Game::marks() const
 MarkSet const&
 Game::marks(edit::Key const& key) const
 {
-	M_REQUIRE(isValidKey(key));
+	static MarkSet const NoMarks;
 
-	MoveNode* node = key.findPosition(m_startNode, m_startBoard.plyNumber());
-
-	M_ASSERT(node);
-	return node->marks();
+	MoveNode const* node = findNode(key);
+	return node ? node->marks() : NoMarks;
 }
 
 
@@ -2974,7 +2974,16 @@ Game::addMoves(MoveList const& moves)
 bool
 Game::isValidKey(edit::Key const& key) const
 {
-	return key.findPosition(m_startNode, m_startBoard.plyNumber()) != 0;
+	return findNode(key) != 0;
+}
+
+
+// Returns null if the key does not belong to this game. This happens if a view is still
+// showing the previous game, for example after the start position has been changed.
+MoveNode*
+Game::findNode(edit::Key const& key) const
+{
+	return key.isValid() ? key.findPosition(m_startNode, m_startBoard.plyNumber()) : 0;
 }
 
 
@@ -4569,20 +4578,21 @@ Game::unfold()
 bool
 Game::isFolded(edit::Key const& key) const
 {
-	M_REQUIRE(isValidKey(key));
-	return key.findPosition(m_startNode, m_startBoard.plyNumber())->getLineStart()->isFolded();
+	MoveNode const* node = findNode(key);
+	return node && node->getLineStart()->isFolded();
 }
 
 
 void
 Game::setFolded(edit::Key const& key, bool flag)
 {
-	M_REQUIRE(isValidKey(key));
+	MoveNode* node = findNode(key);
 
-	if (key.level() == 0)
+	if (!node || key.level() == 0)
 		return;
 
-	MoveNode*	node		= key.findPosition(m_startNode, m_startBoard.plyNumber())->getLineStart();
+	node = node->getLineStart();
+
 	unsigned		update	= UpdatePgn;
 
 	node->setFolded(flag);
@@ -4608,9 +4618,6 @@ Game::setFolded(edit::Key const& key, bool flag)
 void
 Game::toggleFolded(edit::Key const& key)
 {
-	M_REQUIRE(isValidKey(key));
-	M_REQUIRE(key.level() > 0);
-
 	setFolded(key, !isFolded(key));
 }
 
@@ -4665,10 +4672,8 @@ Game::setAllLanguages()
 bool
 Game::containsLanguage(edit::Key const& key, move::Position position, mstl::string const& lang) const
 {
-	M_REQUIRE(isValidKey(key));
-
-	MoveNode* node = key.findPosition(m_startNode, m_startBoard.plyNumber());
-	return node->comment(position).containsLanguage(lang);
+	MoveNode const* node = findNode(key);
+	return node && node->comment(position).containsLanguage(lang);
 }
 
 

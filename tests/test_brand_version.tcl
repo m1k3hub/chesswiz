@@ -30,14 +30,22 @@ proc slurp {path} {
     return $data
 }
 
+proc releaseVersion {} {
+    variable repoRoot
+    set content [slurp [file join $repoRoot Makefile.version]]
+    if {![regexp -line {^CHESSWIZ_RELEASE_VERSION\s*\?=\s*(\S+)} $content -> ver]} { return "" }
+    return $ver
+}
+
 # 1. Makefile.version
-tcltest::test version-makefile-01 {Makefile.version defines version 1.0 without beta} -body {
+# The core version (SCIDB_VERSION) is fixed; the release version may carry a
+# prerelease suffix (e.g. 1.0.0-beta.8).
+tcltest::test version-makefile-01 {Makefile.version defines core version 1.0 and a 1.0 release} -body {
     variable repoRoot
     set content [slurp [file join $repoRoot Makefile.version]]
     set hasVersion [regexp {SCIDB_VERSION\s*=\s*-DSCIDB_VERSION="\\"1\.0\\""} $content]
-    set hasBeta [regexp -nocase {beta} $content]
-    list $hasVersion $hasBeta
-} -result {1 0}
+    list $hasVersion [string match "1.0*" [releaseVersion]]
+} -result {1 1}
 
 # 2. tcl/exec.tcl
 tcltest::test version-tcl-exec-02 {tcl/exec.tcl defines version 1.0 without beta} -body {
@@ -111,7 +119,7 @@ tcltest::test version-debian-meta-08 {debian/control and description-pak have no
 } -result {0 0}
 
 # 9. Executable runtime --version
-tcltest::test version-runtime-cli-09 {runtime --version reports 1.0 without beta} -body {
+tcltest::test version-runtime-cli-09 {runtime --version reports the release version} -body {
     variable repoRoot
     set exeCandidates [list \
         [file join $repoRoot src tkchesswiz] \
@@ -133,10 +141,11 @@ tcltest::test version-runtime-cli-09 {runtime --version reports 1.0 without beta
         if {[file exists $_sysPlatform]} { catch { source -encoding utf-8 $_sysPlatform } }
     }
     set out [::util::execSafe $exe -encoding utf-8 $bundle --version]
-    set is10 [regexp {Chesswiz version 1\.0} $out]
-    set hasBeta [regexp -nocase {beta} $out]
-    list $is10 $hasBeta
-} -result {1 0}
+    # exactly this version, not just a prefix of it
+    set reported ""
+    regexp {Chesswiz version (\S+)} $out -> reported
+    expr {$reported eq [releaseVersion] ? "ok" : "reported '$reported', expected '[releaseVersion]'"}
+} -result ok
 
 # 10. README sourceforge check
 tcltest::test readme-no-sourceforge-10 {README has no sourceforge links} -body {

@@ -39,7 +39,7 @@ template <> struct remove_sign< 8> { typedef uint64_t type; };
 template <> struct remove_sign<16> { typedef uint128_t type; };
 #endif
 
-#if !__GNUC_PREREQ(3,4)
+#if !MSTL_GNUC_PREREQ(3,4)
 # error "at least compiler version 3.4 required"
 #endif
 
@@ -115,7 +115,7 @@ popcount(uint64_t x)
 }
 
 #ifdef USE_UINT128
-# if !defined(__SIZEOF_INT128__) || !__GNUC_PREREQ(4,4)
+# if !defined(__SIZEOF_INT128__) || !MSTL_GNUC_PREREQ(4,4)
 
 inline
 unsigned
@@ -202,7 +202,7 @@ extern uint32_t reverse(uint32_t x);
 extern uint64_t reverse(uint64_t x);
 
 #ifdef USE_UINT128
-# if !defined(__SIZEOF_INT128__) || !__GNUC_PREREQ(4,4)
+# if !defined(__SIZEOF_INT128__) || !MSTL_GNUC_PREREQ(4,4)
 
 inline
 uint128_t

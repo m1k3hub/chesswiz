@@ -132,7 +132,7 @@ spin(unsigned& k)
 
 // Atomic functions /////////////////////////////////////////////////////////////////
 
-#if __GNUC_PREREQ(4,1) && !defined(DONT_USE_SYNC_BUILTIN) ///////////////////////////
+#if MSTL_GNUC_PREREQ(4,1) && !defined(DONT_USE_SYNC_BUILTIN) ///////////////////////////
 
 # define atomic_read(v)		*v
 # define atomic_set(v, i)	(*v = i)
@@ -242,7 +242,7 @@ atomic_cmpxchg(atomic_t* v, int oldval, int newval)
 
 // Guard implementation /////////////////////////////////////////////////////////////
 
-#if __GNUC_PREREQ(4,1) && !defined(DONT_USE_SYNC_BUILTIN) ///////////////////////////
+#if MSTL_GNUC_PREREQ(4,1) && !defined(DONT_USE_SYNC_BUILTIN) ///////////////////////////
 
 void
 Guard::acquire()

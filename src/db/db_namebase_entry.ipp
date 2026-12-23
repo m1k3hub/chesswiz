@@ -498,10 +498,11 @@ NamebasePlayer::operator<(NamebasePlayer const& player) const
 		M_ASSERT(m_player);
 		M_ASSERT(player.m_player);
 
-		cmp = int(m_player->fideID()) - int(player.m_player->fideID());
+		uint32_t lhs = m_player->fideID();
+		uint32_t rhs = player.m_player->fideID();
 
-		if (cmp < 0) return true;
-		if (cmp > 0) return false;
+		if (lhs != rhs)
+			return lhs < rhs;
 	}
 
 	return (m_value & SortMask) < (player.m_value & SortMask);
@@ -533,10 +534,8 @@ NamebasePlayer::operator<(Key const& key) const
 	{
 		M_ASSERT(m_player);
 
-		cmp = int(m_player->fideID()) - int(key.fideID);
-
-		if (cmp < 0) return true;
-		if (cmp > 0) return false;
+		if (m_player->fideID() != key.fideID)
+			return m_player->fideID() < key.fideID;
 	}
 
 	return (m_value & SortMask) < (key.value.m_key & SortMask);

@@ -404,6 +404,8 @@ public:
 	unsigned checkState(variant::Type variant) const;
 	/// Returns current board state after moving (check mate, stale mate, ...)
 	unsigned checkState(Move const& move, variant::Type variant) const;
+	/// Returns whether the side to move has at least one legal move
+	[[nodiscard]] bool hasLegalMove(variant::Type variant) const { return findAnyLegalMove(variant); }
 	/// Return number of ply since a pawn move or capture
 	unsigned halfMoveClock() const;
 	/// Return the current ply number in the game
@@ -443,6 +445,7 @@ public:
 	/// Return number of pieces of given color (exluding pawns)
 	unsigned countPieces(color::ID color) const;
 	/// Return rook right from king (or null square)
+	bool isCastlingRookSquare(color::ID color, Square square) const;
 	Square shortCastlingRook(color::ID color) const;
 	/// Return rook left from king (or null square)
 	Square longCastlingRook(color::ID color) const;
@@ -734,6 +737,8 @@ private:
 	void hashPiece(Square s, piece::ID piece);
 	void hashPiece(Square s, Square t, piece::ID piece);
 	void hashPromotedPiece(Square s, piece::ID piece, variant::Type variant);
+	void rehashPromoted(Square s, piece::ID piece, variant::Type variant);
+	void rehashPromoted(Square from, Square to, piece::ID piece, variant::Type variant);
 	void hashPawn(Square s, piece::ID piece);
 	void hashPawn(Square s, Square t, piece::ID piece);
 	void hashEnPassant();
@@ -742,7 +747,7 @@ private:
 	void hashCastlingQueenside(color::ID color);
 	void hashCastling(castling::Index right);
 	void hashCastling(color::ID color);
-	void hashChecksGiven(color::ID color, unsigned n);
+	void hashNextCheck(unsigned color, unsigned n);
 	void hashChecksGiven(unsigned white, unsigned black);
 	void hashHoldingChanged(piece::ID piece, Byte count);
 	void hashHolding(piece::ID piece, Byte count);

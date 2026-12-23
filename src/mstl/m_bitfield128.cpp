@@ -19,7 +19,7 @@
 
 #include "m_bitfield.h"
 
-# if !defined(__SIZEOF_INT128__) || !__GNUC_PREREQ(4,4)
+# if !defined(__SIZEOF_INT128__) || !MSTL_GNUC_PREREQ(4,4)
 
 __attribute__((init_priority(101)))
 uint128_t const mstl::bitfield<uint128_t>::m_zero(0u);

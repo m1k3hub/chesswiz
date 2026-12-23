@@ -61,12 +61,24 @@ inline uint32_t Application::rand32() const				{ return m_rand.rand32(); }
 inline uint32_t Application::rand32(uint32_t n) const	{ return m_rand.rand32(n); }
 
 
+template <class T>
+inline
+T&
+Application::checked(T* cursor, char const* name)
+{
+	if (__builtin_expect(cursor == 0, 0))
+		M_RAISE("database '%s' is not open", name ? name : "");
+
+	return *cursor;
+}
+
+
 inline
 Cursor&
 Application::referenceBase()
 {
 	M_REQUIRE(haveReferenceBase());
-	return *m_referenceBase;
+	return checked(m_referenceBase, 0);
 }
 
 
@@ -75,7 +87,7 @@ Cursor const&
 Application::referenceBase() const
 {
 	M_REQUIRE(haveReferenceBase());
-	return *m_referenceBase;
+	return checked(m_referenceBase, 0);
 }
 
 
@@ -84,7 +96,7 @@ Cursor const&
 Application::cursor() const
 {
 	M_REQUIRE(haveCurrentBase());
-	return *m_current;
+	return checked(m_current, 0);
 }
 
 
@@ -93,7 +105,7 @@ Cursor&
 Application::cursor()
 {
 	M_REQUIRE(haveCurrentBase());
-	return *m_current;
+	return checked(m_current, 0);
 }
 
 
@@ -102,7 +114,7 @@ Cursor const&
 Application::cursor(mstl::string const& name) const
 {
 	M_REQUIRE(name ? contains(name) : haveCurrentBase());
-	return *(name.empty() ? m_current : findBase(name));
+	return checked(name.empty() ? m_current : findBase(name), name.c_str());
 }
 
 
@@ -111,7 +123,7 @@ Cursor const&
 Application::cursor(mstl::string const& name, db::variant::Type variant) const
 {
 	M_REQUIRE(contains(name, variant));
-	return *findBase(name, variant);
+	return checked(findBase(name, variant), name.c_str());
 }
 
 
@@ -120,7 +132,7 @@ Cursor&
 Application::cursor(mstl::string const& name)
 {
 	M_REQUIRE(name.empty() ? haveCurrentBase() : contains(name));
-	return *(name.empty() ? m_current : findBase(name));
+	return checked(name.empty() ? m_current : findBase(name), name.c_str());
 }
 
 
@@ -129,7 +141,7 @@ Cursor&
 Application::cursor(mstl::string const& name, db::variant::Type variant)
 {
 	M_REQUIRE(contains(name, variant));
-	return *findBase(name, variant);
+	return checked(findBase(name, variant), name.c_str());
 }
 
 
@@ -138,7 +150,7 @@ Cursor const&
 Application::cursor(char const* name) const
 {
 	M_REQUIRE(name && *name ? contains(name) : haveCurrentBase());
-	return *(!name || !*name ? m_current : findBase(name));
+	return checked(!name || !*name ? m_current : findBase(name), name);
 }
 
 
@@ -147,7 +159,7 @@ Cursor&
 Application::cursor(char const* name)
 {
 	M_REQUIRE(name && *name ? contains(name) : haveCurrentBase());
-	return *(name == 0 || *name == '\0' ? m_current : findBase(name));
+	return checked(name == 0 || *name == '\0' ? m_current : findBase(name), name);
 }
 
 
@@ -155,8 +167,8 @@ inline
 Engine*
 Application::engine(unsigned id) const
 {
-	M_REQUIRE(id < maxEngineId());
-	M_REQUIRE(engineExists(id));
+	if (!engineExists(id))
+		M_RAISE("engine %u does not exist", id);
 
 	return m_engineList[id];
 }

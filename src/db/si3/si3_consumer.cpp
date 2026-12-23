@@ -111,7 +111,7 @@ Consumer::endGame(TagSet const& tags)
 	{
 		i->flatten(str, m_encoding, langFlags());
 		m_codec.codec().fromUtf8(str, buf);
-		m_strm.put(buf.c_str(), buf.size() + 1);
+		m_strm.put(buf);
 		str.clear();
 	}
 

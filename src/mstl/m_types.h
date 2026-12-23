@@ -39,12 +39,15 @@
 # endif
 #endif
 
-#ifndef __GNUC_PREREQ
-# ifdef __GNUC__
-#  define __GNUC_PREREQ(maj, min) ((__GNUC__ << 16) + __GNUC_MINOR__ >= ((maj) << 16) + (min))
-# else
-#  define __GNUC_PREREQ(maj, min) 0
-# endif
+// Private to this library: glibc owns __GNUC_PREREQ, and its headers (included
+// after this one) break if we redefine it. Clang reports itself as GCC 4.2 but
+// supports everything we test for.
+#if defined(__clang__)
+# define MSTL_GNUC_PREREQ(maj, min) 1
+#elif defined(__GNUC__)
+# define MSTL_GNUC_PREREQ(maj, min) ((__GNUC__ << 16) + __GNUC_MINOR__ >= ((maj) << 16) + (min))
+#else
+# define MSTL_GNUC_PREREQ(maj, min) 0
 #endif
 
 #ifdef __clang__
@@ -136,12 +139,12 @@
 
 #ifndef USE_C11_STANDARD
 // IMPORTANT NOTE: not really working with compiler versions < 4.6
-# define USE_C11_STANDARD __GNUC_PREREQ(4,6)
+# define USE_C11_STANDARD MSTL_GNUC_PREREQ(4,6)
 #endif
 
 #if USE_C11_STANDARD
 
-# if __GNUC_PREREQ(4,3) ////////////////////////////////////////////////////////
+# if MSTL_GNUC_PREREQ(4,3) ////////////////////////////////////////////////////////
 # define HAVE_C11_INITIALIZATION_OF_CLASS_OBJECTS_BY_RVALUES 1
 # define HAVE_C11_NON_STATIC_DATA_MEMBER_INITIALIZERS 0
 # define HAVE_C11_CONSTANT_EXPRESSIONS 1
@@ -166,7 +169,7 @@
 # endif ////////////////////////////////////////////////////////////////////////
 
 
-# if __GNUC_PREREQ(4,3) ////////////////////////////////////////////////////////
+# if MSTL_GNUC_PREREQ(4,3) ////////////////////////////////////////////////////////
 # define HAVE_C11_MOVE_CONSTRCUTOR_AND_ASSIGMENT_OPERATOR 1
 # define HAVE_C11_EXPLICITLY_DEFAULTED_AND_DELETED_SPECIAL_MEMBER_FUNCTIONS 1
 # define HAVE_C11_RVALUE_REFERENCES 1
@@ -178,7 +181,7 @@
 # endif ////////////////////////////////////////////////////////////////////////
 
 
-# if __GNUC_PREREQ(4,4) ////////////////////////////////////////////////////////
+# if MSTL_GNUC_PREREQ(4,4) ////////////////////////////////////////////////////////
 # define HAVE_C11_EXTENDED_VARIADIC_TEMPLATE_PARAMETERS 1
 # define HAVE_C11_INITIALIZER_LISTS 1
 # define HAVE_C11_AUTO_TYPED_VARIABLES 1
@@ -196,7 +199,7 @@
 # endif ///////////////////////////////////////////////////////////////////////
 
 
-# if __GNUC_PREREQ(4,5) ////////////////////////////////////////////////////////
+# if MSTL_GNUC_PREREQ(4,5) ////////////////////////////////////////////////////////
 # define HAVE_C11_NEW_WORDING_FOR_LAMBDAS 1
 # define HAVE_C11_EXPLICIT_CONVERSION_OPERATORS 1
 # define HAVE_C11_UNICODE_STRING_LITERALS 1
@@ -207,7 +210,7 @@
 # endif ///////////////////////////////////////////////////////////////////////
 
 
-# if __GNUC_PREREQ(4,6) ////////////////////////////////////////////////////////
+# if MSTL_GNUC_PREREQ(4,6) ////////////////////////////////////////////////////////
 # define HAVE_C11_NULL_POINTER_CONSTANT 1
 # define HAVE_C11_FORWARD_DECLARATIONS_FOR_ENUMS 1
 # define HAVE_C11_GENERALIZED_CONSTANT_EXPRESSIONS 1
@@ -218,7 +221,7 @@
 # endif ///////////////////////////////////////////////////////////////////////
 
 
-# if __GNUC_PREREQ(4,7) ////////////////////////////////////////////////////////
+# if MSTL_GNUC_PREREQ(4,7) ////////////////////////////////////////////////////////
 # define HAVE_C11_EXTENDED_FRIEND_DECLARATIONS 1
 # define HAVE_C11_EXPLICIT_VIRTUAL_OVERRRIDES 1
 # define HAVE_NON_STATIC_DATA_MEMBER_INITIALIZERS 1
@@ -386,7 +389,7 @@
 #  define noexcept
 # endif
 
-# if !__GNUC_PREREQ(4,3) || !defined(USE_C11_STANDARD)
+# if !MSTL_GNUC_PREREQ(4,3) || !defined(USE_C11_STANDARD)
 #  define decltype typeof
 # endif
 
@@ -406,12 +409,6 @@ template <> struct compile_time_checker<true> {};
 # define static_assert(expr, msg) \
 	{::mstl::bits::compile_time_checker<((expr) != 0)> COMPILE_TIME_ERROR __attribute__((unused));}
 
-#endif
-
-// Overwrite __GNUC_PREREQ for clang compiler, needed to be true in any case
-#ifdef __clang__
-# undef __GNUC_PREREQ
-# define __GNUC_PREREQ(maj, min)  1
 #endif
 
 // Testing ////////////////////////////////////////////////////////////////////

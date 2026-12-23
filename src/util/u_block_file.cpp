@@ -239,6 +239,19 @@ BlockFile::size() const
 }
 
 
+bool
+BlockFile::isInside(unsigned offset, uint64_t size) const
+{
+	unsigned number = blockNumber(offset);
+
+	if (number >= countBlocks())
+		return false;
+
+	// The blocks of a memory file are not contiguous, a record cannot exceed its (spanned) block.
+	return m_stream ? offset + size <= this->size() : blockOffset(offset) + size <= m_sizeInfo[number];
+}
+
+
 unsigned
 BlockFile::computeCapacity(unsigned span) const
 {
@@ -934,7 +947,10 @@ BlockFile::shrink(unsigned newSize, unsigned offset, unsigned minSize)
 unsigned
 BlockFile::get(View& view, ByteStream& result, unsigned offset, unsigned size)
 {
-	M_REQUIRE(offset + size + (mode() == ReadWriteLength ? 3 : 0) <= this->size());
+	// NOTE: offset and size are usually read from a (possibly damaged) index file,
+	// so this has to be checked in release builds, too.
+	if (!isInside(offset, uint64_t(size) + (m_mode == ReadWriteLength ? 3 : 0)))
+		return IllegalOffset;
 
 	if (m_mode == ReadWriteLength)
 	{
@@ -945,6 +961,10 @@ BlockFile::get(View& view, ByteStream& result, unsigned offset, unsigned size)
 
 		if (size <= MaxFileSize)	// otherwise it's an error code
 		{
+			// the length is part of the file content, and includes its own 3 bytes
+			if (size < 3 || !isInside(offset, size))
+				return IllegalOffset;
+
 			unsigned span = countSpans(size);
 
 			if (span > 1)

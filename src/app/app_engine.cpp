@@ -864,7 +864,7 @@ Engine::removeFeature(unsigned feature)
 bool
 Engine::isAlive()
 {
-	return m_active && m_process->isAlive();
+	return m_active && m_process && m_process->isAlive();
 }
 
 
@@ -1105,7 +1105,13 @@ Engine::resumed()
 void
 Engine::send(mstl::string const& msg)
 {
-	M_REQUIRE(isConnected());
+	if (!m_process)
+	{
+		// The engine may exit at any time, also while a reply to its last message is prepared.
+		log(mstl::string("send failed: engine is not running"));
+		m_active = false;
+		return;
+	}
 
 	if (m_logStream)
 	{
@@ -1141,7 +1147,7 @@ Engine::pause()
 	if (!isAnalyzing())
 		return false;
 
-	if (!m_engine->pause())
+	if (!m_engine->pause() && m_process)
 		m_process->stop();
 
 	m_pausing = true;
@@ -1163,7 +1169,7 @@ Engine::resume()
 	if (!m_pausing)
 		return false;
 
-	if (!m_engine->resume())
+	if (!m_engine->resume() && m_process)
 		m_process->resume();
 
 	m_pausing = false;

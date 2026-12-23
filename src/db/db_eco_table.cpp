@@ -949,9 +949,9 @@ EcoTable::getOpening(Eco code) const
 		return Empty;
 	}
 
-	M_REQUIRE(code <= Eco::Max_Code);
-	M_REQUIRE(isLoaded());
-	M_REQUIRE(isUsed(code));
+	// The code may come from a damaged (or foreign) database.
+	if (code > Eco::Max_Code || !isUsed(code))
+		return Empty;
 
 	return (*m_lookup.find(code))->opening;
 }
@@ -1041,11 +1041,17 @@ EcoTable::getEco(Line const& line) const
 EcoTable::Entry const&
 EcoTable::getEntry(Eco code) const
 {
-	if (!isLoaded()) { return specimen(variant::Index_Normal).getEntry(Eco(1)); }
+	static Entry const Empty;
 
-	M_REQUIRE(code <= Eco::Max_Code);
-	M_REQUIRE(isLoaded());
-	M_REQUIRE(isUsed(code));
+	if (!isLoaded())
+	{
+		// NOTE: must not recurse if even the normal table is not loaded.
+		EcoTable const& normal = specimen(variant::Index_Normal);
+		return this != &normal && normal.isLoaded() ? normal.getEntry(Eco(1)) : Empty;
+	}
+
+	if (code > Eco::Max_Code || !isUsed(code))
+		return Empty;
 
 	return **m_lookup.find(code);
 }
