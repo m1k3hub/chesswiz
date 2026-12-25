@@ -582,7 +582,8 @@ set _piecesDir [file join [file dirname [file normalize [info script]]] pieces]
 if {![file isdirectory $_piecesDir]} {
 	set _piecesDir [file join $::scidb::dir::share pieces]
 }
-foreach file [glob -directory $_piecesDir -nocomplain *.tcl] {
+# sorted: merida_staunton.tcl builds on merida.tcl
+foreach file [lsort [glob -directory $_piecesDir -nocomplain *.tcl]] {
 	load::source $file -message [format $load::mc::Loading $load::mc::PieceSet]
 }
 unset _piecesDir

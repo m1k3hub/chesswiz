@@ -60,8 +60,8 @@
 
 ## Unreleased — board style, piece sets and desktop fixes
 
-- **Wizard** is the default piece set; unknown or empty saved set names fall
-  back to it, and the Piece Set tab highlights the set in use.
+- **Merida Staunton**, the Merida set with a new turned Staunton pawn, is the
+  default for new users; unknown or empty saved set names fall back to **Wizard**, and the Piece Set tab highlights the set in use.
 - Piece sets and board colours moved to **View ▸ Board Style…**; the dialog
   title matches the menu, every piece set shows a preview, and the preview
   board leaves room for the side-to-move and material column.
